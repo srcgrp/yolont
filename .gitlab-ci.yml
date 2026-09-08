@@ -1,0 +1,55 @@
+stages:
+  - test
+  - build
+  - review
+
+variables:
+  PR_SCORE_IMAGE: "$CI_REGISTRY_IMAGE/pr-score"
+
+# Job name must contain "lint" — the dogfood rubric's `lint_and_types` category
+# uses `source: job:lint` to find it by substring match against job names.
+lint-and-typecheck:
+  stage: test
+  image: node:20-alpine
+  script:
+    - npm ci
+    - npm run typecheck
+
+# JUnit artifact feeds GitLab's pipeline test-report API, which the dogfood
+# rubric's `tests` category (`source: test_report`) reads — without this,
+# that category always shows "excluded (no data)".
+test:
+  stage: test
+  image: node:20-alpine
+  script:
+    - npm ci
+    - npx vitest run --reporter=junit --outputFile=junit.xml
+  artifacts:
+    reports:
+      junit: junit.xml
+
+build-image:
+  stage: build
+  image: docker:27
+  services:
+    - docker:27-dind
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+  script:
+    - docker login -u "$CI_REGISTRY_USER" -p "$CI_REGISTRY_PASSWORD" "$CI_REGISTRY"
+    - docker build -t "$PR_SCORE_IMAGE:latest" -t "$PR_SCORE_IMAGE:$CI_COMMIT_SHORT_SHA" .
+    - docker push "$PR_SCORE_IMAGE:latest"
+    - docker push "$PR_SCORE_IMAGE:$CI_COMMIT_SHORT_SHA"
+
+# Dogfoods pr-score on this repo's own MRs. See templates/pr-score.gitlab-ci.yml
+# for the version other projects `include:`.
+pr-score:
+  stage: review
+  image: "$PR_SCORE_IMAGE:latest"
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+  allow_failure: true
+  before_script:
+    - git fetch --depth=50 origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+  script:
+    - node /opt/pr-score/index.js

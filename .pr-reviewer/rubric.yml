@@ -1,0 +1,80 @@
+# PR-Score rubric — versioned like code, reviewed like code.
+#
+# `gate: false` means PR-Score is informational only (job runs with
+# allow_failure: true): it posts a score/comment but never blocks a merge.
+# Set `gate: true` to turn `threshold` into an actual pipeline failure.
+# Secret-detection failures are ALWAYS hard-fail, independent of `gate`.
+#
+# category.source (required for type: deterministic | hybrid):
+#   diff_size    - computed in-job from the diff itself
+#   test_report  - pulled from this pipeline's GitLab test report
+#   job:<name>   - pulled from this pipeline's job status/coverage,
+#                  matched by substring against job names
+#
+# Note: there is no "secrets" source. The gitleaks scan is an unconditional
+# pre-check (see index.ts) that runs before any category is scored — a hit
+# short-circuits the whole run, independent of the rubric, before category
+# scoring is ever reached. Rubric weights can't affect it either way.
+#
+# If a deterministic/hybrid category's source has no matching job/report in
+# this pipeline run, it is scored neutral (50) and its weight is
+# redistributed across the remaining categories — never silently dropped.
+
+version: 1
+gate: false
+threshold: 80
+max_diff_bytes: 102400
+max_lines: 500
+severity_penalties:
+  minor: 3
+  major: 8
+  critical: 20
+
+categories:
+  # min_coverage only applies to a `job:<name>` source (it reads the job's own
+  # `coverage` field) — `test_report` scores pass-rate and ignores it, so it's
+  # omitted here rather than shipping a config key that silently does nothing.
+  - name: tests
+    weight: 25
+    type: hybrid
+    source: test_report
+
+  - name: lint_and_types
+    weight: 15
+    type: deterministic
+    source: "job:lint"
+
+  - name: conventions
+    weight: 20
+    type: llm
+    description: >
+      Naming, file/module structure, and style conventions as defined in
+      CONVENTIONS.md. Flag deviations with the specific rule violated.
+
+  - name: maintainability
+    weight: 15
+    type: llm
+    description: >
+      Readability, complexity, duplication, and architectural drift. Flag
+      code that will be hard to change safely six months from now.
+
+  # Not `hybrid` with source: secrets — the gitleaks scan is already an
+  # unconditional hard-fail gate in index.ts, run before this category is even
+  # reached (a hit skips the LLM call and fails the job outright, independent
+  # of `gate`). Blending that constant-pass signal into a hybrid score here
+  # would just dilute the LLM's actual finding; `llm` alone is more honest.
+  # This 15% weight is therefore purely the LLM's narrative security review —
+  # it does not "cover" the automated secret scan, which sits outside the
+  # rubric entirely and already blocks the pipeline on its own.
+  - name: security
+    weight: 15
+    type: llm
+    description: >
+      Beyond the automated secret scan: injection risks, unsafe
+      deserialization, missing auth checks, and other OWASP-style issues
+      visible in the diff.
+
+  - name: pr_hygiene
+    weight: 10
+    type: deterministic
+    source: diff_size

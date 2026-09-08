@@ -1,0 +1,164 @@
+import { PR_SCORE_MARKER } from "../gitlab/client.js";
+import type { HistoryTrend } from "../history/summarize.js";
+import type { AuthorHistoryRecord } from "../history/types.js";
+import type { Finding, ScoredCategory } from "../scoring/types.js";
+
+export interface RenderInput {
+  finalScore: number;
+  pass: boolean;
+  gate: boolean;
+  threshold: number;
+  truncatedDiff: boolean;
+  categories: ScoredCategory[];
+  projectWebUrl: string;
+  sha: string;
+  trend: HistoryTrend;
+  record: AuthorHistoryRecord;
+}
+
+const SEVERITY_RANK: Record<Finding["severity"], number> = { critical: 0, major: 1, minor: 2 };
+const MAX_FINDINGS = 5;
+
+export function renderComment(input: RenderInput): string {
+  const headerEmoji = input.finalScore >= input.threshold ? "🟢" : input.finalScore >= input.threshold - 15 ? "🟡" : "🔴";
+  const badge = input.gate ? (input.pass ? "PASS" : "FAIL") : "INFORMATIONAL";
+
+  const lines: string[] = [];
+  lines.push(PR_SCORE_MARKER);
+  lines.push(`## ${headerEmoji} PR Score: ${input.finalScore} / 100`);
+  lines.push("");
+  lines.push(`**Status:** ${badge} (threshold ${input.threshold}${input.gate ? "" : " — not gating this pipeline"})`);
+  if (input.truncatedDiff) {
+    lines.push("");
+    lines.push("_Diff truncated to fit the configured size limit — review is based on the truncated content._");
+  }
+  lines.push("");
+
+  lines.push("| Category | Score | Weight | Status |");
+  lines.push("|---|---|---|---|");
+  for (const c of input.categories) {
+    const status = !c.available ? "excluded (no data)" : c.score >= 70 ? "ok" : "needs work";
+    lines.push(`| ${c.name} | ${c.score}/100 | ${Math.round(c.effectiveWeight)}% | ${status} |`);
+  }
+  lines.push("");
+
+  // Each category's `note` carries the LLM's own narrative summary (pros as well as
+  // cons — e.g. "Mostly compliant; one naming violation") for llm/hybrid categories, or
+  // the deterministic check's own explanation otherwise. Without this, a well-scoring
+  // category (nothing in "Top findings" below, which only lists negatives) shows up as
+  // a bare number with no stated reason why.
+  const categoryNotes = input.categories.filter((c) => c.note);
+  if (categoryNotes.length > 0) {
+    lines.push("### Category notes");
+    for (const c of categoryNotes) {
+      lines.push(`- **${c.name}**: ${escapeHtml(c.note!)}`);
+    }
+    lines.push("");
+  }
+
+  const allFindings = input.categories
+    .flatMap((c) => c.findings.map((f) => ({ ...f, category: c.name })))
+    .sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity])
+    .slice(0, MAX_FINDINGS);
+
+  if (allFindings.length > 0) {
+    lines.push("### Top findings");
+    for (const f of allFindings) {
+      const location = f.file ? ` (${linkToFile(input.projectWebUrl, input.sha, f.file, f.line)})` : "";
+      const issue = escapeHtml(f.issue);
+      const suggestion = f.suggestion ? ` — _${escapeHtml(f.suggestion)}_` : "";
+      lines.push(`- **[${f.severity}/${f.category}]** ${issue}${location}${suggestion}`);
+    }
+    lines.push("");
+  }
+
+  if (input.trend.recentScores.length > 0) {
+    const trendLine = input.trend.weakestCategory
+      ? `Last ${input.trend.recentScores.length} score(s): ${input.trend.recentScores.join(", ")}. Recurring weak category: **${input.trend.weakestCategory.name}** (avg ${input.trend.weakestCategory.avgScore}/100).`
+      : `Last ${input.trend.recentScores.length} score(s): ${input.trend.recentScores.join(", ")}.`;
+    lines.push(`### Author trend\n${trendLine}`);
+    lines.push("");
+  }
+
+  lines.push("<details><summary>Raw JSON</summary>");
+  lines.push("");
+  // Wrapped in our own HTML-comment markers, not just a ```json fence: a finding's `issue`
+  // text can itself contain a stray code fence (e.g. quoting JSON), and history rebuild
+  // (history/rebuild.ts) must find *this* block, not a fence that happens to appear earlier
+  // in the Top findings section above. An LLM reproducing our exact marker text is not
+  // a realistic collision; a bare ``` is.
+  lines.push(JSON_DATA_START);
+  lines.push("```json");
+  lines.push(JSON.stringify(input.record, null, 2));
+  lines.push("```");
+  lines.push(JSON_DATA_END);
+  lines.push("");
+  lines.push("</details>");
+
+  return lines.join("\n");
+}
+
+export const JSON_DATA_START = "<!-- pr-score-json:start -->";
+export const JSON_DATA_END = "<!-- pr-score-json:end -->";
+
+export function renderSkippedComment(reason: string): string {
+  return `${PR_SCORE_MARKER}\n## ⚪ PR-Score skipped\n\n${reason}`;
+}
+
+export function renderFastFailComment(reason: string): string {
+  return `${PR_SCORE_MARKER}\n## 🔴 PR-Score: build broken\n\n${reason}\n\nLLM review skipped to save cost — fix the build first.`;
+}
+
+export function renderSecretsBlockedComment(findings: SecretFindingSummary[]): string {
+  // File/line/rule only — never the secret value itself (gitleaks already runs with
+  // --redact). Without at least this much, a dev has to re-run gitleaks locally just to
+  // find what tripped the scan.
+  const list = findings.map((f) => `- \`${f.ruleId}\` in ${f.file}${f.line ? `:${f.line}` : ""}`).join("\n");
+  return (
+    `${PR_SCORE_MARKER}\n## 🔴 PR-Score: secrets detected\n\n` +
+    `${findings.length} potential secret(s) found in this diff. The diff was never sent to the LLM.\n\n` +
+    `${list}\n\n` +
+    `This is a hard failure independent of the rubric's \`gate\` setting — remove the secret(s) and rotate them, then push again.`
+  );
+}
+
+export interface SecretFindingSummary {
+  ruleId: string;
+  file: string;
+  line: number;
+}
+
+export function renderErrorComment(context: string, message: string): string {
+  return (
+    `${PR_SCORE_MARKER}\n## ⚪ PR-Score: error (${context})\n\n` +
+    `${message}\n\nThis is a tooling failure, not a review — never treat this as a silent pass or fail on its own.`
+  );
+}
+
+export function renderSecretsScanFailedComment(errorMessage: string): string {
+  return (
+    `${PR_SCORE_MARKER}\n## 🔴 PR-Score: secret scan could not run\n\n` +
+    `gitleaks failed to run (\`${errorMessage}\`) — this is a tooling problem, **not** a confirmed secret. ` +
+    `The diff was not sent to the LLM out of caution. Check the pr-score image/runner setup and retry.`
+  );
+}
+
+function linkToFile(projectWebUrl: string, sha: string, file: string, line?: number): string {
+  const url = `${projectWebUrl.replace(/\/$/, "")}/-/blob/${sha}/${encodeURI(file)}`;
+  const label = escapeHtml(file);
+  return line ? `[${label}:${line}](${url}#L${line})` : `[${label}](${url})`;
+}
+
+/**
+ * Every string here (issue/suggestion/note/file) ultimately comes from the LLM's
+ * response, not our own code — the model can put anything in a free-text field,
+ * including HTML. Rendering it unescaped into a comment GitLab renders as
+ * markdown+HTML (we deliberately use raw <details>/<summary> ourselves) is a real
+ * injection surface: a crafted diff could coax the model into emitting arbitrary
+ * markup. Observed in practice (not hypothetical) as a stray literal
+ * `</summary></item>` fragment leaking out of a model's category summary and
+ * corrupting the rendered comment's structure.
+ */
+function escapeHtml(text: string): string {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}

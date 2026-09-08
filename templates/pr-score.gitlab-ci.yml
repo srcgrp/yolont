@@ -1,0 +1,38 @@
+# Includable PR-Score job template.
+#
+# Usage from any other GitLab project:
+#
+#   include:
+#     - project: '<group>/ethos'
+#       ref: main
+#       file: 'templates/pr-score.gitlab-ci.yml'
+#
+# Required CI/CD variables (Settings > CI/CD > Variables, masked/protected):
+#   GITLAB_API_TOKEN   - project/group access token, scope: api (only this token posts notes/reads MRs)
+#   ANTHROPIC_API_KEY  - Claude API key (default LLM provider)
+#     -- or, for a fully offline setup instead of the two above:
+#   OLLAMA_URL         - e.g. http://ollama.internal:11434 (used only if ANTHROPIC_API_KEY is unset)
+#
+# Optional (enables cross-repo author history caching; falls back to scanning
+# GitLab MR notes directly if omitted — slower, not broken):
+#   MINIO_ENDPOINT, MINIO_ACCESS_KEY, MINIO_SECRET_KEY, MINIO_BUCKET
+#
+# Optional overrides:
+#   PR_SCORE_IMAGE     - defaults below; override to pin a specific tag
+#   RUBRIC_PATH         - defaults to .pr-reviewer/rubric.yml in the target repo
+#   CONVENTIONS_PATH    - defaults to CONVENTIONS.md in the target repo
+
+variables:
+  PR_SCORE_IMAGE: "${CI_REGISTRY}/<group>/ethos/pr-score:latest"
+  PR_SCORE_GIT_DEPTH: "50"
+
+pr-score:
+  stage: test
+  image: "$PR_SCORE_IMAGE"
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+  allow_failure: true # PR-Score is informational by default (see rubric.yml `gate:`); set to `false` once your team is ready to gate merges on it.
+  before_script:
+    - git fetch --depth="$PR_SCORE_GIT_DEPTH" origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+  script:
+    - node /opt/pr-score/index.js
