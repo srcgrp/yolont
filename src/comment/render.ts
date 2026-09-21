@@ -9,6 +9,7 @@ export interface RenderInput {
   gate: boolean;
   threshold: number;
   truncatedDiff: boolean;
+  omittedFiles?: string[];
   categories: ScoredCategory[];
   projectWebUrl: string;
   sha: string;
@@ -31,6 +32,10 @@ export function renderComment(input: RenderInput): string {
   if (input.truncatedDiff) {
     lines.push("");
     lines.push("_Diff truncated to fit the configured size limit — review is based on the truncated content._");
+  }
+  if (input.omittedFiles && input.omittedFiles.length > 0) {
+    lines.push("");
+    lines.push(`_${input.omittedFiles.length} generated/vendored file(s) omitted from review: ${input.omittedFiles.join(", ")}._`);
   }
   lines.push("");
 

@@ -35,12 +35,12 @@ export class OllamaProvider implements LLMProvider {
     try {
       json = JSON.parse(content);
     } catch (err) {
-      throw new LlmParseError(`Ollama response was not valid JSON: ${(err as Error).message}`);
+      throw new LlmParseError(`Ollama response was not valid JSON: ${(err as Error).message}`, content);
     }
 
     const parsed = LlmReviewResponseSchema.safeParse(json);
     if (!parsed.success) {
-      throw new LlmParseError(`Schema validation failed: ${parsed.error.message}`);
+      throw new LlmParseError(`Schema validation failed: ${parsed.error.message}`, content);
     }
     return parsed.data;
   }

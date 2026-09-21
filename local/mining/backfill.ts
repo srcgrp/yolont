@@ -1,0 +1,177 @@
+import { readFile } from "node:fs/promises";
+import type { DatabaseSync } from "node:sqlite";
+import { scanDiffForSecrets } from "../../src/checks/secrets.js";
+import { runDeterministicChecks } from "../../src/checks/runner.js";
+import { truncateDiff } from "../../src/git.js";
+import { GitlabClient, type ProjectMrSummary } from "../../src/gitlab/client.js";
+import { createLlmProvider, withRetry, type ReviewCategorySpec } from "../../src/llm/index.js";
+import { loadRubric } from "../../src/rubric/loader.js";
+import { computeFinalScore } from "../../src/scoring/engine.js";
+import { DEFAULT_CATEGORY_DESCRIPTIONS, resolveCategory, type LlmOutcome } from "../../src/scoring/resolve.js";
+import { resolveConventionsPath } from "../conventions/resolve.js";
+import { openDb } from "../db/client.js";
+import { insertHumanComment, markDiscussionsMined, upsertMergeRequest, upsertProject, upsertScore } from "../db/repo.js";
+import { DEFAULT_RUBRIC_PATH } from "../paths.js";
+
+export interface BackfillOptions {
+  projectId: number;
+  gitlabHost: string;
+  gitlabToken: string;
+  maxMrs?: number;
+  withLlm?: boolean;
+  rubricPath?: string;
+  conventionsPath?: string;
+}
+
+/**
+ * Bulk-scans a project's merged MRs. Default (no withLlm): mines real human review
+ * comments only — GitLab-API-only, no LLM cost, resumable (a merge_request's
+ * mined_discussions_at is only set once discussions are actually fetched, so a rerun
+ * skips already-mined MRs). This is the "scan once, gather historical data" step.
+ */
+export async function runBackfill(opts: BackfillOptions): Promise<void> {
+  const db = openDb();
+  const client = new GitlabClient({ host: opts.gitlabHost, token: opts.gitlabToken });
+
+  const me = await client.getCurrentUser();
+  const project = await client.getProject(opts.projectId);
+  upsertProject(db, project);
+
+  const conventionsPath = opts.conventionsPath ?? resolveConventionsPath(project.pathWithNamespace);
+  opts = { ...opts, conventionsPath };
+
+  const maxMrs = opts.maxMrs ?? 1000;
+  const maxPages = Math.max(1, Math.ceil(maxMrs / 100));
+  const mrs = (await client.listProjectMergeRequests(opts.projectId, { state: "merged", maxPages })).slice(0, maxMrs);
+
+  console.log(`[backfill] project ${project.pathWithNamespace}: found ${mrs.length} merged MR(s) (cap ${maxMrs}). Conventions: ${conventionsPath}`);
+
+  let mined = 0;
+  let alreadyMined = 0;
+  let scored = 0;
+
+  for (const mr of mrs) {
+    const row = upsertMergeRequest(db, {
+      projectId: opts.projectId,
+      mrIid: mr.iid,
+      authorUsername: mr.authorUsername,
+      sha: mr.sha,
+      title: mr.title,
+      mergedAt: mr.mergedAt,
+      source: "backfill",
+    });
+
+    if (row.mined_discussions_at) {
+      alreadyMined++;
+    } else {
+      const comments = await client.listMrDiscussions(opts.projectId, mr.iid);
+      for (const comment of comments) {
+        if (comment.authorUsername === me.username) continue; // exclude the pr-score bot's own notes
+        insertHumanComment(db, {
+          mergeRequestId: row.id,
+          authorUsername: comment.authorUsername,
+          body: comment.body,
+          file: comment.file,
+          line: comment.line,
+          createdAt: comment.createdAt,
+        });
+      }
+      markDiscussionsMined(db, row.id);
+      mined++;
+    }
+
+    if (opts.withLlm) {
+      const ok = await scoreMrForBackfill(db, client, opts, mr, row.id);
+      if (ok) scored++;
+    }
+  }
+
+  console.log(
+    `[backfill] done. Mined discussions for ${mined} MR(s), ${alreadyMined} already mined.` +
+      (opts.withLlm ? ` Scored ${scored}/${mrs.length} via LLM.` : ""),
+  );
+  db.close();
+}
+
+async function scoreMrForBackfill(
+  db: DatabaseSync,
+  client: GitlabClient,
+  opts: BackfillOptions,
+  mr: ProjectMrSummary,
+  mergeRequestId: number,
+): Promise<boolean> {
+  try {
+    const rubric = loadRubric(opts.rubricPath ?? DEFAULT_RUBRIC_PATH);
+    const diffText = await client.getMrDiffText(opts.projectId, mr.iid);
+    const diff = truncateDiff(diffText, rubric.max_diff_bytes);
+
+    const secretsResult = await scanDiffForSecrets(diff.text);
+    if (secretsResult.scannerFailed || secretsResult.findings.length > 0) {
+      console.log(`[backfill] MR !${mr.iid}: skipping LLM score (secrets check ${secretsResult.scannerFailed ? "failed to run" : "flagged a hit"}).`);
+      return false;
+    }
+
+    // Historical replay has no live pipeline to consume job/coverage/test-report data
+    // from — those categories are honestly scored "excluded, no data", not faked.
+    const detResults = runDeterministicChecks(rubric.categories, {
+      diffText: diff.text,
+      maxLines: rubric.max_lines,
+      jobs: [],
+      testReportSummary: null,
+    });
+
+    const llmCategories = rubric.categories.filter((c) => c.type === "llm" || c.type === "hybrid");
+    let llmOutcome: LlmOutcome;
+    if (llmCategories.length === 0) {
+      llmOutcome = { status: "ok", categories: new Map() };
+    } else {
+      const provider = createLlmProvider(process.env);
+      const conventions = await readFile(opts.conventionsPath ?? resolveConventionsPath(null), "utf8").catch(
+        () => "(no CONVENTIONS.md found)",
+      );
+      const categorySpecs: ReviewCategorySpec[] = llmCategories.map((c) => ({
+        name: c.name,
+        description: c.description ?? DEFAULT_CATEGORY_DESCRIPTIONS[c.name] ?? "Review this category based on the team conventions above.",
+      }));
+      try {
+        const response = await withRetry(() =>
+          provider.review({
+            diff: diff.text,
+            truncated: diff.truncated,
+            conventions,
+            categories: categorySpecs,
+            // Chronological memory bootstrap during a bulk backfill is deliberately not
+            // attempted here — it entangles correctness with MR processing order. The
+            // interactive `review` command is where local-DB memory feeds back in.
+            authorHistorySummary: "Historical backfill — no author memory applied.",
+          }),
+        );
+        const categoryMap = new Map(response.categories.map((c) => [c.category, { findings: c.findings, summary: c.summary }]));
+        llmOutcome = { status: "ok", categories: categoryMap };
+      } catch (err) {
+        llmOutcome = { status: "error", reason: (err as Error).message };
+      }
+    }
+
+    const categoryResults = rubric.categories.map((category) =>
+      resolveCategory(category, detResults, llmOutcome, rubric.severity_penalties),
+    );
+    const { finalScore, categories: scoredCategories } = computeFinalScore(categoryResults, rubric.threshold);
+
+    upsertScore(db, {
+      mergeRequestId,
+      scoredAt: new Date().toISOString(),
+      finalScore,
+      categoryScores: Object.fromEntries(scoredCategories.map((c) => [c.name, c.score])),
+      findings: scoredCategories.flatMap((c) => c.findings),
+      source: "llm_backfill",
+      modelUsed: process.env.ANTHROPIC_MODEL ?? process.env.OPENCODE_ZEN_MODEL ?? process.env.OLLAMA_MODEL,
+    });
+
+    console.log(`[backfill] MR !${mr.iid}: scored ${finalScore}/100.`);
+    return true;
+  } catch (err) {
+    console.error(`[backfill] MR !${mr.iid}: scoring failed: ${(err as Error).message}`);
+    return false;
+  }
+}

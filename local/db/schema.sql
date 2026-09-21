@@ -1,0 +1,107 @@
+CREATE TABLE IF NOT EXISTS projects (
+  id INTEGER PRIMARY KEY,
+  path_with_namespace TEXT NOT NULL,
+  name TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS authors (
+  username TEXT PRIMARY KEY,
+  name TEXT
+);
+
+CREATE TABLE IF NOT EXISTS merge_requests (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id INTEGER NOT NULL,
+  mr_iid INTEGER NOT NULL,
+  author_username TEXT NOT NULL,
+  sha TEXT NOT NULL,
+  title TEXT NOT NULL,
+  merged_at TEXT,
+  source TEXT NOT NULL CHECK (source IN ('backfill', 'live')),
+  mined_discussions_at TEXT,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  UNIQUE (project_id, mr_iid)
+);
+
+CREATE TABLE IF NOT EXISTS human_review_comments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  merge_request_id INTEGER NOT NULL REFERENCES merge_requests (id),
+  author_username TEXT NOT NULL,
+  body TEXT NOT NULL,
+  file TEXT,
+  line INTEGER,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_human_review_comments_mr ON human_review_comments (merge_request_id);
+
+CREATE TABLE IF NOT EXISTS scores (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  merge_request_id INTEGER NOT NULL REFERENCES merge_requests (id),
+  scored_at TEXT NOT NULL,
+  final_score INTEGER NOT NULL,
+  category_scores_json TEXT NOT NULL,
+  findings_json TEXT NOT NULL,
+  source TEXT NOT NULL CHECK (source IN ('llm_backfill', 'llm_live')),
+  model_used TEXT,
+  UNIQUE (merge_request_id, source)
+);
+
+CREATE TABLE IF NOT EXISTS corrections (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  merge_request_id INTEGER NOT NULL REFERENCES merge_requests (id),
+  category TEXT,
+  original_score INTEGER NOT NULL,
+  corrected_score INTEGER NOT NULL,
+  reason TEXT NOT NULL,
+  corrected_note TEXT,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_corrections_mr ON corrections (merge_request_id);
+
+CREATE TABLE IF NOT EXISTS insights (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  author_username TEXT,
+  project_id INTEGER REFERENCES projects (id),
+  category TEXT,
+  insight_text TEXT NOT NULL,
+  evidence_mr_ids_json TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_insights_author ON insights (author_username);
+-- idx_insights_project is created in db/client.ts's migrate(), after project_id is
+-- guaranteed to exist (an existing DB predating this column doesn't have it yet here).
+
+-- One row per finding posted as its own inline GitLab discussion thread (see
+-- local/review/interactiveReview.ts), so a later `sync-replies` run knows which
+-- discussion maps to which finding and can skip our own note when reading replies.
+CREATE TABLE IF NOT EXISTS finding_discussions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  merge_request_id INTEGER NOT NULL REFERENCES merge_requests (id),
+  discussion_id TEXT NOT NULL,
+  category TEXT NOT NULL,
+  severity TEXT NOT NULL,
+  issue TEXT NOT NULL,
+  file TEXT,
+  line INTEGER,
+  posted_note_id INTEGER NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  UNIQUE (merge_request_id, file, line, issue)
+);
+
+CREATE INDEX IF NOT EXISTS idx_finding_discussions_mr ON finding_discussions (merge_request_id);
+
+-- A contributor's reply on a finding_discussions thread, pulled back by `sync-replies`
+-- and fed into local/memory/distill.ts alongside corrections.
+CREATE TABLE IF NOT EXISTS finding_responses (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  finding_discussion_id INTEGER NOT NULL REFERENCES finding_discussions (id),
+  note_id INTEGER NOT NULL UNIQUE,
+  author_username TEXT NOT NULL,
+  body TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_finding_responses_discussion ON finding_responses (finding_discussion_id);

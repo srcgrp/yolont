@@ -1,0 +1,182 @@
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  background: #0f1115;
+  color: #e6e6e6;
+}
+
+.app {
+  display: flex;
+  min-height: 100vh;
+}
+
+.nav {
+  width: 200px;
+  padding: 20px;
+  border-right: 1px solid #262a33;
+  flex-shrink: 0;
+}
+
+.nav h1 {
+  font-size: 16px;
+  margin: 0 0 20px;
+}
+
+.nav button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  margin-bottom: 4px;
+  background: none;
+  border: none;
+  border-radius: 6px;
+  color: #b8bcc4;
+  cursor: pointer;
+  font-size: 14px;
+}
+
+.nav button.active,
+.nav button:hover {
+  background: #1c2028;
+  color: #fff;
+}
+
+.main {
+  flex: 1;
+  padding: 24px 32px;
+  overflow-x: auto;
+}
+
+table {
+  border-collapse: collapse;
+  width: 100%;
+}
+
+th,
+td {
+  text-align: left;
+  padding: 8px 10px;
+  border-bottom: 1px solid #262a33;
+  font-size: 14px;
+}
+
+th {
+  color: #8b8f98;
+  font-weight: 500;
+}
+
+tr:hover td {
+  background: #171a20;
+}
+
+a,
+.link-btn {
+  color: #6ea8fe;
+  cursor: pointer;
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: inherit;
+}
+
+.badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 10px;
+  font-size: 12px;
+}
+
+.badge.improving {
+  background: #113a25;
+  color: #4ade80;
+}
+
+.badge.declining {
+  background: #3a1616;
+  color: #f87171;
+}
+
+.badge.stable {
+  background: #1c2028;
+  color: #b8bcc4;
+}
+
+.badge.insufficient-data {
+  background: #1c2028;
+  color: #6b7280;
+}
+
+.card {
+  background: #171a20;
+  border: 1px solid #262a33;
+  border-radius: 10px;
+  padding: 16px 20px;
+  margin-bottom: 20px;
+}
+
+.finding {
+  padding: 8px 0;
+  border-bottom: 1px solid #262a33;
+  font-size: 13px;
+}
+
+.finding:last-child {
+  border-bottom: none;
+}
+
+.sev-critical {
+  color: #f87171;
+}
+
+.sev-major {
+  color: #fbbf24;
+}
+
+.sev-minor {
+  color: #8b8f98;
+}
+
+.btn {
+  background: #1c2028;
+  border: 1px solid #262a33;
+  color: #e6e6e6;
+  padding: 6px 14px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.btn:hover {
+  background: #262a33;
+}
+
+.link-btn.danger,
+.btn.danger {
+  color: #f87171;
+}
+
+.card label {
+  display: block;
+  font-size: 12px;
+  color: #8b8f98;
+  margin-bottom: 10px;
+}
+
+.card input,
+.card textarea {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  background: #0f1115;
+  border: 1px solid #262a33;
+  border-radius: 6px;
+  padding: 6px 8px;
+  color: #e6e6e6;
+  font-size: 13px;
+  font-family: inherit;
+}

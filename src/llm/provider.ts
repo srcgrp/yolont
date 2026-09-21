@@ -13,6 +13,10 @@ export interface ReviewInput {
   categories: ReviewCategorySpec[];
   /** e.g. "Recurring weak categories: conventions (avg 65/100 over last 5 MRs)." */
   authorHistorySummary: string;
+  /** Free-text, per-review ask from whoever triggered this run — e.g. "focus on the retry
+   * logic in the payment client, ignore unrelated lint churn." Optional, one-off, not
+   * persisted as a convention or memory; unset for the unattended CI path. */
+  reviewerFocus?: string;
 }
 
 /**
@@ -49,7 +53,18 @@ export interface LLMProvider {
   review(input: ReviewInput): Promise<LlmReviewResponse>;
 }
 
-export class LlmParseError extends Error {}
+export class LlmParseError extends Error {
+  /** The raw model output that failed to parse/validate — undefined for transport-level
+   * failures (non-2xx, network error) where there's no model output to show. Callers
+   * (e.g. the review TUI) print this on failure since the short message alone often
+   * isn't enough to tell what the model actually did wrong. */
+  constructor(
+    message: string,
+    public rawResponse?: string,
+  ) {
+    super(message);
+  }
+}
 
 /**
  * Shared JSON schema shape for both providers. `category` is constrained to an enum of
@@ -85,7 +100,7 @@ export function buildReviewJsonSchema(categoryNames: string[]): Record<string, u
             },
             summary: { type: "string" },
           },
-          required: ["category", "score", "findings", "summary"],
+          required: ["category", "findings", "summary"],
         },
       },
     },
@@ -106,7 +121,7 @@ ${input.conventions}
 Author history (context only — do not penalize for past MRs, only for issues present in this diff):
 ${input.authorHistorySummary}
 
-${input.truncated ? "NOTE: this diff was truncated to fit size limits; review only what is shown.\n" : ""}
+${input.reviewerFocus ? `Reviewer's emphasis for this specific review — pay extra attention here, but still score every category:\n${input.reviewerFocus}\n\n` : ""}${input.truncated ? "NOTE: this diff was truncated to fit size limits; review only what is shown.\n" : ""}
 Diff:
 ${input.diff}
 `;

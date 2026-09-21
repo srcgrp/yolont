@@ -45,5 +45,12 @@ export function summarizeHistoryForPrompt(history: AuthorHistory, lastN = 5): st
   const weakLine = weakestCategory
     ? ` Recurring weak category: '${weakestCategory.name}' (avg ${weakestCategory.avgScore}/100).`
     : "";
-  return scoreLine + weakLine;
+
+  // Populated only on records exported from the local memory DB (local/export/exportMemory.ts)
+  // — a plain GitLab-notes rebuild never sets this, so this is a no-op until that export runs.
+  const recent = history.records.slice(-lastN);
+  const insights = Array.from(new Set(recent.flatMap((r) => r.insights ?? []))).slice(0, 5);
+  const insightsLine = insights.length > 0 ? `\nLearned insights:\n${insights.map((i) => `- ${i}`).join("\n")}` : "";
+
+  return scoreLine + weakLine + insightsLine;
 }

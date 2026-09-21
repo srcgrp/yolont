@@ -56,11 +56,13 @@ Add these under Settings > CI/CD > Variables (mark API keys/tokens **masked** an
 | `ANTHROPIC_API_KEY` | yes* | default LLM provider |
 | `OPENCODE_ZEN_API_KEY` | no | free-tier cloud fallback if `ANTHROPIC_API_KEY` is unset — get a key at [opencode.ai/auth](https://opencode.ai/auth) |
 | `OPENCODE_ZEN_MODEL` | no | defaults to `deepseek-v4-flash-free`; the free roster rotates, check [opencode.ai/zen/v1/models](https://opencode.ai/zen/v1/models) if it 404s |
-| `OLLAMA_URL` | no | only used if neither of the above is set (fully offline mode) |
+| `OPENCODE_ZEN_GO_API_KEY` | no | second cloud fallback if both of the above are unset — separate gateway/key, [opencode.ai/zen/go/v1](https://opencode.ai/zen/go/v1) |
+| `OPENCODE_ZEN_GO_MODEL` | no | defaults to `deepseek-v4-flash-free` |
+| `OLLAMA_URL` | no | only used if none of the above is set (fully offline mode) |
 | `OLLAMA_MODEL` | no | defaults to `qwen2.5-coder` |
 | `MINIO_ENDPOINT`, `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY`, `MINIO_BUCKET` | no | enables the history cache; omit to always rebuild from GitLab notes |
 
-\* one of `ANTHROPIC_API_KEY`, `OPENCODE_ZEN_API_KEY`, or `OLLAMA_URL` is required.
+\* one of `ANTHROPIC_API_KEY`, `OPENCODE_ZEN_API_KEY`, `OPENCODE_ZEN_GO_API_KEY`, or `OLLAMA_URL` is required.
 
 ### 3. Wire the pipeline
 

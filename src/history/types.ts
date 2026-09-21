@@ -6,6 +6,12 @@ export interface AuthorHistoryRecord {
   finalScore: number;
   categoryScores: Record<string, number>;
   topFindings: string[];
+  /**
+   * Distilled author/team-level insights (see local/memory/distill.ts in the local-only
+   * tooling), attached at export time. The CI path itself never sets this — optional and
+   * backward-compatible so older records and the CI's own MinIO writes are unaffected.
+   */
+  insights?: string[];
 }
 
 export interface AuthorHistory {

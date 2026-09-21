@@ -12,8 +12,10 @@ export const LlmFindingSchema = z.object({
 
 export const LlmCategoryResultSchema = z.object({
   category: z.string(),
-  // Advisory only — the score engine recomputes from findings (see scoring/engine.ts).
-  score: z.number().min(0).max(100),
+  // Advisory only — the score engine recomputes from findings (see scoring/engine.ts) and
+  // never reads this field. Optional because some free models omit it despite the
+  // schema/prompt asking for it.
+  score: z.number().min(0).max(100).optional(),
   findings: z.array(LlmFindingSchema),
   summary: z.string(),
 });

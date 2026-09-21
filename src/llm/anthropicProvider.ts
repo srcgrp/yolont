@@ -31,12 +31,12 @@ export class AnthropicProvider implements LLMProvider {
 
     const toolUse = response.content.find((block) => block.type === "tool_use");
     if (!toolUse || toolUse.type !== "tool_use") {
-      throw new LlmParseError("Model response did not include a tool_use block");
+      throw new LlmParseError("Model response did not include a tool_use block", JSON.stringify(response.content, null, 2));
     }
 
     const parsed = LlmReviewResponseSchema.safeParse(toolUse.input);
     if (!parsed.success) {
-      throw new LlmParseError(`Schema validation failed: ${parsed.error.message}`);
+      throw new LlmParseError(`Schema validation failed: ${parsed.error.message}`, JSON.stringify(toolUse.input, null, 2));
     }
     return parsed.data;
   }

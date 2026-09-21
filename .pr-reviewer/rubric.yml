@@ -31,25 +31,36 @@ severity_penalties:
   critical: 20
 
 categories:
-  # min_coverage only applies to a `job:<name>` source (it reads the job's own
-  # `coverage` field) — `test_report` scores pass-rate and ignores it, so it's
-  # omitted here rather than shipping a config key that silently does nothing.
-  - name: tests
-    weight: 25
-    type: hybrid
-    source: test_report
+  # tests / lint_and_types (hybrid/deterministic, pipeline-sourced) intentionally
+  # removed for now — not reviewing pipeline test/lint results here. Re-add with
+  # source: test_report / "job:lint" if that's wanted back later.
 
-  - name: lint_and_types
-    weight: 15
-    type: deterministic
-    source: "job:lint"
+  - name: ai_authenticity
+    weight: 40
+    type: llm
+    description: >
+      Detect code that reads as raw, unedited AI output rather than
+      human-polished work: generic/placeholder naming, boilerplate comments
+      explaining the obvious, unnecessary defensive try/catch or validation
+      for cases that can't happen, over-engineered abstractions beyond what
+      the diff needs, inconsistent style vs. the surrounding codebase, and
+      any leftover LLM tells (filler comments, unexplained scaffolding, dead
+      half-finished branches). Flag specific lines and explain what a human
+      would have simplified or adapted.
 
   - name: conventions
-    weight: 20
+    weight: 15
     type: llm
     description: >
       Naming, file/module structure, and style conventions as defined in
       CONVENTIONS.md. Flag deviations with the specific rule violated.
+      Explicitly check every touched file's own directory path against any
+      structural/placement rules (folder-file pairing, single- vs
+      multi-consumer nesting, tree-mirroring, naming case) — this is a path
+      check, not a content check, so it applies even when the diff only
+      edits lines inside the file and never touches its path. Where a rule
+      gives a numeric threshold (e.g. a max path depth), count the actual
+      segments for each touched file's path and compare — don't eyeball it.
 
   - name: maintainability
     weight: 15
@@ -67,7 +78,7 @@ categories:
   # it does not "cover" the automated secret scan, which sits outside the
   # rubric entirely and already blocks the pipeline on its own.
   - name: security
-    weight: 15
+    weight: 10
     type: llm
     description: >
       Beyond the automated secret scan: injection risks, unsafe
@@ -75,6 +86,6 @@ categories:
       visible in the diff.
 
   - name: pr_hygiene
-    weight: 10
+    weight: 20
     type: deterministic
     source: diff_size

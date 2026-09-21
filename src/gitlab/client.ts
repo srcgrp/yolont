@@ -28,6 +28,31 @@ export interface PastMrNote {
   createdAt: string;
 }
 
+export interface ProjectMrSummary {
+  iid: number;
+  authorUsername: string;
+  sha: string;
+  title: string;
+  mergedAt: string | null;
+}
+
+export interface DiscussionComment {
+  id: number;
+  authorUsername: string;
+  body: string;
+  system: boolean;
+  createdAt: string;
+  file?: string;
+  line?: number;
+}
+
+interface DiscussionNotePosition {
+  new_path?: string;
+  old_path?: string;
+  new_line?: string;
+  old_line?: string;
+}
+
 export class GitlabClient {
   private api: Gitlab;
 
@@ -118,6 +143,67 @@ export class GitlabClient {
         return header + d.diff;
       })
       .join("\n");
+  }
+
+  /** All MRs in a project (not scoped to one author) — used by the local backfill/mining tool. */
+  async listProjectMergeRequests(
+    projectId: number,
+    opts: { state?: "merged" | "opened" | "closed" | "all"; maxPages?: number } = {},
+  ): Promise<ProjectMrSummary[]> {
+    const mrs = await this.api.MergeRequests.all({
+      projectId,
+      state: opts.state === "all" ? undefined : opts.state,
+      orderBy: "updated_at",
+      sort: "desc",
+      perPage: 100,
+      maxPages: opts.maxPages,
+    });
+    return mrs.map((mr) => ({
+      iid: mr.iid,
+      authorUsername: mr.author?.username ?? "unknown",
+      sha: mr.sha ?? "",
+      title: mr.title ?? "",
+      mergedAt: mr.merged_at,
+    }));
+  }
+
+  /**
+   * Real human review comments on an MR (diff-line and general discussion notes),
+   * filtered to non-system notes only — used by the local mining tool to build the
+   * `human_review_comments` table. Caller is responsible for excluding the pr-score
+   * bot's own notes (see getCurrentUser) since a bot's PR-Score comment is itself a
+   * non-system note and would otherwise be mined as "human" signal.
+   */
+  async listMrDiscussions(projectId: number, mrIid: number): Promise<DiscussionComment[]> {
+    const discussions = await this.api.MergeRequestDiscussions.all(projectId, mrIid);
+    const comments: DiscussionComment[] = [];
+    for (const discussion of discussions) {
+      for (const note of discussion.notes ?? []) {
+        if (note.system) continue;
+        const position = (note as { position?: DiscussionNotePosition }).position;
+        comments.push({
+          id: note.id,
+          authorUsername: note.author?.username ?? "unknown",
+          body: note.body ?? "",
+          system: false,
+          createdAt: note.created_at ?? "",
+          file: position?.new_path ?? position?.old_path,
+          line: position?.new_line ? Number(position.new_line) : position?.old_line ? Number(position.old_line) : undefined,
+        });
+      }
+    }
+    return comments;
+  }
+
+  /** Used once at the start of a mining run to identify (and exclude) the bot's own notes. */
+  async getCurrentUser(): Promise<{ username: string; id: number }> {
+    const user = await this.api.Users.showCurrentUser();
+    return { username: user.username, id: user.id };
+  }
+
+  async getProject(projectId: number): Promise<{ id: number; pathWithNamespace: string; name: string }> {
+    const project = await this.api.Projects.show(projectId);
+    return { id: project.id, pathWithNamespace: project.path_with_namespace, name: project.name };
   }
 
   /** Best-effort: returns null if the pipeline has no test report (not all repos publish one). */

@@ -8,11 +8,11 @@ import { rebuildAuthorHistoryFromGitlab } from "./history/rebuild.js";
 import { MinioHistoryStore } from "./history/minioStore.js";
 import { appendHistoryRecord, computeTrend, summarizeHistoryForPrompt } from "./history/summarize.js";
 import type { AuthorHistory, AuthorHistoryRecord } from "./history/types.js";
-import { createLlmProvider, LlmParseError, withRetry, type ReviewCategorySpec } from "./llm/index.js";
+import { createLlmProvider, filterNoiseWithJev, LlmParseError, withRetry, type ReviewCategorySpec } from "./llm/index.js";
 import { loadRubric, RubricError } from "./rubric/loader.js";
-import type { Category } from "./rubric/schema.js";
-import { computeFinalScore, scoreFromFindings } from "./scoring/engine.js";
-import type { CategoryResult, Finding } from "./scoring/types.js";
+import { computeFinalScore } from "./scoring/engine.js";
+import { DEFAULT_CATEGORY_DESCRIPTIONS, resolveCategory, type LlmOutcome } from "./scoring/resolve.js";
+import type { CategoryResult } from "./scoring/types.js";
 import {
   renderComment,
   renderErrorComment,
@@ -21,12 +21,6 @@ import {
   renderSecretsScanFailedComment,
   renderSkippedComment,
 } from "./comment/render.js";
-
-const DEFAULT_DESCRIPTIONS: Record<string, string> = {
-  conventions: "Naming, structure, and style conventions. Flag deviations with the specific rule violated.",
-  maintainability: "Readability, complexity, duplication, and architectural drift.",
-  security: "Injection risks, unsafe deserialization, missing auth checks, and other OWASP-style issues.",
-};
 
 async function main(): Promise<number> {
   const env = process.env;
@@ -132,11 +126,6 @@ async function main(): Promise<number> {
   const cachedHistory = minio ? await minio.get(mr.authorUsername) : null;
   const history: AuthorHistory = cachedHistory ?? (await rebuildAuthorHistoryFromGitlab(gitlab, mr.authorUsername));
 
-  type LlmOutcome =
-    | { status: "skipped"; reason: string }
-    | { status: "error"; reason: string }
-    | { status: "ok"; categories: Map<string, { findings: Finding[]; summary: string }> };
-
   const llmCategories = rubric.categories.filter((c) => c.type === "llm" || c.type === "hybrid");
   let llmOutcome: LlmOutcome;
 
@@ -151,7 +140,7 @@ async function main(): Promise<number> {
 
       const categorySpecs: ReviewCategorySpec[] = llmCategories.map((c) => ({
         name: c.name,
-        description: c.description ?? DEFAULT_DESCRIPTIONS[c.name] ?? "Review this category based on the team conventions above.",
+        description: c.description ?? DEFAULT_CATEGORY_DESCRIPTIONS[c.name] ?? "Review this category based on the team conventions above.",
       }));
 
       const response = await withRetry(() =>
@@ -175,7 +164,8 @@ async function main(): Promise<number> {
         }
       }
 
-      const categoryMap = new Map(response.categories.map((c) => [c.category, { findings: c.findings, summary: c.summary }]));
+      const filteredCategories = await filterNoiseWithJev(response.categories, diff.text, env);
+      const categoryMap = new Map(filteredCategories.map((c) => [c.category, { findings: c.findings, summary: c.summary }]));
       llmOutcome = { status: "ok", categories: categoryMap };
     } catch (err) {
       const reason = err instanceof LlmParseError ? err.message : (err as Error).message;
@@ -219,6 +209,7 @@ async function main(): Promise<number> {
         gate: rubric.gate,
         threshold: rubric.threshold,
         truncatedDiff: diff.truncated,
+        omittedFiles: diff.omittedFiles,
         categories: scoredCategories,
         projectWebUrl,
         sha: mr.sha,
@@ -236,111 +227,6 @@ async function main(): Promise<number> {
 
   if (rubric.gate && !pass) return 1;
   return 0;
-}
-
-function resolveCategory(
-  category: Category,
-  detResults: Map<string, { score: number; available: boolean; note?: string }>,
-  llmOutcome:
-    | { status: "skipped"; reason: string }
-    | { status: "error"; reason: string }
-    | { status: "ok"; categories: Map<string, { findings: Finding[]; summary: string }> },
-  severityPenalties: { minor: number; major: number; critical: number },
-): CategoryResult {
-  if (category.type === "deterministic") {
-    const det = detResults.get(category.name);
-    return {
-      name: category.name,
-      weight: category.weight,
-      available: det?.available ?? false,
-      score: det?.score ?? 50,
-      findings: [],
-      note: det?.note,
-    };
-  }
-
-  const llmComponent = resolveLlmComponent(category.name, llmOutcome, severityPenalties);
-
-  if (category.type === "llm") {
-    return {
-      name: category.name,
-      weight: category.weight,
-      available: llmComponent.available,
-      score: llmComponent.score,
-      findings: llmComponent.findings,
-      note: llmComponent.note,
-    };
-  }
-
-  // hybrid: blend deterministic + LLM components
-  const det = detResults.get(category.name);
-  if (!det) {
-    return {
-      name: category.name,
-      weight: category.weight,
-      available: llmComponent.available,
-      score: llmComponent.score,
-      findings: llmComponent.findings,
-      note: `${llmComponent.note ?? ""} (no deterministic source configured)`.trim(),
-    };
-  }
-
-  if (!det.available) {
-    return {
-      name: category.name,
-      weight: category.weight,
-      available: llmComponent.available,
-      score: llmComponent.score,
-      findings: llmComponent.findings,
-      note: `${det.note ?? ""} — falling back to LLM-only score.`,
-    };
-  }
-
-  if (!llmComponent.available) {
-    return {
-      name: category.name,
-      weight: category.weight,
-      available: det.available,
-      score: det.score,
-      findings: [],
-      note: `${det.note ?? ""} (${llmComponent.note ?? "LLM component unavailable"})`,
-    };
-  }
-
-  return {
-    name: category.name,
-    weight: category.weight,
-    available: true,
-    score: Math.round((det.score + llmComponent.score) / 2),
-    findings: llmComponent.findings,
-    note: [det.note, llmComponent.note].filter(Boolean).join(" "),
-  };
-}
-
-function resolveLlmComponent(
-  categoryName: string,
-  llmOutcome:
-    | { status: "skipped"; reason: string }
-    | { status: "error"; reason: string }
-    | { status: "ok"; categories: Map<string, { findings: Finding[]; summary: string }> },
-  severityPenalties: { minor: number; major: number; critical: number },
-): { available: boolean; score: number; findings: Finding[]; note?: string } {
-  if (llmOutcome.status === "skipped") {
-    return { available: false, score: 50, findings: [], note: `LLM skipped: ${llmOutcome.reason}` };
-  }
-  if (llmOutcome.status === "error") {
-    return { available: true, score: 0, findings: [], note: `LLM parse error: ${llmOutcome.reason}` };
-  }
-  const found = llmOutcome.categories.get(categoryName);
-  if (!found) {
-    return { available: true, score: 0, findings: [], note: "LLM did not return this category" };
-  }
-  return {
-    available: true,
-    score: scoreFromFindings(found.findings, severityPenalties),
-    findings: found.findings,
-    note: found.summary,
-  };
 }
 
 function createMinioStoreIfConfigured(env: NodeJS.ProcessEnv): MinioHistoryStore | null {

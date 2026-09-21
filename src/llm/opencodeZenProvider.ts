@@ -11,19 +11,30 @@ const TOOL_NAME = "submit_pr_review";
  * Free models are smaller and sometimes ignore forced tool-calling and answer with
  * plain JSON in the message content instead — this provider falls back to parsing
  * that directly rather than treating it as a hard failure.
+ *
+ * The Go gateway (zen/go) requires an `x-opencode-session` header to route the
+ * request — without it the provider rejects with `MissingSessionID`. Generate
+ * one lazily so plain Zen callers (no session needed) don't send it.
  */
 export class OpenCodeZenProvider implements LLMProvider {
-  constructor(private opts: { apiKey: string; model: string; baseUrl?: string }) {}
+  private sessionId: string | undefined;
+
+  constructor(private opts: { apiKey: string; model: string; baseUrl?: string; useSession?: boolean }) {}
 
   async review(input: ReviewInput): Promise<LlmReviewResponse> {
     const baseUrl = (this.opts.baseUrl ?? "https://opencode.ai/zen/v1").replace(/\/$/, "");
     const schema = buildReviewJsonSchema(input.categories.map((c) => c.name));
+
+    if (this.opts.useSession && !this.sessionId) {
+      this.sessionId = crypto.randomUUID();
+    }
 
     const res = await fetch(`${baseUrl}/chat/completions`, {
       method: "POST",
       headers: {
         "content-type": "application/json",
         authorization: `Bearer ${this.opts.apiKey}`,
+        ...(this.sessionId ? { "x-opencode-session": this.sessionId } : {}),
       },
       body: JSON.stringify({
         model: this.opts.model,
@@ -59,19 +70,19 @@ export class OpenCodeZenProvider implements LLMProvider {
     const toolCallArgs = message?.tool_calls?.[0]?.function?.arguments;
     const raw = toolCallArgs ?? message?.content;
     if (!raw) {
-      throw new LlmParseError("OpenCode Zen response had neither a tool call nor message content");
+      throw new LlmParseError("OpenCode Zen response had neither a tool call nor message content", JSON.stringify(body, null, 2));
     }
 
     let json: unknown;
     try {
       json = JSON.parse(raw);
     } catch (err) {
-      throw new LlmParseError(`OpenCode Zen response was not valid JSON: ${(err as Error).message}`);
+      throw new LlmParseError(`OpenCode Zen response was not valid JSON: ${(err as Error).message}`, raw);
     }
 
     const parsed = LlmReviewResponseSchema.safeParse(json);
     if (!parsed.success) {
-      throw new LlmParseError(`Schema validation failed: ${parsed.error.message}`);
+      throw new LlmParseError(`Schema validation failed: ${parsed.error.message}`, raw);
     }
     return parsed.data;
   }
