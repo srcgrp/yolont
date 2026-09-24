@@ -20,8 +20,10 @@ plus one of `ANTHROPIC_API_KEY` / `OPENCODE_ZEN_API_KEY` / `OLLAMA_URL`). Run ev
 from inside `local/`:
 
 ```bash
-npx tsx --env-file=../.env cli.ts <command>
+npx tsx cli.ts <command>
 ```
+
+(`cli.ts` loads the repo-root `.env` itself; variables already set in the shell win.)
 
 Data lives in `local/data/pr-score.db` (SQLite via Node's built-in `node:sqlite`, not the
 `better-sqlite3` npm package — that native binding segfaulted in this environment; the
@@ -63,12 +65,30 @@ about colleagues.
   convention or a correction. Skip the prompt with `--focus "..."` (or `--focus ""` to
   force-skip non-interactively).
 
+  If a project has no `conventions/<slug>.md` of its own (auto-match on
+  `path_with_namespace` missed), it asks you to pick one from the files in
+  `../conventions/` instead of silently falling back to `default.md`.
+
+  On posting, each finding with a `file`/`line` also goes up as its own inline GitLab
+  discussion thread (separate from the aggregate score comment) — the contributor can
+  reply directly on that specific finding. The mapping is recorded in the local DB
+  (`finding_discussions` table) so `sync-replies` can find it again later.
+
+- **`sync-replies <project-id> <mr-iid>`** — pulls contributor replies off the finding
+  threads a prior `review` posted, into the local DB (`finding_responses` table).
+  Read+DB only, no LLM cost, safe to rerun (already-synced replies are skipped). Errors
+  if the MR has no tracked finding threads yet (run `review` and post first).
+
 - **`distill [--author <username>] [--project <project-id>]`** — on demand (never
-  automatic, to control LLM cost): turns an author's corrections into a few reusable
-  insight statements, stored so future `review` runs see them. No-op for an author with
-  no corrections yet. `--project` scopes both the corrections read and the resulting
-  insights to that repo (see "Per-repo conventions and memory" below); omit it to distill
-  across all of an author's corrections into a global (cross-repo) insight, same as before.
+  automatic, to control LLM cost): turns an author's corrections *and* finding replies
+  (from `sync-replies`) into a few reusable insight statements, stored so future `review`
+  runs see them. A correction is the reviewer overriding a wrong score; a finding reply
+  is the contributor explaining or pushing back on one specific flagged issue — the LLM
+  is prompted to only bank an insight from a reply when it shows the flagged pattern is
+  actually acceptable, not from a plain "fixed" acknowledgement. No-op for an author with
+  neither yet. `--project` scopes the read and the resulting insights to that repo (see
+  "Per-repo conventions and memory" below); omit it to distill across all of an author's
+  corrections/replies into a global (cross-repo) insight, same as before.
 
 - **`dashboard [--port 4173]`** — starts the backoffice at `http://127.0.0.1:4173`
   (no auth — local-only). Build the frontend once first:
@@ -76,6 +96,13 @@ about colleagues.
   ```bash
   cd backoffice/web && npm install && npm run build
   ```
+
+  Each finding shows its GitLab thread (replies synced by `sync-replies`) plus nearby mined
+  comments. 👍 = finding correct (author-scoped insight); 👎 = false positive (project-wide
+  insight, refunds the severity penalty if the score box is left blank). With
+  `CI_SERVER_URL`/`GITLAB_API_TOKEN` set, votes and tags on findings that were posted as
+  threads are mirrored as one reply per thread, edited in place; 👎 resolves the thread.
+  Posting is on by default for open MRs, opt-in for merged ones.
 
 ## Per-repo conventions and memory
 

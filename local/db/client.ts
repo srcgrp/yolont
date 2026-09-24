@@ -38,4 +38,44 @@ function migrate(db: DatabaseSync): void {
   if (!correctionsCols.some((c) => c.name === "corrected_note")) {
     db.exec("ALTER TABLE corrections ADD COLUMN corrected_note TEXT");
   }
+
+  const discussionCols = db.prepare("PRAGMA table_info(finding_discussions)").all() as { name: string }[];
+  if (!discussionCols.some((c) => c.name === "decision_note_id")) {
+    db.exec("ALTER TABLE finding_discussions ADD COLUMN decision_note_id INTEGER");
+    db.exec("ALTER TABLE finding_discussions ADD COLUMN decision_sync_error TEXT");
+  }
+
+  backfillFindings(db);
+}
+
+/**
+ * One-time backfill: the `findings` table didn't exist before this feature, so MRs scored
+ * prior to it have no rows there. Guarded on `findings` being empty so this only ever runs
+ * once — after that, `upsertFindingsForScore` is the sole writer.
+ */
+function backfillFindings(db: DatabaseSync): void {
+  const { count } = db.prepare("SELECT COUNT(*) AS count FROM findings").get() as { count: number };
+  if (count > 0) return;
+
+  const scores = db.prepare("SELECT merge_request_id, findings_json FROM scores").all() as {
+    merge_request_id: number;
+    findings_json: string;
+  }[];
+  const insert = db.prepare(
+    `INSERT INTO findings (merge_request_id, category, severity, issue, file, line)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT (merge_request_id, file, line, issue) DO NOTHING`,
+  );
+  for (const s of scores) {
+    const findings = JSON.parse(s.findings_json) as {
+      category?: string;
+      severity: string;
+      issue: string;
+      file?: string;
+      line?: number;
+    }[];
+    for (const f of findings) {
+      insert.run(s.merge_request_id, f.category ?? null, f.severity, f.issue, f.file ?? null, f.line ?? null);
+    }
+  }
 }

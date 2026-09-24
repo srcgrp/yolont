@@ -12,11 +12,30 @@ export interface AuthorSummary {
 }
 
 export interface Finding {
+  id: number;
   severity: "minor" | "major" | "critical";
+  category?: string;
   file?: string;
   line?: number;
   issue: string;
   suggestion?: string;
+  vote: "up" | "down" | null;
+  note: string | null;
+  tags: string[];
+  /** Only set on the review-detail page: posted as its own GitLab thread, so decisions can sync back. */
+  has_thread?: boolean;
+  posted?: boolean;
+  sync_error?: string | null;
+  /** Notes on the finding's own GitLab thread (exact). */
+  replies: ThreadNote[];
+  /** Mined human comments on the same file within a few lines (fuzzy match). */
+  nearby: ThreadNote[];
+}
+
+export interface ThreadNote {
+  author_username: string;
+  body: string;
+  created_at: string;
 }
 
 export interface ScoreEntry {
@@ -118,6 +137,36 @@ export interface ReviewDetail {
   scores: ScoreEntry[];
   corrections: CorrectionEntry[];
   comments: CommentEntry[];
+  findings: Finding[];
+}
+
+export interface QueryFindingEntry extends Finding {
+  merge_request_id: number;
+  mr_iid: number;
+  project_id: number;
+  project_path: string | null;
+  author_username: string;
+}
+
+export interface FindingsFilter {
+  project?: number;
+  author?: string;
+  tag?: string;
+}
+
+export interface FindingVoteInput {
+  vote: "up" | "down";
+  note: string;
+  adjustScore: boolean;
+  category?: string | null;
+  correctedScore?: number;
+}
+
+/** Outcome of mirroring a vote/tag change to the finding's GitLab thread. */
+export interface SyncResult {
+  /** Missing only when the server predates GitLab sync (stale dashboard process). */
+  synced?: boolean;
+  error?: string;
 }
 
 export interface CorrectionPatch {
@@ -133,14 +182,17 @@ async function getJson<T>(url: string): Promise<T> {
   return res.json() as Promise<T>;
 }
 
-async function sendJson(url: string, method: string, body?: unknown): Promise<void> {
+async function sendJson<T = void>(url: string, method: string, body?: unknown): Promise<T> {
   const res = await fetch(url, {
     method,
     headers: body ? { "Content-Type": "application/json" } : undefined,
     body: body ? JSON.stringify(body) : undefined,
   });
   if (!res.ok) throw new Error(`${url}: ${res.status}`);
+  return res.json() as Promise<T>;
 }
+
+const syncQs = (sync: boolean) => (sync ? "?sync=1" : "");
 
 export const api = {
   authors: () => getJson<AuthorSummary[]>("/api/authors"),
@@ -155,4 +207,20 @@ export const api = {
   deleteScore: (scoreId: number) => sendJson(`/api/scores/${scoreId}`, "DELETE"),
   updateCorrection: (id: number, patch: CorrectionPatch) => sendJson(`/api/corrections/${id}`, "PATCH", patch),
   deleteCorrection: (id: number) => sendJson(`/api/corrections/${id}`, "DELETE"),
+  voteFinding: (findingId: number, vote: FindingVoteInput, sync: boolean) =>
+    sendJson<SyncResult>(`/api/findings/${findingId}/vote${syncQs(sync)}`, "POST", vote),
+  unvoteFinding: (findingId: number, sync: boolean) => sendJson<SyncResult>(`/api/findings/${findingId}/vote${syncQs(sync)}`, "DELETE"),
+  addFindingTag: (findingId: number, tag: string, sync: boolean) =>
+    sendJson<SyncResult>(`/api/findings/${findingId}/tags${syncQs(sync)}`, "POST", { tag }),
+  removeFindingTag: (findingId: number, tag: string, sync: boolean) =>
+    sendJson<SyncResult>(`/api/findings/${findingId}/tags/${encodeURIComponent(tag)}${syncQs(sync)}`, "DELETE"),
+  resyncFinding: (findingId: number) => sendJson<SyncResult>(`/api/findings/${findingId}/sync`, "POST"),
+  findings: (filter: FindingsFilter) => {
+    const params = new URLSearchParams();
+    if (filter.project != null) params.set("project", String(filter.project));
+    if (filter.author) params.set("author", filter.author);
+    if (filter.tag) params.set("tag", filter.tag);
+    const qs = params.toString();
+    return getJson<QueryFindingEntry[]>(`/api/findings${qs ? `?${qs}` : ""}`);
+  },
 };

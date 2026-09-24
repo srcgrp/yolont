@@ -143,13 +143,14 @@ async function main(): Promise<number> {
         description: c.description ?? DEFAULT_CATEGORY_DESCRIPTIONS[c.name] ?? "Review this category based on the team conventions above.",
       }));
 
+      const authorHistorySummary = summarizeHistoryForPrompt(history);
       const response = await withRetry(() =>
         provider.review({
           diff: diff.text,
           truncated: diff.truncated,
           conventions,
           categories: categorySpecs,
-          authorHistorySummary: summarizeHistoryForPrompt(history),
+          authorHistorySummary,
         }),
       );
 
@@ -164,7 +165,7 @@ async function main(): Promise<number> {
         }
       }
 
-      const filteredCategories = await filterNoiseWithJev(response.categories, diff.text, env);
+      const filteredCategories = await filterNoiseWithJev(response.categories, diff.text, env, authorHistorySummary);
       const categoryMap = new Map(filteredCategories.map((c) => [c.category, { findings: c.findings, summary: c.summary }]));
       llmOutcome = { status: "ok", categories: categoryMap };
     } catch (err) {
@@ -217,6 +218,7 @@ async function main(): Promise<number> {
         record,
       }),
     );
+    await gitlab.markReviewed(projectId, mrIid);
 
     if (minio) {
       await minio.put(mr.authorUsername, appendHistoryRecord(history, mr.authorUsername, record));

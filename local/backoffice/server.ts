@@ -2,10 +2,13 @@ import fastifyStatic from "@fastify/static";
 import Fastify from "fastify";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { GitlabClient } from "../../src/gitlab/client.js";
 import { openDb } from "../db/client.js";
 import {
+  addFindingTag,
   commentVolumeByAuthor,
   deleteCorrection,
+  deleteFindingVote,
   deleteInsight,
   deleteMergeRequest,
   deleteScore,
@@ -16,23 +19,56 @@ import {
   listAuthors,
   listCommentsForMr,
   listCorrectionsForMr,
+  listFindingsForMr,
   listInsights,
   listReviews,
   listScoresForMr,
+  queryFindings,
+  removeFindingTag,
   updateCorrection,
+  upsertFindingVote,
 } from "../db/repo.js";
 import { computeAuthorTrend } from "../memory/trend.js";
+import { syncFindingDecision, type Vote } from "../review/syncDecision.js";
+
+const FINDING_TAGS = [
+  "technical-debt",
+  "security",
+  "performance",
+  "bug-risk",
+  "breaking-change",
+  "missing-tests",
+  "style",
+  "documentation",
+  "duplication",
+  "accessibility",
+] as const;
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const WEB_DIST = join(__dirname, "web", "dist");
 
 export interface DashboardOptions {
   port?: number;
+  /** Enables posting vote/tag decisions back to GitLab finding threads. */
+  gitlab?: { host: string; token: string };
 }
 
 export async function startDashboard(opts: DashboardOptions = {}): Promise<void> {
   const db = openDb();
   const app = Fastify({ logger: false });
+  const gitlab = opts.gitlab ? new GitlabClient(opts.gitlab) : null;
+
+  const currentVote = (findingId: number): Vote =>
+    (db.prepare(`SELECT vote FROM finding_votes WHERE finding_id = ?`).get(findingId) as { vote: Vote } | undefined)?.vote ?? null;
+
+  /** DB change is already committed; `?sync=1` mirrors it to the finding's GitLab thread. */
+  async function maybeSync(findingId: number, prevVote: Vote, sync: string | undefined) {
+    if (sync !== "1") return { ok: true, synced: false };
+    if (!gitlab) return { ok: true, synced: false, error: "GitLab not configured — set CI_SERVER_URL and GITLAB_API_TOKEN" };
+    const result = await syncFindingDecision(db, gitlab, findingId, prevVote);
+    if (result.error) console.error(`[dashboard] GitLab sync failed for finding ${findingId}: ${result.error}`);
+    return { ok: true, ...result };
+  }
 
   app.get("/api/authors", async () => {
     return listAuthors(db).map((author) => {
@@ -86,7 +122,54 @@ export async function startDashboard(opts: DashboardOptions = {}): Promise<void>
       })),
       corrections: listCorrectionsForMr(db, mergeRequestId),
       comments: listCommentsForMr(db, mergeRequestId),
+      findings: listFindingsForMr(db, mergeRequestId),
     };
+  });
+
+  app.get<{ Querystring: { project?: string; author?: string; tag?: string } }>("/api/findings", async (req) => {
+    const { project, author, tag } = req.query;
+    return queryFindings(db, { projectId: project ? Number(project) : undefined, authorUsername: author, tag });
+  });
+
+  app.post<{
+    Params: { id: string };
+    Querystring: { sync?: string };
+    Body: { vote: "up" | "down"; note: string; adjustScore: boolean; category?: string | null; correctedScore?: number };
+  }>("/api/findings/:id/vote", async (req, reply) => {
+    const { vote, note, adjustScore, category, correctedScore } = req.body;
+    if (vote !== "up" && vote !== "down") return reply.code(400).send({ error: "vote must be 'up' or 'down'" });
+    if (!note || !note.trim()) return reply.code(400).send({ error: "note is required" });
+    const id = Number(req.params.id);
+    const prev = currentVote(id);
+    upsertFindingVote(db, id, { vote, note: note.trim(), adjustScore, category, correctedScore });
+    return maybeSync(id, prev, req.query.sync);
+  });
+
+  app.delete<{ Params: { id: string }; Querystring: { sync?: string } }>("/api/findings/:id/vote", async (req) => {
+    const id = Number(req.params.id);
+    const prev = currentVote(id);
+    deleteFindingVote(db, id);
+    return maybeSync(id, prev, req.query.sync);
+  });
+
+  app.post<{ Params: { id: string }; Querystring: { sync?: string }; Body: { tag: string } }>("/api/findings/:id/tags", async (req, reply) => {
+    const { tag } = req.body;
+    if (!(FINDING_TAGS as readonly string[]).includes(tag)) return reply.code(400).send({ error: "invalid tag" });
+    const id = Number(req.params.id);
+    addFindingTag(db, id, tag);
+    return maybeSync(id, currentVote(id), req.query.sync);
+  });
+
+  app.delete<{ Params: { id: string; tag: string }; Querystring: { sync?: string } }>("/api/findings/:id/tags/:tag", async (req) => {
+    const id = Number(req.params.id);
+    removeFindingTag(db, id, req.params.tag);
+    return maybeSync(id, currentVote(id), req.query.sync);
+  });
+
+  /** Retry after a failed sync. prevVote = current: re-resolves on 👎, never reopens. */
+  app.post<{ Params: { id: string } }>("/api/findings/:id/sync", async (req) => {
+    const id = Number(req.params.id);
+    return maybeSync(id, currentVote(id), "1");
   });
 
   app.delete<{ Params: { id: string } }>("/api/reviews/:id", async (req) => {

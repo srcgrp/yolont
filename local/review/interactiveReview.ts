@@ -1,11 +1,12 @@
 import { confirm, intro, isCancel, log, multiselect, outro, select, spinner, text } from "@clack/prompts";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import pc from "picocolors";
 import { renderComment } from "../../src/comment/render.js";
 import { scanDiffForSecrets } from "../../src/checks/secrets.js";
 import { runDeterministicChecks } from "../../src/checks/runner.js";
-import { DiffError, getMrDiff, isInsideGitWorkTree, truncateDiff } from "../../src/git.js";
-import { GitlabClient } from "../../src/gitlab/client.js";
+import { DiffError, getMrDiff, isInsideGitWorkTree, resolveDiffPosition, truncateDiff } from "../../src/git.js";
+import { GitlabClient, PR_SCORE_LABEL } from "../../src/gitlab/client.js";
 import { createLlmProvider, filterNoiseWithJev, LlmParseError, withRetry, type ReviewCategorySpec } from "../../src/llm/index.js";
 import { loadRubric } from "../../src/rubric/loader.js";
 import { computeFinalScore } from "../../src/scoring/engine.js";
@@ -13,7 +14,7 @@ import { DEFAULT_CATEGORY_DESCRIPTIONS, resolveCategory, type LlmOutcome } from 
 import type { ScoredCategory } from "../../src/scoring/types.js";
 import { listConventionFiles, resolveConventionsPath } from "../conventions/resolve.js";
 import { openDb } from "../db/client.js";
-import { insertCorrection, upsertMergeRequest, upsertProject, upsertScore } from "../db/repo.js";
+import { insertCorrection, insertFindingDiscussion, upsertMergeRequest, upsertProject, upsertScore } from "../db/repo.js";
 import { buildAuthorHistorySummary } from "../memory/context.js";
 import { computeAuthorTrend } from "../memory/trend.js";
 import { CONVENTIONS_DIR, DEFAULT_CONVENTIONS_PATH, DEFAULT_RUBRIC_PATH } from "../paths.js";
@@ -62,6 +63,11 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
   let scoredCategories: ScoredCategory[];
   let diffTruncated: boolean;
   let diffOmittedFiles: string[];
+  // Only the non-cached path below fetches the diff this run; a resumed cached session
+  // skips it entirely. Kept around (rather than only living in that branch's scope) because
+  // the posting loop needs the raw diff text to resolve each finding's line position —
+  // re-fetched lazily there if this is still unset (see fetchDiffText).
+  let diffText: string | undefined;
 
   if (cached) {
     log.info(`Resuming cached review from ${new Date(cached.savedAt).toLocaleString()} (diff + LLM skipped).`);
@@ -100,6 +106,7 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
     s.stop(
       `Diff fetched${diff.truncated ? " (truncated)" : ""}${diff.omittedFiles.length > 0 ? ` (${diff.omittedFiles.length} generated file(s) omitted)` : ""}`,
     );
+    diffText = diff.text;
 
     s.start("Scanning for secrets");
     const secretsResult = await scanDiffForSecrets(diff.text);
@@ -158,10 +165,19 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
         if (process.env.TYPESAFE_API_KEY) {
           s.start("Cross-checking findings with Jev");
         }
-        const filteredCategories = await filterNoiseWithJev(response.categories, diff.text, process.env);
+        const filteredCategories = await filterNoiseWithJev(response.categories, diff.text, process.env, authorHistorySummary);
         if (process.env.TYPESAFE_API_KEY) {
           const findingCountAfter = filteredCategories.reduce((n, c) => n + c.findings.length, 0);
           s.stop(`Jev cross-check complete (${findingCountBefore - findingCountAfter} of ${findingCountBefore} findings dropped as likely noise)`);
+
+          response.categories.forEach((c, ci) => {
+            const kept = filteredCategories[ci]?.findings ?? [];
+            const dropped = c.findings.filter((f) => !kept.includes(f));
+            for (const f of dropped) {
+              const loc = f.file ? ` ${f.file}${f.line ? `:${f.line}` : ""}` : "";
+              log.warn(pc.dim(pc.strikethrough(`[jev-dropped] [${c.category}] [${f.severity}]${loc} ${stripStrayTags(f.issue)}`)));
+            }
+          });
         }
 
         const categoryMap = new Map(filteredCategories.map((c) => [c.category, { findings: c.findings, summary: c.summary }]));
@@ -315,7 +331,7 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
     scoredAt: new Date().toISOString(),
     finalScore,
     categoryScores: Object.fromEntries(scoredCategories.map((c) => [c.name, c.score])),
-    findings: scoredCategories.flatMap((c) => c.findings),
+    findings: scoredCategories.flatMap((c) => c.findings.map((f) => ({ ...f, category: c.name }))),
     source: "llm_live",
     modelUsed: process.env.ANTHROPIC_MODEL ?? process.env.OPENCODE_ZEN_MODEL ?? process.env.OLLAMA_MODEL,
   });
@@ -354,13 +370,95 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
       }),
     );
     log.success("Posted to GitLab.");
+
+    const findingsWithFile = scoredCategories.flatMap((c) =>
+      c.findings.filter((f) => f.file && f.line != null).map((f) => ({ ...f, category: c.name })),
+    );
+    if (findingsWithFile.length > 0 && diffText === undefined) {
+      // Cached-session resume skipped the diff fetch entirely this run, but posting still
+      // needs the raw diff to work out each finding's old_line/new_line (see below).
+      diffText = await fetchDiffText(client, opts.projectId, opts.mrIid, mr.targetBranch, rubric.max_diff_bytes);
+    }
+
+    let postedThreads = 0;
+    for (const finding of findingsWithFile) {
+      // GitLab rejects a position that only sets new_line unless that line was actually
+      // added — a comment on an unchanged/context line needs old_line too, or GitLab 400s
+      // and the finding silently never appears as an inline comment (the original bug here:
+      // whichever findings happened to land on context lines vs. added lines).
+      const resolvedPosition = resolveDiffPosition(diffText!, finding.file!, finding.line!);
+      if (!resolvedPosition) {
+        log.warn(`Skipping finding thread for ${finding.file}:${finding.line} — line not found in the diff.`);
+        continue;
+      }
+
+      const body = [
+        `**[${finding.severity}/${finding.category}] PR-Score finding**`,
+        "",
+        finding.issue,
+        finding.suggestion ? `\n_Suggestion: ${finding.suggestion}_` : "",
+        "",
+        "<sub>Reply here to explain or say you've fixed it — future reviews will use it as context.</sub>",
+      ].join("\n");
+      try {
+        const { discussionId, noteId } = await client.postFindingDiscussion(opts.projectId, opts.mrIid, body, {
+          ...mr.diffRefs,
+          filePath: finding.file!,
+          line: resolvedPosition.newLine,
+          oldLine: resolvedPosition.oldLine,
+        });
+        insertFindingDiscussion(db, {
+          mergeRequestId: mrRow.id,
+          discussionId,
+          category: finding.category,
+          severity: finding.severity,
+          issue: finding.issue,
+          file: finding.file,
+          line: finding.line,
+          postedNoteId: noteId,
+        });
+        postedThreads++;
+      } catch (err) {
+        log.warn(`Could not post finding thread for ${finding.file}:${finding.line}: ${(err as Error).message}`);
+      }
+    }
+    if (postedThreads > 0) log.success(`Posted ${postedThreads} finding thread(s) — replies can be pulled back with 'sync-replies'.`);
   } else {
     log.info("Not posted (read-only / local phase).");
   }
 
+  const shouldLabel = await confirm({
+    message: `Add the '${PR_SCORE_LABEL}' label to this MR on GitLab?`,
+    initialValue: Boolean(shouldPost),
+  });
+  if (isCancel(shouldLabel)) return cancelled(db);
+  if (shouldLabel && (await client.markReviewed(opts.projectId, opts.mrIid))) log.success(`Labeled '${PR_SCORE_LABEL}'.`);
+
   clearSession(opts.projectId, opts.mrIid, mr.sha);
   outro("Done.");
   db.close();
+}
+
+/** Same local-git-then-GitLab-API fallback as the main review flow's diff fetch, minus the
+ * spinner/logging — used only to re-derive positions for posting when a cached session
+ * resumed without ever fetching the diff this run. */
+async function fetchDiffText(
+  client: GitlabClient,
+  projectId: number,
+  mrIid: number,
+  targetBranch: string,
+  maxDiffBytes: number,
+): Promise<string> {
+  try {
+    if (await isInsideGitWorkTree()) {
+      const diff = await getMrDiff({ targetBranch, baseSha: process.env.CI_MERGE_REQUEST_DIFF_BASE_SHA }, maxDiffBytes);
+      return diff.text;
+    }
+    throw new DiffError("cwd is not a git checkout");
+  } catch {
+    const text_ = await client.getMrDiffText(projectId, mrIid);
+    return truncateDiff(text_, maxDiffBytes).text;
+  }
 }
 
 // minimax-m3 (free-tier fallback) occasionally leaks its own JSON-delimiter
@@ -369,17 +467,27 @@ function stripStrayTags(s: string): string {
   return s.replace(/<\/?[a-z_]+>/gi, "").trim();
 }
 
+const SEVERITY_COLOR: Record<string, (s: string) => string> = {
+  critical: pc.red,
+  major: pc.yellow,
+  minor: pc.gray,
+};
+
 function printScoreSummary(finalScore: number, pass: boolean, threshold: number, categories: ScoredCategory[]): void {
+  const scoreColor = pass ? pc.green : pc.red;
   console.log("");
-  console.log(`Score: ${finalScore}/100 (${pass ? "pass" : "fail"} vs threshold ${threshold})`);
+  console.log(`${pc.bold("Score:")} ${scoreColor(pc.bold(`${finalScore}/100`))} ${pass ? pc.green("(pass") : pc.red("(fail")} vs threshold ${threshold})`);
   for (const c of categories) {
-    const status = !c.available ? "excluded" : c.score >= 70 ? "ok" : "needs work";
-    console.log(`  ${c.name.padEnd(20)} ${String(c.score).padStart(3)}/100  ${status}`);
-    if (c.note) console.log(`    ${stripStrayTags(c.note)}`);
+    const status = !c.available ? pc.gray("excluded") : c.score >= 70 ? pc.green("ok") : pc.yellow("needs work");
+    const scoreColorFn = !c.available ? pc.gray : c.score >= 70 ? pc.green : pc.yellow;
+    const scorePadded = `${String(c.score).padStart(3)}/100`;
+    console.log(`  ${pc.bold(c.name.padEnd(20))} ${scoreColorFn(scorePadded)}  ${status}`);
+    if (c.note) console.log(pc.dim(`    ${stripStrayTags(c.note)}`));
     for (const f of c.findings) {
+      const color = SEVERITY_COLOR[f.severity] ?? pc.white;
       const loc = f.file ? ` ${f.file}${f.line ? `:${f.line}` : ""}` : "";
-      console.log(`    - [${f.severity}]${loc} ${stripStrayTags(f.issue)}`);
-      if (f.suggestion) console.log(`        suggestion: ${stripStrayTags(f.suggestion)}`);
+      console.log(`    - ${color(pc.bold(`[${f.severity}]`))}${pc.dim(loc)} ${stripStrayTags(f.issue)}`);
+      if (f.suggestion) console.log(pc.cyan(`        suggestion: ${stripStrayTags(f.suggestion)}`));
     }
   }
   console.log("");

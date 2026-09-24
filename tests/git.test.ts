@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { omitGeneratedFiles, truncateDiff } from "../src/git.js";
+import { omitGeneratedFiles, resolveDiffPosition, truncateDiff } from "../src/git.js";
 
 const lockfileDiff = `diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
 index 1111111..2222222 100644
@@ -46,6 +46,46 @@ describe("omitGeneratedFiles", () => {
     const { text, omittedFiles } = omitGeneratedFiles(realCodeDiff);
     expect(omittedFiles).toEqual([]);
     expect(text).toBe(realCodeDiff);
+  });
+});
+
+describe("resolveDiffPosition", () => {
+  // Two hunks in one file: an added line (5), an unchanged/context line (8), and a
+  // removed line that shifts old/new numbering apart from each other.
+  const diff = `diff --git a/src/foo.ts b/src/foo.ts
+index 1111111..2222222 100644
+--- a/src/foo.ts
++++ b/src/foo.ts
+@@ -1,4 +1,5 @@
+ line1
+ line2
+-line3
++line3-changed
++line5-added
+ line4
+@@ -10,3 +11,3 @@
+ context-before
+-old-context-line
++new-context-line
+ context-after
+`;
+
+  it("returns only newLine for a pure addition", () => {
+    // new-file line 4 is "line5-added" — a '+' line with no old counterpart.
+    expect(resolveDiffPosition(diff, "src/foo.ts", 4)).toEqual({ newLine: 4 });
+  });
+
+  it("returns both oldLine and newLine for an unchanged context line", () => {
+    // new-file line 5 is " line4" — unchanged, so GitLab needs old_line too (old-file line 4).
+    expect(resolveDiffPosition(diff, "src/foo.ts", 5)).toEqual({ oldLine: 4, newLine: 5 });
+  });
+
+  it("returns null when the file isn't in the diff", () => {
+    expect(resolveDiffPosition(diff, "src/other.ts", 1)).toBeNull();
+  });
+
+  it("returns null when the line isn't part of any hunk", () => {
+    expect(resolveDiffPosition(diff, "src/foo.ts", 999)).toBeNull();
   });
 });
 

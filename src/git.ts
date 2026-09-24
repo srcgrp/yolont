@@ -106,6 +106,48 @@ function isGeneratedFile(path: string, block: string): boolean {
   return GENERATED_CONTENT_MARKERS.some((marker) => head.includes(marker));
 }
 
+/**
+ * GitLab's discussion-position API requires `old_line` in addition to `new_line` for any
+ * comment on an unchanged (context) line — `new_line` alone only works for a line that was
+ * actually added. A finding's line number is always in new-file numbering; this walks the
+ * unified diff hunks for `filePath` to classify that line and return the position GitLab
+ * will actually accept. Returns null if the line isn't part of the diff at all (LLM
+ * hallucinated a location) — callers should skip posting rather than guess.
+ */
+export function resolveDiffPosition(diffText: string, filePath: string, newLine: number): { oldLine?: number; newLine: number } | null {
+  const blocks = diffText.split(/(?=^diff --git )/m).filter((b) => b.length > 0);
+  const block = blocks.find((b) => extractFilePath(b) === filePath);
+  if (!block) return null;
+
+  const lines = block.split("\n");
+  let oldLineNum = 0;
+  let newLineNum = 0;
+
+  for (const line of lines) {
+    const hunkHeader = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+    if (hunkHeader) {
+      oldLineNum = Number(hunkHeader[1]);
+      newLineNum = Number(hunkHeader[2]);
+      continue;
+    }
+    if (oldLineNum === 0 && newLineNum === 0) continue; // before the first hunk (file headers)
+
+    if (line.startsWith("+")) {
+      if (newLineNum === newLine) return { newLine };
+      newLineNum++;
+    } else if (line.startsWith("-")) {
+      oldLineNum++;
+    } else if (line.startsWith(" ")) {
+      if (newLineNum === newLine) return { oldLine: oldLineNum, newLine };
+      oldLineNum++;
+      newLineNum++;
+    }
+    // lines like "\ No newline at end of file" affect neither counter
+  }
+
+  return null;
+}
+
 export function truncateDiff(text: string, maxBytes: number): DiffResult {
   const { text: filtered, omittedFiles } = omitGeneratedFiles(text);
   if (Buffer.byteLength(filtered, "utf8") <= maxBytes) {

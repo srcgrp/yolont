@@ -87,6 +87,10 @@ CREATE TABLE IF NOT EXISTS finding_discussions (
   file TEXT,
   line INTEGER,
   posted_note_id INTEGER NOT NULL,
+  -- Our single vote/tag decision reply on this thread (local/review/syncDecision.ts),
+  -- edited in place on every change so the thread shows only the latest decision.
+  decision_note_id INTEGER,
+  decision_sync_error TEXT,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
   UNIQUE (merge_request_id, file, line, issue)
 );
@@ -105,3 +109,42 @@ CREATE TABLE IF NOT EXISTS finding_responses (
 );
 
 CREATE INDEX IF NOT EXISTS idx_finding_responses_discussion ON finding_responses (finding_discussion_id);
+
+-- One row per finding surfaced by a score (see local/db/repo.ts upsertFindingsForScore),
+-- giving each finding a stable id so votes/tags can attach to it. Dedupe key matches
+-- finding_discussions above — a finding reappearing across a re-review keeps its id.
+CREATE TABLE IF NOT EXISTS findings (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  merge_request_id INTEGER NOT NULL REFERENCES merge_requests (id),
+  category TEXT,
+  severity TEXT NOT NULL,
+  issue TEXT NOT NULL,
+  file TEXT,
+  line INTEGER,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  UNIQUE (merge_request_id, file, line, issue)
+);
+CREATE INDEX IF NOT EXISTS idx_findings_mr ON findings (merge_request_id);
+
+CREATE TABLE IF NOT EXISTS finding_votes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  finding_id INTEGER NOT NULL UNIQUE REFERENCES findings (id),
+  vote TEXT NOT NULL CHECK (vote IN ('up', 'down')),
+  note TEXT NOT NULL,
+  correction_id INTEGER REFERENCES corrections (id),
+  insight_id INTEGER REFERENCES insights (id),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE TABLE IF NOT EXISTS finding_tags (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  finding_id INTEGER NOT NULL REFERENCES findings (id),
+  tag TEXT NOT NULL CHECK (tag IN (
+    'technical-debt', 'security', 'performance', 'bug-risk', 'breaking-change',
+    'missing-tests', 'style', 'documentation', 'duplication', 'accessibility'
+  )),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  UNIQUE (finding_id, tag)
+);
+CREATE INDEX IF NOT EXISTS idx_finding_tags_finding ON finding_tags (finding_id);
+CREATE INDEX IF NOT EXISTS idx_finding_tags_tag ON finding_tags (tag);

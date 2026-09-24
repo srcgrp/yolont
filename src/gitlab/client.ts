@@ -2,6 +2,9 @@ import { Gitlab } from "@gitbeaker/rest";
 
 export const PR_SCORE_MARKER = "<!-- pr-score:v1 -->";
 
+/** Added to an MR once a score is posted, so the GitLab MR list can filter reviewed vs not. */
+export const PR_SCORE_LABEL = "llm-reviewed";
+
 export interface MrMetadata {
   projectId: number;
   iid: number;
@@ -14,6 +17,7 @@ export interface MrMetadata {
   sourceBranch: string;
   sha: string;
   webUrl: string;
+  diffRefs: { baseSha: string; startSha: string; headSha: string };
 }
 
 export interface JobSummary {
@@ -74,6 +78,11 @@ export class GitlabClient {
       sourceBranch: mr.source_branch ?? "",
       sha: mr.sha ?? "",
       webUrl: mr.web_url ?? "",
+      diffRefs: {
+        baseSha: mr.diff_refs?.base_sha ?? "",
+        startSha: mr.diff_refs?.start_sha ?? "",
+        headSha: mr.diff_refs?.head_sha ?? "",
+      },
     };
   }
 
@@ -84,6 +93,18 @@ export class GitlabClient {
       await this.api.MergeRequestNotes.edit(projectId, mrIid, existing.id, { body });
     } else {
       await this.api.MergeRequestNotes.create(projectId, mrIid, body);
+    }
+  }
+
+  /** Best-effort: `add_labels` keeps existing labels, and GitLab creates the project label on
+   * first use. A token without label rights shouldn't fail an otherwise-posted review. */
+  async markReviewed(projectId: number, mrIid: number): Promise<boolean> {
+    try {
+      await this.api.MergeRequests.edit(projectId, mrIid, { addLabels: PR_SCORE_LABEL });
+      return true;
+    } catch (err) {
+      console.warn(`[pr-score] could not add '${PR_SCORE_LABEL}' label: ${(err as Error).message}`);
+      return false;
     }
   }
 
@@ -195,6 +216,89 @@ export class GitlabClient {
     return comments;
   }
 
+  /**
+   * Posts one finding as its own discussion thread — repliable by the contributor,
+   * unlike the single aggregate note from upsertPrScoreNote. `position` pins it to a
+   * diff line (from MrMetadata.diffRefs, captured at review time); omit it to post a
+   * general (still repliable) discussion for a finding with no file/line.
+   *
+   * `oldLine` matters: GitLab rejects a position with only `new_line` unless that line
+   * was actually added — a comment on an unchanged/context line needs `old_line` too (see
+   * resolveDiffPosition in src/git.ts, which is what callers should use to compute this).
+   */
+  async postFindingDiscussion(
+    projectId: number,
+    mrIid: number,
+    body: string,
+    position?: { baseSha: string; startSha: string; headSha: string; filePath: string; line: number; oldLine?: number },
+  ): Promise<{ discussionId: string; noteId: number }> {
+    const discussion = await this.api.MergeRequestDiscussions.create(projectId, mrIid, body, {
+      position: position
+        ? {
+            baseSha: position.baseSha,
+            startSha: position.startSha,
+            headSha: position.headSha,
+            newPath: position.filePath,
+            newLine: String(position.line),
+            ...(position.oldLine != null ? { oldLine: String(position.oldLine) } : {}),
+            positionType: "text",
+          }
+        : undefined,
+    });
+    return { discussionId: String(discussion.id), noteId: discussion.notes?.[0]?.id as number };
+  }
+
+  /** Replies on a discussion thread, or edits our earlier reply in place when `noteId` is
+   * given. Falls back to a fresh reply if that note is gone (e.g. deleted by hand in GitLab).
+   * Returns the note id to keep for the next edit. */
+  async upsertDiscussionReply(projectId: number, mrIid: number, discussionId: string, body: string, noteId?: number | null): Promise<number> {
+    if (noteId != null) {
+      try {
+        await this.api.MergeRequestDiscussions.editNote(projectId, mrIid, discussionId, noteId, { body });
+        return noteId;
+      } catch (err) {
+        if (!isNotFound(err)) throw err;
+      }
+    }
+    const note = await this.api.MergeRequestDiscussions.addNote(projectId, mrIid, discussionId, body);
+    return note.id;
+  }
+
+  async deleteDiscussionReply(projectId: number, mrIid: number, discussionId: string, noteId: number): Promise<void> {
+    try {
+      await this.api.MergeRequestDiscussions.removeNote(projectId, mrIid, discussionId, noteId);
+    } catch (err) {
+      if (!isNotFound(err)) throw err;
+    }
+  }
+
+  async resolveDiscussion(projectId: number, mrIid: number, discussionId: string, resolved: boolean): Promise<void> {
+    await this.api.MergeRequestDiscussions.resolve(projectId, mrIid, discussionId, resolved);
+  }
+
+  /** Like listMrDiscussions, but keeps notes grouped by their discussion thread — used by
+   * the local sync-replies command to find replies on a specific tracked finding thread. */
+  async listMrDiscussionThreads(projectId: number, mrIid: number): Promise<{ discussionId: string; notes: DiscussionComment[] }[]> {
+    const discussions = await this.api.MergeRequestDiscussions.all(projectId, mrIid);
+    return discussions.map((discussion) => ({
+      discussionId: String(discussion.id),
+      notes: (discussion.notes ?? [])
+        .filter((note) => !note.system)
+        .map((note) => {
+          const position = (note as { position?: DiscussionNotePosition }).position;
+          return {
+            id: note.id,
+            authorUsername: note.author?.username ?? "unknown",
+            body: note.body ?? "",
+            system: false,
+            createdAt: note.created_at ?? "",
+            file: position?.new_path ?? position?.old_path,
+            line: position?.new_line ? Number(position.new_line) : position?.old_line ? Number(position.old_line) : undefined,
+          };
+        }),
+    }));
+  }
+
   /** Used once at the start of a mining run to identify (and exclude) the bot's own notes. */
   async getCurrentUser(): Promise<{ username: string; id: number }> {
     const user = await this.api.Users.showCurrentUser();
@@ -218,4 +322,8 @@ export class GitlabClient {
       return null;
     }
   }
+}
+
+function isNotFound(err: unknown): boolean {
+  return (err as { cause?: { response?: { status?: number } } }).cause?.response?.status === 404;
 }

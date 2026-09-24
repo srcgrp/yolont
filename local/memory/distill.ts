@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { createLlmProvider } from "../../src/llm/index.js";
-import { insertInsight, listAuthorCorrections, listAuthors, type CorrectionRow } from "../db/repo.js";
+import { insertInsight, listAuthorCorrections, listAuthorFindingResponses, listAuthors, type CorrectionRow, type FindingResponseRow } from "../db/repo.js";
 
 export interface DistillOptions {
   author?: string;
@@ -24,14 +24,17 @@ export async function runDistill(db: DatabaseSync, opts: DistillOptions = {}): P
 
   for (const author of authors) {
     const corrections = listAuthorCorrections(db, author.username, 50, opts.projectId);
-    if (corrections.length === 0) {
-      console.log(`[distill] ${author.username}: no corrections yet — skipping.`);
+    const findingResponses = listAuthorFindingResponses(db, author.username, 50, opts.projectId);
+    if (corrections.length === 0 && findingResponses.length === 0) {
+      console.log(`[distill] ${author.username}: no corrections or finding replies yet — skipping.`);
       continue;
     }
 
     try {
-      const bullets = await distillCorrectionsToInsights(corrections);
-      const evidenceMrIds = [...new Set(corrections.map((c) => c.merge_request_id))];
+      const bullets = await distillToInsights(corrections, findingResponses);
+      const evidenceMrIds = [
+        ...new Set([...corrections.map((c) => c.merge_request_id), ...findingResponses.map((r) => r.merge_request_id)]),
+      ];
       for (const bullet of bullets) {
         insertInsight(db, {
           authorUsername: author.username,
@@ -41,7 +44,9 @@ export async function runDistill(db: DatabaseSync, opts: DistillOptions = {}): P
           evidenceMrIds,
         });
       }
-      console.log(`[distill] ${author.username}: wrote ${bullets.length} insight(s) from ${corrections.length} correction(s).`);
+      console.log(
+        `[distill] ${author.username}: wrote ${bullets.length} insight(s) from ${corrections.length} correction(s) and ${findingResponses.length} finding repl${findingResponses.length === 1 ? "y" : "ies"}.`,
+      );
     } catch (err) {
       console.error(`[distill] ${author.username}: failed: ${(err as Error).message}`);
     }
@@ -52,30 +57,46 @@ export async function runDistill(db: DatabaseSync, opts: DistillOptions = {}): P
  * Reuses the existing structured-review contract (LLMProvider.review) rather than
  * adding a second parallel "summarize free text" API across all three providers — the
  * schema (category/score/findings/summary) is generic enough for this: one synthetic
- * "insights" category, corrections text stands in for the "diff", and each returned
+ * "insights" category, corrections+reply text stands in for the "diff", and each returned
  * finding's `issue` field is one insight bullet. The `score` field is ignored entirely.
+ *
+ * Two distinct input kinds, both human-signal but different in nature: a correction is
+ * the *reviewer* overriding a wrong automated score; a finding reply is the *contributor*
+ * pushing back on or explaining one specific flagged issue. The prompt tells the model to
+ * tell them apart rather than flattening both into "the automated review was wrong."
  */
-async function distillCorrectionsToInsights(corrections: CorrectionRow[]): Promise<string[]> {
+async function distillToInsights(corrections: CorrectionRow[], findingResponses: FindingResponseRow[]): Promise<string[]> {
   const provider = createLlmProvider(process.env);
   const correctionsText = corrections
     .map(
       (c) =>
-        `- [${c.category ?? "overall"}] was scored ${c.original_score}, human corrected to ${c.corrected_score}. Reason: ${c.reason}`,
+        `- [correction] [${c.category ?? "overall"}] was scored ${c.original_score}, human corrected to ${c.corrected_score}. Reason: ${c.reason}`,
     )
     .join("\n");
+  const repliesText = findingResponses
+    .map(
+      (r) =>
+        `- [contributor reply] [${r.severity}/${r.category}] finding at ${r.file ?? "?"}:${r.line ?? "?"}: "${r.issue}" — contributor replied: "${r.body}"`,
+    )
+    .join("\n");
+  const combinedText = [correctionsText, repliesText].filter(Boolean).join("\n");
 
   const response = await provider.review({
-    diff: correctionsText,
+    diff: combinedText,
     truncated: false,
     conventions: "",
     categories: [
       {
         name: "insights",
         description:
-          "Not a code review — you are given a list of human corrections to prior automated PR scores for one author. " +
-          "Extract 2-5 concise, reusable statements about this author's actual review patterns or preferences that would " +
-          "help a future reviewer avoid repeating the same mistake. Put each statement in a finding's `issue` field, " +
-          "severity 'minor' for all of them, no file/line/suggestion needed.",
+          "Not a code review — you are given human signal about prior automated PR reviews for one author, of two kinds. " +
+          "'[correction]' lines are a human reviewer overriding a wrong automated score — extract what pattern the automation " +
+          "got wrong. '[contributor reply]' lines are the contributor's own reply on one specific flagged finding — extract an " +
+          "insight only when the reply shows the flagged pattern is actually intentional or acceptable in this codebase (so a " +
+          "future review should stop flagging it); skip a reply that's just 'fixed' or an acknowledgement with no new " +
+          "information. Extract 2-5 concise, reusable statements total that would help a future reviewer avoid repeating the " +
+          "same mistake. Put each statement in a finding's `issue` field, severity 'minor' for all of them, no " +
+          "file/line/suggestion needed.",
       },
     ],
     authorHistorySummary: "",

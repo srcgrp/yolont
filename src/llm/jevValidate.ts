@@ -30,6 +30,9 @@ export async function filterNoiseWithJev(
   categories: LlmCategoryResult[],
   diffText: string,
   env: JevEnv,
+  // Same memory string the LLM saw (insights, human corrections, disputed/confirmed
+  // findings) so Jev judges findings against what reviewers already accepted/rejected.
+  memory?: string,
 ): Promise<LlmCategoryResult[]> {
   if (!env.TYPESAFE_API_KEY) return categories;
   if (categories.every((c) => c.findings.length === 0)) return categories;
@@ -39,7 +42,7 @@ export async function filterNoiseWithJev(
     c.findings.forEach((f, fi) => {
       questions[`${ci}_${fi}`] = {
         type: "noul",
-        instructions: `Given the diff, is this a genuine, actionable code issue — not noise, a false positive, or a nitpick about something already fine?\nSeverity claimed: ${f.severity}\nFile: ${f.file ?? "(unspecified)"}${f.line ? `:${f.line}` : ""}\nIssue: ${f.issue}`,
+        instructions: `Given the diff, is this a genuine, actionable code issue — consistent with the reviewer memory, not noise, a false positive, or a nitpick about something already fine?\nSeverity claimed: ${f.severity}\nFile: ${f.file ?? "(unspecified)"}${f.line ? `:${f.line}` : ""}\nIssue: ${f.issue}`,
       };
     });
   });
@@ -49,7 +52,7 @@ export async function filterNoiseWithJev(
     const res = await fetch(ENDPOINT, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${env.TYPESAFE_API_KEY}` },
-      body: JSON.stringify({ model: env.JEV_MODEL ?? DEFAULT_MODEL, state: diffText, questions }),
+      body: JSON.stringify({ model: env.JEV_MODEL ?? DEFAULT_MODEL, state: memory ? `Reviewer memory (past human feedback on findings — weight heavily):\n${memory}\n\n--- DIFF ---\n${diffText}` : diffText, questions }),
     });
     if (!res.ok) throw new Error(`Jev returned ${res.status}: ${await res.text()}`);
     response = (await res.json()) as JevResponse;

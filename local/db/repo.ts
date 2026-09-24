@@ -1,4 +1,9 @@
 import type { DatabaseSync } from "node:sqlite";
+import { SeverityPenaltiesSchema } from "../../src/rubric/schema.js";
+import type { SeverityPenalties } from "../../src/scoring/types.js";
+
+// ponytail: rubric defaults, not the repo's .pr-score rubric (not stored locally); the vote UI lets you override the score.
+const DEFAULT_PENALTIES: SeverityPenalties = SeverityPenaltiesSchema.parse({});
 
 export interface MergeRequestRow {
   id: number;
@@ -38,6 +43,12 @@ export function upsertMergeRequest(
     )
     .get(mr.projectId, mr.mrIid, mr.authorUsername, mr.sha, mr.title, mr.mergedAt, mr.source) as unknown as MergeRequestRow;
   return row;
+}
+
+export function getMergeRequestByProjectAndIid(db: DatabaseSync, projectId: number, mrIid: number): MergeRequestRow | undefined {
+  return db
+    .prepare(`SELECT id, mined_discussions_at FROM merge_requests WHERE project_id = ? AND mr_iid = ?`)
+    .get(projectId, mrIid) as unknown as MergeRequestRow | undefined;
 }
 
 export function markDiscussionsMined(db: DatabaseSync, mergeRequestId: number): void {
@@ -85,6 +96,25 @@ export function upsertScore(
     s.source,
     s.modelUsed ?? null,
   );
+  upsertFindingsForScore(db, s.mergeRequestId, s.findings as { category?: string; severity: string; issue: string; file?: string; line?: number }[]);
+}
+
+/** Gives each finding a stable row/id — see `findings` table comment in schema.sql for the
+ * dedupe rationale. `ON CONFLICT DO NOTHING` means a finding that reappears across a
+ * re-review keeps its original id, so votes/tags on it survive a rescore. */
+export function upsertFindingsForScore(
+  db: DatabaseSync,
+  mergeRequestId: number,
+  findings: { category?: string; severity: string; issue: string; file?: string; line?: number }[],
+): void {
+  const insert = db.prepare(
+    `INSERT INTO findings (merge_request_id, category, severity, issue, file, line)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT (merge_request_id, file, line, issue) DO NOTHING`,
+  );
+  for (const f of findings) {
+    insert.run(mergeRequestId, f.category ?? null, f.severity, f.issue, f.file ?? null, f.line ?? null);
+  }
 }
 
 export function insertCorrection(
@@ -97,10 +127,16 @@ export function insertCorrection(
     reason: string;
     correctedNote?: string;
   },
-): void {
-  db.prepare(
-    `INSERT INTO corrections (merge_request_id, category, original_score, corrected_score, reason, corrected_note) VALUES (?, ?, ?, ?, ?, ?)`,
-  ).run(c.mergeRequestId, c.category, c.originalScore, c.correctedScore, c.reason, c.correctedNote ?? null);
+): number {
+  const row = db
+    .prepare(
+      `INSERT INTO corrections (merge_request_id, category, original_score, corrected_score, reason, corrected_note)
+       VALUES (?, ?, ?, ?, ?, ?) RETURNING id`,
+    )
+    .get(c.mergeRequestId, c.category, c.originalScore, c.correctedScore, c.reason, c.correctedNote ?? null) as unknown as {
+    id: number;
+  };
+  return row.id;
 }
 
 export function insertInsight(
@@ -112,10 +148,365 @@ export function insertInsight(
     insightText: string;
     evidenceMrIds: number[];
   },
+): number {
+  const row = db
+    .prepare(
+      `INSERT INTO insights (author_username, project_id, category, insight_text, evidence_mr_ids_json)
+       VALUES (?, ?, ?, ?, ?) RETURNING id`,
+    )
+    .get(i.authorUsername, i.projectId, i.category, i.insightText, JSON.stringify(i.evidenceMrIds)) as unknown as { id: number };
+  return row.id;
+}
+
+export function insertFindingDiscussion(
+  db: DatabaseSync,
+  d: {
+    mergeRequestId: number;
+    discussionId: string;
+    category: string;
+    severity: string;
+    issue: string;
+    file?: string;
+    line?: number;
+    postedNoteId: number;
+  },
 ): void {
   db.prepare(
-    `INSERT INTO insights (author_username, project_id, category, insight_text, evidence_mr_ids_json) VALUES (?, ?, ?, ?, ?)`,
-  ).run(i.authorUsername, i.projectId, i.category, i.insightText, JSON.stringify(i.evidenceMrIds));
+    `INSERT INTO finding_discussions (merge_request_id, discussion_id, category, severity, issue, file, line, posted_note_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(merge_request_id, file, line, issue) DO NOTHING`,
+  ).run(d.mergeRequestId, d.discussionId, d.category, d.severity, d.issue, d.file ?? null, d.line ?? null, d.postedNoteId);
+}
+
+export interface FindingRow {
+  id: number;
+  merge_request_id: number;
+  category: string | null;
+  severity: string;
+  issue: string;
+  file: string | null;
+  line: number | null;
+  vote: "up" | "down" | null;
+  note: string | null;
+  tags: string[];
+  replies: ThreadNote[];
+  nearby: ThreadNote[];
+  /** Posted as its own GitLab thread, so votes/tags can be synced back to it. */
+  has_thread: boolean;
+  /** Our decision reply currently exists on that thread. */
+  posted: boolean;
+  sync_error: string | null;
+}
+
+export interface ThreadNote {
+  author_username: string;
+  body: string;
+  created_at: string;
+}
+
+const NEARBY_LINES = 5;
+
+/** A finding's discussion: `replies` are exact (notes on the finding's own GitLab thread,
+ * joined via finding_discussions' shared dedupe key); `nearby` are mined human comments on
+ * the same file within NEARBY_LINES — fuzzy, since backfill flattens threads and file/line
+ * is the only link left. */
+export function getFindingThread(
+  db: DatabaseSync,
+  f: { merge_request_id: number; file: string | null; line: number | null; issue: string },
+): { replies: ThreadNote[]; nearby: ThreadNote[] } {
+  const replies = db
+    .prepare(
+      `SELECT fr.author_username, fr.body, fr.created_at
+       FROM finding_responses fr
+       JOIN finding_discussions fd ON fd.id = fr.finding_discussion_id
+       WHERE fd.merge_request_id = ? AND fd.file IS ? AND fd.line IS ? AND fd.issue = ?
+       ORDER BY fr.created_at ASC`,
+    )
+    .all(f.merge_request_id, f.file, f.line, f.issue) as unknown as ThreadNote[];
+  if (!f.file) return { replies, nearby: [] };
+
+  const replyBodies = new Set(replies.map((r) => r.body));
+  const nearby = (
+    db
+      .prepare(
+        `SELECT author_username, body, created_at FROM human_review_comments
+         WHERE merge_request_id = ? AND file = ? AND (? IS NULL OR ABS(line - ?) <= ?)
+         ORDER BY created_at ASC`,
+      )
+      .all(f.merge_request_id, f.file, f.line, f.line, NEARBY_LINES) as unknown as ThreadNote[]
+  ).filter((c) => !replyBodies.has(c.body)); // a later backfill also mines our own threads' replies
+  return { replies, nearby };
+}
+
+/** Findings for one MR, each with its vote (if any), tags and thread — backs the review-detail page. */
+export function listFindingsForMr(db: DatabaseSync, mergeRequestId: number): FindingRow[] {
+  const rows = db
+    .prepare(
+      `SELECT f.*, fv.vote AS vote, fv.note AS note, fd.id IS NOT NULL AS has_thread, fd.decision_note_id IS NOT NULL AS posted, fd.decision_sync_error AS sync_error,
+              (SELECT GROUP_CONCAT(ft.tag) FROM finding_tags ft WHERE ft.finding_id = f.id) AS tags_concat
+       FROM findings f
+       LEFT JOIN finding_votes fv ON fv.finding_id = f.id
+       LEFT JOIN finding_discussions fd
+         ON fd.merge_request_id = f.merge_request_id AND fd.file IS f.file AND fd.line IS f.line AND fd.issue = f.issue
+       WHERE f.merge_request_id = ?
+       ORDER BY f.id ASC`,
+    )
+    .all(mergeRequestId) as unknown as (Omit<FindingRow, "tags" | "replies" | "nearby" | "has_thread" | "posted"> & {
+    tags_concat: string | null;
+    has_thread: number;
+    posted: number;
+  })[];
+  return rows.map(({ tags_concat, has_thread, posted, ...f }) => ({
+    ...f,
+    has_thread: has_thread === 1,
+    posted: posted === 1,
+    tags: tags_concat ? tags_concat.split(",") : [],
+    ...getFindingThread(db, f),
+  }));
+}
+
+export interface FindingContext {
+  id: number;
+  merge_request_id: number;
+  category: string | null;
+  severity: string;
+  issue: string;
+  file: string | null;
+  line: number | null;
+  author_username: string;
+  project_id: number;
+  original_score: number;
+}
+
+/** Finding + its MR + latest score's category/final score — used to default a vote-driven
+ * correction's `original_score` without the caller needing to know the scoring shape. */
+export function getFindingContext(db: DatabaseSync, findingId: number): FindingContext | undefined {
+  const finding = db.prepare(`SELECT * FROM findings WHERE id = ?`).get(findingId) as unknown as
+    | { id: number; merge_request_id: number; category: string | null; severity: string; issue: string; file: string | null; line: number | null }
+    | undefined;
+  if (!finding) return undefined;
+
+  const mr = db.prepare(`SELECT author_username, project_id FROM merge_requests WHERE id = ?`).get(finding.merge_request_id) as unknown as
+    | { author_username: string; project_id: number }
+    | undefined;
+  if (!mr) return undefined;
+
+  const score = db
+    .prepare(`SELECT category_scores_json, final_score FROM scores WHERE merge_request_id = ? ORDER BY scored_at DESC LIMIT 1`)
+    .get(finding.merge_request_id) as unknown as { category_scores_json: string; final_score: number } | undefined;
+
+  let originalScore = score?.final_score ?? 0;
+  if (score && finding.category) {
+    const categoryScores = JSON.parse(score.category_scores_json) as Record<string, number>;
+    if (finding.category in categoryScores) originalScore = categoryScores[finding.category] ?? originalScore;
+  }
+
+  return {
+    id: finding.id,
+    merge_request_id: finding.merge_request_id,
+    category: finding.category,
+    severity: finding.severity,
+    issue: finding.issue,
+    file: finding.file,
+    line: finding.line,
+    author_username: mr.author_username,
+    project_id: mr.project_id,
+    original_score: originalScore,
+  };
+}
+
+/** One active vote per finding — re-voting deletes the old vote and its linked
+ * correction/insight first, so re-voting never double-counts a score adjustment. */
+export function upsertFindingVote(
+  db: DatabaseSync,
+  findingId: number,
+  v: { vote: "up" | "down"; note: string; adjustScore: boolean; category?: string | null; correctedScore?: number },
+): void {
+  deleteFindingVote(db, findingId);
+
+  const ctx = getFindingContext(db, findingId);
+  if (!ctx) throw new Error(`finding ${findingId} not found`);
+
+  // A 👎 means false positive: with no explicit score, give back the finding's severity penalty.
+  let correctedScore = v.correctedScore;
+  if (correctedScore == null && v.vote === "down") {
+    correctedScore = Math.min(100, ctx.original_score + (DEFAULT_PENALTIES[ctx.severity as keyof SeverityPenalties] ?? 0));
+  }
+
+  let correctionId: number | null = null;
+  if (v.adjustScore) {
+    const category = v.category ?? ctx.category;
+    correctionId = insertCorrection(db, {
+      mergeRequestId: ctx.merge_request_id,
+      category: category ?? null,
+      originalScore: ctx.original_score,
+      correctedScore: correctedScore ?? ctx.original_score,
+      reason: v.note,
+    });
+  }
+
+  // The vote judges the finding, not the contributor's reaction — the reply is quoted so memory
+  // learns *why*. 👍 is about this author's code (author-scoped); 👎 is reviewer calibration for
+  // the whole project (author NULL), since a false positive says nothing about the author.
+  const { replies } = getFindingThread(db, ctx);
+  const lastReply = replies.at(-1);
+  const replyText = lastReply ? ` Contributor ${lastReply.author_username} replied: "${lastReply.body.slice(0, 300)}".` : "";
+  const insightText =
+    v.vote === "up"
+      ? `Confirmed issue in ${ctx.author_username}'s code: ${ctx.issue}.${replyText} Maintainer: ${v.note}`
+      : `False positive — do not flag: ${ctx.issue}.${replyText} Maintainer agrees with contributor: ${v.note}`;
+  const insightId = insertInsight(db, {
+    authorUsername: v.vote === "up" ? ctx.author_username : null,
+    projectId: ctx.project_id,
+    category: ctx.category,
+    insightText,
+    evidenceMrIds: [ctx.merge_request_id],
+  });
+
+  db.prepare(
+    `INSERT INTO finding_votes (finding_id, vote, note, correction_id, insight_id) VALUES (?, ?, ?, ?, ?)`,
+  ).run(findingId, v.vote, v.note, correctionId, insightId);
+}
+
+/** Undo: removes the vote and any correction/insight it created. */
+export function deleteFindingVote(db: DatabaseSync, findingId: number): void {
+  const existing = db.prepare(`SELECT correction_id, insight_id FROM finding_votes WHERE finding_id = ?`).get(findingId) as unknown as
+    | { correction_id: number | null; insight_id: number | null }
+    | undefined;
+  if (!existing) return;
+
+  db.prepare(`DELETE FROM finding_votes WHERE finding_id = ?`).run(findingId);
+  if (existing.correction_id != null) db.prepare(`DELETE FROM corrections WHERE id = ?`).run(existing.correction_id);
+  if (existing.insight_id != null) db.prepare(`DELETE FROM insights WHERE id = ?`).run(existing.insight_id);
+}
+
+export function addFindingTag(db: DatabaseSync, findingId: number, tag: string): void {
+  db.prepare(`INSERT INTO finding_tags (finding_id, tag) VALUES (?, ?) ON CONFLICT (finding_id, tag) DO NOTHING`).run(findingId, tag);
+}
+
+export function removeFindingTag(db: DatabaseSync, findingId: number, tag: string): void {
+  db.prepare(`DELETE FROM finding_tags WHERE finding_id = ? AND tag = ?`).run(findingId, tag);
+}
+
+export interface QueryFindingRow {
+  id: number;
+  merge_request_id: number;
+  mr_iid: number;
+  project_id: number;
+  project_path: string | null;
+  author_username: string;
+  category: string | null;
+  severity: string;
+  issue: string;
+  file: string | null;
+  line: number | null;
+  vote: "up" | "down" | null;
+  note: string | null;
+  tags: string[];
+  replies: ThreadNote[];
+  nearby: ThreadNote[];
+}
+
+/** Cross-project/author/tag finding browser — filters combine with AND; any unset filter
+ * matches everything. */
+export function queryFindings(
+  db: DatabaseSync,
+  filter: { projectId?: number; authorUsername?: string; tag?: string },
+): QueryFindingRow[] {
+  const rows = db
+    .prepare(
+      `SELECT f.id, f.merge_request_id, mr.mr_iid, mr.project_id, p.path_with_namespace AS project_path, mr.author_username,
+              f.category, f.severity, f.issue, f.file, f.line, fv.vote AS vote, fv.note AS note,
+              (SELECT GROUP_CONCAT(ft.tag) FROM finding_tags ft WHERE ft.finding_id = f.id) AS tags_concat
+       FROM findings f
+       JOIN merge_requests mr ON mr.id = f.merge_request_id
+       LEFT JOIN projects p ON p.id = mr.project_id
+       LEFT JOIN finding_votes fv ON fv.finding_id = f.id
+       WHERE (? IS NULL OR mr.project_id = ?)
+         AND (? IS NULL OR mr.author_username = ?)
+         AND (? IS NULL OR EXISTS (SELECT 1 FROM finding_tags ft WHERE ft.finding_id = f.id AND ft.tag = ?))
+       ORDER BY f.created_at DESC`,
+    )
+    .all(
+      filter.projectId ?? null,
+      filter.projectId ?? null,
+      filter.authorUsername ?? null,
+      filter.authorUsername ?? null,
+      filter.tag ?? null,
+      filter.tag ?? null,
+    ) as unknown as (Omit<QueryFindingRow, "tags" | "replies" | "nearby"> & { tags_concat: string | null })[];
+  // ponytail: 2 queries per finding for the thread; fine for a local SQLite DB, fold into one JOIN if this page gets slow.
+  return rows.map(({ tags_concat, ...f }) => ({ ...f, tags: tags_concat ? tags_concat.split(",") : [], ...getFindingThread(db, f) }));
+}
+
+export interface FindingDiscussionRow {
+  id: number;
+  merge_request_id: number;
+  discussion_id: string;
+  category: string;
+  severity: string;
+  issue: string;
+  file: string | null;
+  line: number | null;
+  posted_note_id: number;
+  created_at: string;
+}
+
+export function listFindingDiscussionsForMr(db: DatabaseSync, mergeRequestId: number): FindingDiscussionRow[] {
+  return db
+    .prepare(`SELECT * FROM finding_discussions WHERE merge_request_id = ? ORDER BY created_at ASC`)
+    .all(mergeRequestId) as unknown as FindingDiscussionRow[];
+}
+
+/** Returns true if this reply was newly inserted (false if already synced — note_id is unique). */
+export function insertFindingResponse(
+  db: DatabaseSync,
+  r: { findingDiscussionId: number; noteId: number; authorUsername: string; body: string; createdAt: string },
+): boolean {
+  const result = db
+    .prepare(
+      `INSERT INTO finding_responses (finding_discussion_id, note_id, author_username, body, created_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(note_id) DO NOTHING`,
+    )
+    .run(r.findingDiscussionId, r.noteId, r.authorUsername, r.body, r.createdAt);
+  return Number(result.changes) > 0;
+}
+
+export interface FindingResponseRow {
+  id: number;
+  finding_discussion_id: number;
+  note_id: number;
+  author_username: string;
+  body: string;
+  created_at: string;
+  category: string;
+  severity: string;
+  issue: string;
+  file: string | null;
+  line: number | null;
+  merge_request_id: number;
+  mr_iid: number;
+  project_id: number;
+}
+
+export function listAuthorFindingResponses(
+  db: DatabaseSync,
+  authorUsername: string,
+  limit = 20,
+  projectId?: number,
+): FindingResponseRow[] {
+  return db
+    .prepare(
+      `SELECT fr.*, fd.category, fd.severity, fd.issue, fd.file, fd.line, fd.merge_request_id, mr.mr_iid, mr.project_id
+       FROM finding_responses fr
+       JOIN finding_discussions fd ON fd.id = fr.finding_discussion_id
+       JOIN merge_requests mr ON mr.id = fd.merge_request_id
+       WHERE mr.author_username = ? AND (? IS NULL OR mr.project_id = ?)
+       ORDER BY fr.created_at DESC
+       LIMIT ?`,
+    )
+    .all(authorUsername, projectId ?? null, projectId ?? null, limit) as unknown as FindingResponseRow[];
 }
 
 export interface AuthorRow {
@@ -335,10 +726,25 @@ export function deleteScore(db: DatabaseSync, scoreId: number): void {
   db.prepare(`DELETE FROM scores WHERE id = ?`).run(scoreId);
 }
 
-/** Wipes a review end to end — scores, corrections, and mined comments for this MR, then
- * the MR row itself. Use for a review that shouldn't have been recorded at all; to just
- * stop one bad score from skewing history/memory, delete the score (or correction) alone. */
+/** Wipes a review end to end — scores, corrections, findings (+ their votes/tags), mined
+ * comments/discussions, and the MR row itself. Use for a review that shouldn't have been
+ * recorded at all; to just stop one bad score from skewing history/memory, delete the
+ * score (or correction) alone.
+ *
+ * Deletion order matters — foreign_keys is ON, so children go before their parents:
+ * finding_votes/finding_tags before findings, finding_responses before finding_discussions. */
 export function deleteMergeRequest(db: DatabaseSync, mergeRequestId: number): void {
+  db.prepare(
+    `DELETE FROM finding_votes WHERE finding_id IN (SELECT id FROM findings WHERE merge_request_id = ?)`,
+  ).run(mergeRequestId);
+  db.prepare(
+    `DELETE FROM finding_tags WHERE finding_id IN (SELECT id FROM findings WHERE merge_request_id = ?)`,
+  ).run(mergeRequestId);
+  db.prepare(`DELETE FROM findings WHERE merge_request_id = ?`).run(mergeRequestId);
+  db.prepare(
+    `DELETE FROM finding_responses WHERE finding_discussion_id IN (SELECT id FROM finding_discussions WHERE merge_request_id = ?)`,
+  ).run(mergeRequestId);
+  db.prepare(`DELETE FROM finding_discussions WHERE merge_request_id = ?`).run(mergeRequestId);
   db.prepare(`DELETE FROM corrections WHERE merge_request_id = ?`).run(mergeRequestId);
   db.prepare(`DELETE FROM scores WHERE merge_request_id = ?`).run(mergeRequestId);
   db.prepare(`DELETE FROM human_review_comments WHERE merge_request_id = ?`).run(mergeRequestId);

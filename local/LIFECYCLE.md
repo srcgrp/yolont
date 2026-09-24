@@ -22,24 +22,36 @@ view — not the LLM prompt.
    Can run against old merged MRs from a backfill too, not just new ones — good way to
    calibrate fast without waiting for new PRs.
 
-3. **Distill** — on demand, turns corrections into reusable insight text:
+3. **Sync replies** (optional) — if you posted the score, `review` also opened one
+   repliable GitLab discussion thread per finding. Once the contributor has replied on
+   any of them:
+
+   ```bash
+   npx tsx --env-file=../.env cli.ts sync-replies <project-id> <mr-iid>
+   ```
+
+   Pulls those replies into the local DB. No-op if nothing new replied yet; safe to
+   rerun.
+
+4. **Distill** — on demand, turns corrections *and* synced finding replies into
+   reusable insight text:
 
    ```bash
    npx tsx --env-file=../.env cli.ts distill --author <username> --project <project-id>
    ```
 
-   No-op if that author has zero corrections. Run after a batch of corrections pile up
-   (not after every single one — costs an LLM call).
+   No-op if that author has zero corrections and zero finding replies. Run after a batch
+   piles up (not after every single one — costs an LLM call).
 
-4. **Insights auto-feed the next review** — `review` pulls that author's insights +
+5. **Insights auto-feed the next review** — `review` pulls that author's insights +
    recent corrections into `authorHistorySummary`, passed straight to the LLM. The loop
    closes automatically, no extra step.
 
 ## So
 
-Raw comments alone don't train memory. Need `review` → corrections → `distill` →
-insights. Backfill's mined comments are just context to eyeball in the dashboard, not
-memory fuel by themselves.
+Raw comments alone don't train memory. Need `review` → corrections (+ optionally
+`sync-replies` → contributor pushback) → `distill` → insights. Backfill's mined comments
+are just context to eyeball in the dashboard, not memory fuel by themselves.
 
 ## Start reviewing
 

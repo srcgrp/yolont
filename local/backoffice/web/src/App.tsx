@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { AuthorDetailPage } from "./pages/AuthorDetailPage.js";
 import { AuthorsPage } from "./pages/AuthorsPage.js";
+import { FindingsPage } from "./pages/FindingsPage.js";
 import { MemoryPage } from "./pages/MemoryPage.js";
 import { ReviewDetailPage } from "./pages/ReviewDetailPage.js";
 import { ReviewsPage } from "./pages/ReviewsPage.js";
@@ -10,7 +11,8 @@ type View =
   | { name: "author"; username: string }
   | { name: "memory" }
   | { name: "reviews" }
-  | { name: "review"; mergeRequestId: number };
+  | { name: "review"; mergeRequestId: number }
+  | { name: "findings" };
 
 export function App() {
   const [view, setView] = useState<View>({ name: "authors" });
@@ -28,6 +30,9 @@ export function App() {
         <button className={view.name === "memory" ? "active" : ""} onClick={() => setView({ name: "memory" })}>
           Memory
         </button>
+        <button className={view.name === "findings" ? "active" : ""} onClick={() => setView({ name: "findings" })}>
+          Findings
+        </button>
       </nav>
       <main className="main">
         {view.name === "authors" && <AuthorsPage onSelectAuthor={(username) => setView({ name: "author", username })} />}
@@ -37,6 +42,7 @@ export function App() {
           <ReviewDetailPage mergeRequestId={view.mergeRequestId} onBack={() => setView({ name: "reviews" })} />
         )}
         {view.name === "memory" && <MemoryPage />}
+        {view.name === "findings" && <FindingsPage onSelectReview={(mergeRequestId) => setView({ name: "review", mergeRequestId })} />}
       </main>
     </div>
   );

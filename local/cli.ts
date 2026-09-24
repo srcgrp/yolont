@@ -1,9 +1,18 @@
+import { existsSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { openDb } from "./db/client.js";
 import { runBackfill } from "./mining/backfill.js";
 import { runDistill } from "./memory/distill.js";
 import { runInteractiveReview } from "./review/interactiveReview.js";
+import { runSyncReplies } from "./review/syncReplies.js";
 import { startDashboard } from "./backoffice/server.js";
+
+// Load the repo-root .env so every entrypoint (incl. `pnpm dashboard`) sees GitLab/LLM creds
+// without needing `--env-file`. Vars already set in the shell take precedence.
+const ROOT_ENV = join(dirname(fileURLToPath(import.meta.url)), "..", ".env");
+if (existsSync(ROOT_ENV)) process.loadEnvFile(ROOT_ENV);
 
 function requireEnv(name: string): string {
   const value = process.env[name];
@@ -62,6 +71,21 @@ async function main(): Promise<void> {
       return;
     }
 
+    case "sync-replies": {
+      const { positionals } = parseArgs({ args: rest, allowPositionals: true, options: {} });
+      const projectId = Number(positionals[0]);
+      const mrIid = Number(positionals[1]);
+      if (!projectId || !mrIid) throw new Error("Usage: cli.ts sync-replies <project-id> <mr-iid>");
+
+      await runSyncReplies({
+        projectId,
+        mrIid,
+        gitlabHost: requireEnv("CI_SERVER_URL"),
+        gitlabToken: requireEnv("GITLAB_API_TOKEN"),
+      });
+      return;
+    }
+
     case "distill": {
       const { values } = parseArgs({
         args: rest,
@@ -83,7 +107,9 @@ async function main(): Promise<void> {
           port: { type: "string", default: "4173" },
         },
       });
-      await startDashboard({ port: Number(values.port) });
+      const { CI_SERVER_URL: host, GITLAB_API_TOKEN: token } = process.env;
+      // Optional: without GitLab creds the dashboard still works, just can't post decisions back.
+      await startDashboard({ port: Number(values.port), gitlab: host && token ? { host, token } : undefined });
       return;
     }
 
@@ -93,11 +119,12 @@ async function main(): Promise<void> {
           "pr-score local — usage:",
           "  cli.ts backfill <project-id> [--max-mrs 1000] [--with-llm]",
           "  cli.ts review <project-id> <mr-iid> [--pipeline-id N] [--focus \"...\"]",
+          "  cli.ts sync-replies <project-id> <mr-iid>",
           "  cli.ts distill [--author <username>] [--project <project-id>]",
           "  cli.ts dashboard [--port 4173]",
           "",
-          "Requires CI_SERVER_URL and GITLAB_API_TOKEN in the environment (e.g. via",
-          "`tsx --env-file=../.env cli.ts ...` from inside local/).",
+          "Requires CI_SERVER_URL and GITLAB_API_TOKEN — read from the repo-root .env",
+          "automatically (shell env overrides).",
         ].join("\n"),
       );
       process.exitCode = command ? 1 : 0;

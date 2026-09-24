@@ -163,7 +163,7 @@ async function scoreMrForBackfill(
       scoredAt: new Date().toISOString(),
       finalScore,
       categoryScores: Object.fromEntries(scoredCategories.map((c) => [c.name, c.score])),
-      findings: scoredCategories.flatMap((c) => c.findings),
+      findings: scoredCategories.flatMap((c) => c.findings.map((f) => ({ ...f, category: c.name }))),
       source: "llm_backfill",
       modelUsed: process.env.ANTHROPIC_MODEL ?? process.env.OPENCODE_ZEN_MODEL ?? process.env.OLLAMA_MODEL,
     });
