@@ -10,9 +10,10 @@ import { appendHistoryRecord, computeTrend, summarizeHistoryForPrompt } from "./
 import type { AuthorHistory, AuthorHistoryRecord } from "./history/types.js";
 import { createLlmProvider, filterNoiseWithJev, LlmParseError, withRetry, type ReviewCategorySpec } from "./llm/index.js";
 import { loadRubric, RubricError } from "./rubric/loader.js";
-import { computeFinalScore } from "./scoring/engine.js";
+import { computeFinalScore, volumeFactor } from "./scoring/engine.js";
 import { DEFAULT_CATEGORY_DESCRIPTIONS, resolveCategory, type LlmOutcome } from "./scoring/resolve.js";
 import type { CategoryResult } from "./scoring/types.js";
+import { keepKnownVerdicts, loadZones, matchZones, type ZoneReport } from "./zones/zones.js";
 import {
   renderComment,
   renderErrorComment,
@@ -38,6 +39,7 @@ async function main(): Promise<number> {
   const projectWebUrl = env.CI_PROJECT_URL ?? gitlabHost;
   const rubricPath = env.RUBRIC_PATH ?? ".pr-reviewer/rubric.yml";
   const conventionsPath = env.CONVENTIONS_PATH ?? "CONVENTIONS.md";
+  const zonesPath = env.ZONES_PATH ?? ".pr-reviewer/zones.yml";
 
   const gitlab = new GitlabClient({ host: gitlabHost, token: gitlabToken });
   const mr = await gitlab.getMergeRequest(projectId, mrIid);
@@ -126,6 +128,16 @@ async function main(): Promise<number> {
   const cachedHistory = minio ? await minio.get(mr.authorUsername) : null;
   const history: AuthorHistory = cachedHistory ?? (await rebuildAuthorHistoryFromGitlab(gitlab, mr.authorUsername));
 
+  // Zones are informational and never gate anything — a broken zones file is logged, not fatal.
+  let zoneReport: ZoneReport | undefined;
+  try {
+    const zones = loadZones(zonesPath);
+    if (zones) zoneReport = { zones, hits: matchZones(zones, diff.files), verdicts: [] };
+    else console.log(`[pr-score] No zones file at ${zonesPath} — zones off.`);
+  } catch (err) {
+    console.error(`[pr-score] ${(err as Error).message} — continuing without zones.`);
+  }
+
   const llmCategories = rubric.categories.filter((c) => c.type === "llm" || c.type === "hybrid");
   let llmOutcome: LlmOutcome;
 
@@ -151,8 +163,10 @@ async function main(): Promise<number> {
           conventions,
           categories: categorySpecs,
           authorHistorySummary,
+          zones: zoneReport?.hits,
         }),
       );
+      if (zoneReport) zoneReport.verdicts = keepKnownVerdicts(response.zone_verdicts, zoneReport.hits);
 
       const requestedNames = new Set(categorySpecs.map((c) => c.name));
       for (const c of response.categories) {
@@ -176,7 +190,7 @@ async function main(): Promise<number> {
   }
 
   const categoryResults: CategoryResult[] = rubric.categories.map((category) =>
-    resolveCategory(category, detResults, llmOutcome, rubric.severity_penalties),
+    resolveCategory(category, detResults, llmOutcome, rubric.severity_penalties, volumeFactor(diff.stats, rubric.volume_scaling)),
   );
 
   const { finalScore, pass, categories: scoredCategories } = computeFinalScore(categoryResults, rubric.threshold);
@@ -216,6 +230,7 @@ async function main(): Promise<number> {
         sha: mr.sha,
         trend,
         record,
+        zones: zoneReport,
       }),
     );
     await gitlab.markReviewed(projectId, mrIid);

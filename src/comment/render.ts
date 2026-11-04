@@ -2,6 +2,7 @@ import { PR_SCORE_MARKER } from "../gitlab/client.js";
 import type { HistoryTrend } from "../history/summarize.js";
 import type { AuthorHistoryRecord } from "../history/types.js";
 import type { Finding, ScoredCategory } from "../scoring/types.js";
+import { renderZonesMermaid, type ZoneReport } from "../zones/zones.js";
 
 export interface RenderInput {
   finalScore: number;
@@ -15,7 +16,10 @@ export interface RenderInput {
   sha: string;
   trend: HistoryTrend;
   record: AuthorHistoryRecord;
+  zones?: ZoneReport;
 }
+
+const LEVEL_EMOJI = { red: "🔴", amber: "🟡", green: "🟢" } as const;
 
 const SEVERITY_RANK: Record<Finding["severity"], number> = { critical: 0, major: 1, minor: 2 };
 const MAX_FINDINGS = 5;
@@ -77,6 +81,10 @@ export function renderComment(input: RenderInput): string {
     lines.push("");
   }
 
+  if (input.zones && input.zones.hits.length > 0) {
+    lines.push(...renderZonesSection(input.zones));
+  }
+
   if (input.trend.recentScores.length > 0) {
     const trendLine = input.trend.weakestCategory
       ? `Last ${input.trend.recentScores.length} score(s): ${input.trend.recentScores.join(", ")}. Recurring weak category: **${input.trend.weakestCategory.name}** (avg ${input.trend.weakestCategory.avgScore}/100).`
@@ -101,6 +109,19 @@ export function renderComment(input: RenderInput): string {
   lines.push("</details>");
 
   return lines.join("\n");
+}
+
+/** Informational only — zone verdicts never feed the score (see PERF_ZONES.md). */
+function renderZonesSection(report: ZoneReport): string[] {
+  const lines = ["### Performance zones", "", renderZonesMermaid(report.zones, report.hits), ""];
+  for (const { zone, files } of report.hits) {
+    const verdict = report.verdicts.find((v) => v.zone_id === zone.id);
+    const verdictText = verdict ? ` — impact **${verdict.impact}**: ${escapeHtml(verdict.verdict)}` : "";
+    lines.push(`- ${LEVEL_EMOJI[zone.level]} **${zone.id}** (${zone.level})${verdictText}`);
+    lines.push(`  <sub>${files.map((f) => `\`${escapeHtml(f)}\``).join(", ")}</sub>`);
+  }
+  lines.push("");
+  return lines;
 }
 
 export const JSON_DATA_START = "<!-- pr-score-json:start -->";

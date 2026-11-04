@@ -1,3 +1,4 @@
+import type { VolumeScaling } from "../rubric/schema.js";
 import type { CategoryResult, Finding, FinalScoreResult, ScoredCategory, SeverityPenalties } from "./types.js";
 
 /**
@@ -5,9 +6,20 @@ import type { CategoryResult, Finding, FinalScoreResult, ScoredCategory, Severit
  * score is always recomputed here from findings + severity, so a model can
  * never freehand the number.
  */
-export function scoreFromFindings(findings: Finding[], penalties: SeverityPenalties): number {
-  const totalPenalty = findings.reduce((sum, f) => sum + penalties[f.severity], 0);
-  return clamp(100 - totalPenalty, 0, 100);
+export function scoreFromFindings(findings: Finding[], penalties: SeverityPenalties, volumeFactor = 1): number {
+  const totalPenalty = findings.reduce((sum, f) => sum + penalties[f.severity], 0) * volumeFactor;
+  return Math.round(clamp(100 - totalPenalty, 0, 100));
+}
+
+/**
+ * Penalty multiplier from MR size, so findings count as density rather than raw totals:
+ * one major in a 1-file change hurts more than two criticals spread over 30 files.
+ * Sublinear (exponent < 1) on purpose — reviewers catch proportionally fewer issues in
+ * big diffs, so fully linear dilution would reward oversized MRs.
+ */
+export function volumeFactor(stats: { added: number; deleted: number; files: number }, cfg: VolumeScaling): number {
+  const size = Math.max(1, stats.added + stats.deleted + cfg.lines_per_file * stats.files);
+  return clamp((cfg.reference_size / size) ** cfg.exponent, cfg.min_factor, cfg.max_factor);
 }
 
 export function computeFinalScore(categories: CategoryResult[], threshold: number): FinalScoreResult {

@@ -1,6 +1,6 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { CONVENTIONS_DIR, DEFAULT_CONVENTIONS_PATH } from "../paths.js";
+import { CONVENTIONS_DIR, DEFAULT_CONVENTIONS_PATH, ZONES_DIR } from "../paths.js";
 
 /** All convention .md files available to pick from, for the TUI selection fallback. */
 export function listConventionFiles(): string[] {
@@ -28,4 +28,9 @@ export function resolveConventionsPath(pathWithNamespace: string | null | undefi
     if (existsSync(candidate)) return candidate;
   }
   return DEFAULT_CONVENTIONS_PATH;
+}
+
+/** zones/<slug>.yaml for this project; no default — a project without one just has no zones. */
+export function zonesPathFor(pathWithNamespace: string): string {
+  return join(ZONES_DIR, `${slugifyProjectPath(pathWithNamespace)}.yaml`);
 }

@@ -14,7 +14,7 @@ export class AnthropicProvider implements LLMProvider {
   }
 
   async review(input: ReviewInput): Promise<LlmReviewResponse> {
-    const schema = buildReviewJsonSchema(input.categories.map((c) => c.name)) as Anthropic.Tool.InputSchema;
+    const schema = buildReviewJsonSchema(input.categories.map((c) => c.name), input.zones?.map((h) => h.zone.id)) as Anthropic.Tool.InputSchema;
     const response = await this.client.messages.create({
       model: this.model,
       max_tokens: 4096,

@@ -6,7 +6,7 @@ import { truncateDiff } from "../../src/git.js";
 import { GitlabClient, type ProjectMrSummary } from "../../src/gitlab/client.js";
 import { createLlmProvider, withRetry, type ReviewCategorySpec } from "../../src/llm/index.js";
 import { loadRubric } from "../../src/rubric/loader.js";
-import { computeFinalScore } from "../../src/scoring/engine.js";
+import { computeFinalScore, volumeFactor } from "../../src/scoring/engine.js";
 import { DEFAULT_CATEGORY_DESCRIPTIONS, resolveCategory, type LlmOutcome } from "../../src/scoring/resolve.js";
 import { resolveConventionsPath } from "../conventions/resolve.js";
 import { openDb } from "../db/client.js";
@@ -153,8 +153,9 @@ async function scoreMrForBackfill(
       }
     }
 
+    const sizeFactor = volumeFactor(diff.stats, rubric.volume_scaling);
     const categoryResults = rubric.categories.map((category) =>
-      resolveCategory(category, detResults, llmOutcome, rubric.severity_penalties),
+      resolveCategory(category, detResults, llmOutcome, rubric.severity_penalties, sizeFactor),
     );
     const { finalScore, categories: scoredCategories } = computeFinalScore(categoryResults, rubric.threshold);
 
@@ -165,6 +166,7 @@ async function scoreMrForBackfill(
       categoryScores: Object.fromEntries(scoredCategories.map((c) => [c.name, c.score])),
       findings: scoredCategories.flatMap((c) => c.findings.map((f) => ({ ...f, category: c.name }))),
       source: "llm_backfill",
+      volumeFactor: sizeFactor,
       modelUsed: process.env.ANTHROPIC_MODEL ?? process.env.OPENCODE_ZEN_MODEL ?? process.env.OLLAMA_MODEL,
     });
 

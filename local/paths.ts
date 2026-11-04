@@ -11,3 +11,5 @@ export const DEFAULT_RUBRIC_PATH = join(REPO_ROOT, ".pr-reviewer", "rubric.yml")
  * the fallback used when a project has no file of its own. */
 export const CONVENTIONS_DIR = join(REPO_ROOT, "conventions");
 export const DEFAULT_CONVENTIONS_PATH = join(CONVENTIONS_DIR, "default.md");
+/** Per-project performance zones, zones/<slug>.yaml — same slug as conventions (see PERF_ZONES.md). */
+export const ZONES_DIR = join(REPO_ROOT, "zones");

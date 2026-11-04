@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { computeDiffStats, type DiffStats } from "./checks/diffSize.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -8,6 +9,10 @@ export interface DiffResult {
   truncated: boolean;
   /** Paths of generated/vendored files stripped before the size limit was applied — see omitGeneratedFiles. */
   omittedFiles: string[];
+  /** Size of the full (post-omission, pre-truncation) diff — truncation must not make a big MR look small to scoring. */
+  stats: DiffStats;
+  /** Every reviewed file path in the full (post-omission, pre-truncation) diff — zone matching must see files past the byte cut too. */
+  files: string[];
 }
 
 export class DiffError extends Error {}
@@ -94,6 +99,13 @@ export function omitGeneratedFiles(text: string): { text: string; omittedFiles: 
   return { text: kept.join(""), omittedFiles };
 }
 
+export function listDiffFiles(text: string): string[] {
+  return text
+    .split(/(?=^diff --git )/m)
+    .map(extractFilePath)
+    .filter((p): p is string => p !== null);
+}
+
 function extractFilePath(block: string): string | null {
   return block.match(/^diff --git a\/.+? b\/(.+)$/m)?.[1] ?? null;
 }
@@ -150,8 +162,10 @@ export function resolveDiffPosition(diffText: string, filePath: string, newLine:
 
 export function truncateDiff(text: string, maxBytes: number): DiffResult {
   const { text: filtered, omittedFiles } = omitGeneratedFiles(text);
+  const stats = computeDiffStats(filtered);
+  const files = listDiffFiles(filtered);
   if (Buffer.byteLength(filtered, "utf8") <= maxBytes) {
-    return { text: filtered, truncated: false, omittedFiles };
+    return { text: filtered, truncated: false, omittedFiles, stats, files };
   }
-  return { text: Buffer.from(filtered, "utf8").subarray(0, maxBytes).toString("utf8"), truncated: true, omittedFiles };
+  return { text: Buffer.from(filtered, "utf8").subarray(0, maxBytes).toString("utf8"), truncated: true, omittedFiles, stats, files };
 }

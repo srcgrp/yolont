@@ -1,0 +1,152 @@
+import { readFileSync } from "node:fs";
+import yaml from "js-yaml";
+import { z } from "zod";
+import type { ZoneVerdict } from "../llm/schema.js";
+
+/**
+ * Performance zones (see PERF_ZONES.md): parts of a project rated by *when the code runs*
+ * — red = first load / every render, green = after interaction. Matching changed files to
+ * zones is done here in code; the LLM only gives a verdict on the zones that matched.
+ */
+
+export const ZoneLevelSchema = z.enum(["red", "amber", "green"]);
+
+export const ZoneSchema = z.object({
+  id: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "use lowercase-kebab-case"),
+  level: ZoneLevelSchema,
+  paths: z.array(z.string().min(1)).min(1),
+  why: z.string(),
+  watch_for: z.array(z.string()).default([]),
+  budget: z.string().optional(),
+});
+
+export const ZonesFileSchema = z.object({
+  zones: z.array(ZoneSchema).superRefine((zones, ctx) => {
+    const seen = new Set<string>();
+    zones.forEach((zone, i) => {
+      if (seen.has(zone.id)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: [i, "id"], message: `duplicate zone id '${zone.id}'` });
+      seen.add(zone.id);
+    });
+  }),
+});
+
+export type ZoneLevel = z.infer<typeof ZoneLevelSchema>;
+export type Zone = z.infer<typeof ZoneSchema>;
+
+export interface ZoneHit {
+  zone: Zone;
+  files: string[];
+  /** Past reviewer votes on this zone's verdicts in the same project (local memory only). */
+  feedback?: string[];
+}
+
+/** What a review carries about zones — every zone of the project (for the map) plus what this diff touched. */
+export interface ZoneReport {
+  zones: Zone[];
+  hits: ZoneHit[];
+  verdicts: ZoneVerdict[];
+}
+
+export class ZonesError extends Error {}
+
+const LEVEL_RANK: Record<ZoneLevel, number> = { red: 0, amber: 1, green: 2 };
+
+/** Missing file = zones are simply off for this project (null), not an error. */
+export function loadZones(path: string): Zone[] | null {
+  let raw: string;
+  try {
+    raw = readFileSync(path, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw new ZonesError(`Could not read zones file at '${path}': ${(err as Error).message}`);
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = yaml.load(raw);
+  } catch (err) {
+    throw new ZonesError(`Zones file at '${path}' is not valid YAML: ${(err as Error).message}`);
+  }
+
+  const result = ZonesFileSchema.safeParse(parsed);
+  if (!result.success) {
+    const messages = result.error.issues.map((issue) => `- ${issue.path.join(".")}: ${issue.message}`);
+    throw new ZonesError(`Zones file at '${path}' is invalid:\n${messages.join("\n")}`);
+  }
+  return result.data.zones;
+}
+
+/** Minimal glob: `**` spans directories, `*` and `?` stay within one path segment. No braces/classes — list several paths instead. */
+export function globToRegExp(glob: string): RegExp {
+  let re = "";
+  for (let i = 0; i < glob.length; i++) {
+    const ch = glob[i]!;
+    if (ch === "*" && glob[i + 1] === "*") {
+      const slashAfter = glob[i + 2] === "/";
+      re += slashAfter ? "(?:.*/)?" : ".*";
+      i += slashAfter ? 2 : 1;
+    } else if (ch === "*") {
+      re += "[^/]*";
+    } else if (ch === "?") {
+      re += "[^/]";
+    } else {
+      re += ch.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+    }
+  }
+  return new RegExp(`^${re}$`);
+}
+
+/** Every zone a file falls into is recorded (overlaps allowed); hits are sorted most severe first. */
+export function matchZones(zones: Zone[], files: string[]): ZoneHit[] {
+  const hits: ZoneHit[] = [];
+  for (const zone of zones) {
+    const patterns = zone.paths.map(globToRegExp);
+    const matched = files.filter((f) => patterns.some((re) => re.test(f)));
+    if (matched.length > 0) hits.push({ zone, files: matched });
+  }
+  return hits.sort((a, b) => LEVEL_RANK[a.zone.level] - LEVEL_RANK[b.zone.level]);
+}
+
+/** Drops verdicts for zones that weren't in the prompt — the schema enum is a hint, not a guarantee. */
+export function keepKnownVerdicts(verdicts: ZoneVerdict[] | undefined, hits: ZoneHit[]): ZoneVerdict[] {
+  const ids = new Set(hits.map((h) => h.zone.id));
+  return (verdicts ?? []).filter((v) => ids.has(v.zone_id));
+}
+
+const LEVEL_STYLE: Record<ZoneLevel, string> = {
+  red: "fill:#fde2e2,stroke:#c62828,color:#000",
+  amber: "fill:#fff3cd,stroke:#b8860b,color:#000",
+  green: "fill:#e3f5e1,stroke:#2e7d32,color:#000",
+};
+
+/**
+ * Mermaid map of the project's zones, grouped by level. With `hits`, touched zones are
+ * bold with their changed-file count and untouched ones are faded — the per-review view.
+ * Without, it's the plain project map. GitLab renders ```mermaid blocks natively.
+ */
+export function renderZonesMermaid(zones: Zone[], hits?: ZoneHit[]): string {
+  const touched = new Map(hits?.map((h) => [h.zone.id, h.files.length]));
+  const lines = ["```mermaid", "flowchart LR"];
+  for (const level of ZoneLevelSchema.options) {
+    const inLevel = zones.filter((z) => z.level === level);
+    if (inLevel.length === 0) continue;
+    lines.push(`  subgraph lvl_${level}["${level.toUpperCase()}"]`);
+    for (const zone of inLevel) {
+      const count = touched.get(zone.id);
+      const label = count ? `${zone.id} · ${count} file(s)` : zone.id;
+      lines.push(`    ${nodeId(zone.id)}["${label}"]:::${level}${hits && !count ? "Faded" : ""}`);
+    }
+    lines.push("  end");
+  }
+  for (const level of ZoneLevelSchema.options) {
+    lines.push(`  classDef ${level} ${LEVEL_STYLE[level]},stroke-width:3px`);
+    lines.push(`  classDef ${level}Faded ${LEVEL_STYLE[level]},opacity:0.35`);
+  }
+  lines.push("```");
+  return lines.join("\n");
+}
+
+// Mermaid node ids can't contain '-' reliably in every renderer version.
+function nodeId(zoneId: string): string {
+  return `z_${zoneId.replace(/-/g, "_")}`;
+}

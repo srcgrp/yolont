@@ -20,9 +20,20 @@ export const LlmCategoryResultSchema = z.object({
   summary: z.string(),
 });
 
+export const ZoneVerdictSchema = z.object({
+  zone_id: z.string(),
+  impact: z.enum(["none", "low", "high"]),
+  verdict: z.string(),
+});
+
 export const LlmReviewResponseSchema = z.object({
   categories: z.array(LlmCategoryResultSchema),
+  // Separate from scoring by design (see PERF_ZONES.md). `.catch` so a model that drops
+  // or mangles this optional block never fails the whole review.
+  zone_verdicts: z.array(ZoneVerdictSchema).optional().catch(undefined),
 });
+
+export type ZoneVerdict = z.infer<typeof ZoneVerdictSchema>;
 
 export type LlmCategoryResult = z.infer<typeof LlmCategoryResultSchema>;
 export type LlmReviewResponse = z.infer<typeof LlmReviewResponseSchema>;

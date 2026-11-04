@@ -101,5 +101,8 @@ describe("truncateDiff", () => {
     const result = truncateDiff(realCodeDiff, 10);
     expect(result.truncated).toBe(true);
     expect(Buffer.byteLength(result.text, "utf8")).toBeLessThanOrEqual(10);
+    // Size stats describe the whole diff, not the truncated slice.
+    expect(result.stats).toEqual(truncateDiff(realCodeDiff, 10_000).stats);
+    expect(result.stats.files).toBe(1);
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { RubricSchema } from "../src/rubric/schema.js";
+import { DEFAULT_VOLUME_SCALING, RubricSchema } from "../src/rubric/schema.js";
 
 const validRubric = {
   version: 1,
@@ -19,6 +19,7 @@ describe("RubricSchema", () => {
     expect(result.threshold).toBe(80);
     expect(result.gate).toBe(false);
     expect(result.categories).toHaveLength(6);
+    expect(result.volume_scaling).toEqual(DEFAULT_VOLUME_SCALING);
   });
 
   it("rejects weights that don't sum to 100", () => {

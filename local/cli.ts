@@ -8,6 +8,8 @@ import { runDistill } from "./memory/distill.js";
 import { runInteractiveReview } from "./review/interactiveReview.js";
 import { runSyncReplies } from "./review/syncReplies.js";
 import { startDashboard } from "./backoffice/server.js";
+import { zonesPathFor } from "./conventions/resolve.js";
+import { loadZones, renderZonesMermaid } from "../src/zones/zones.js";
 
 // Load the repo-root .env so every entrypoint (incl. `pnpm dashboard`) sees GitLab/LLM creds
 // without needing `--env-file`. Vars already set in the shell take precedence.
@@ -113,6 +115,16 @@ async function main(): Promise<void> {
       return;
     }
 
+    case "zones": {
+      const [projectPath] = rest;
+      if (!projectPath) throw new Error("Usage: cli.ts zones <group/project>");
+      const path = zonesPathFor(projectPath);
+      const zones = loadZones(path);
+      if (!zones) throw new Error(`No zones file at ${path}`);
+      console.log(renderZonesMermaid(zones));
+      return;
+    }
+
     default:
       console.log(
         [
@@ -122,6 +134,7 @@ async function main(): Promise<void> {
           "  cli.ts sync-replies <project-id> <mr-iid>",
           "  cli.ts distill [--author <username>] [--project <project-id>]",
           "  cli.ts dashboard [--port 4173]",
+          "  cli.ts zones <group/project>   (print the project's zone map as Mermaid)",
           "",
           "Requires CI_SERVER_URL and GITLAB_API_TOKEN — read from the repo-root .env",
           "automatically (shell env overrides).",

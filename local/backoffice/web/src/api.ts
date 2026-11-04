@@ -138,6 +138,34 @@ export interface ReviewDetail {
   corrections: CorrectionEntry[];
   comments: CommentEntry[];
   findings: Finding[];
+  zoneHits: ZoneHit[];
+}
+
+export type ZoneLevel = "red" | "amber" | "green";
+
+export interface ZoneHit {
+  id: number;
+  merge_request_id: number;
+  zone_id: string;
+  level: ZoneLevel;
+  files: string[];
+  impact: "none" | "low" | "high" | null;
+  verdict: string | null;
+  vote: "up" | "down" | null;
+  vote_note: string | null;
+  created_at: string;
+}
+
+export interface ProjectZoneHit extends ZoneHit {
+  mr_iid: number;
+  title: string;
+  author_username: string;
+}
+
+export interface ProjectZones {
+  hits: ProjectZoneHit[];
+  /** Findings tagged danger-zone — the human-taught red zone fed into the next review. */
+  flagged: { file: string; issue: string; merge_request_id: number; mr_iid: number }[];
 }
 
 export interface QueryFindingEntry extends Finding {
@@ -215,6 +243,9 @@ export const api = {
   removeFindingTag: (findingId: number, tag: string, sync: boolean) =>
     sendJson<SyncResult>(`/api/findings/${findingId}/tags/${encodeURIComponent(tag)}${syncQs(sync)}`, "DELETE"),
   resyncFinding: (findingId: number) => sendJson<SyncResult>(`/api/findings/${findingId}/sync`, "POST"),
+  zones: (projectId: number) => getJson<ProjectZones>(`/api/zones?project=${projectId}`),
+  voteZoneHit: (id: number, vote: "up" | "down", note: string) => sendJson(`/api/zone-hits/${id}/vote`, "POST", { vote, note }),
+  unvoteZoneHit: (id: number) => sendJson(`/api/zone-hits/${id}/vote`, "DELETE"),
   findings: (filter: FindingsFilter) => {
     const params = new URLSearchParams();
     if (filter.project != null) params.set("project", String(filter.project));

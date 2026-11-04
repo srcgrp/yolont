@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ScoredCategory } from "../../src/scoring/types.js";
+import type { ZoneReport } from "../../src/zones/zones.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const CACHE_PATH = join(__dirname, "..", "data", "review-sessions.json");
@@ -17,7 +18,9 @@ export interface CachedReviewSession {
   scoredCategories: ScoredCategory[];
   diffTruncated: boolean;
   omittedFiles?: string[];
+  volumeFactor?: number;
   reviewerFocus?: string;
+  zoneReport?: ZoneReport;
 }
 
 function key(projectId: number, mrIid: number, sha: string): string {

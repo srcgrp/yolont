@@ -23,7 +23,7 @@ export class OpenCodeZenProvider implements LLMProvider {
 
   async review(input: ReviewInput): Promise<LlmReviewResponse> {
     const baseUrl = (this.opts.baseUrl ?? "https://opencode.ai/zen/v1").replace(/\/$/, "");
-    const schema = buildReviewJsonSchema(input.categories.map((c) => c.name));
+    const schema = buildReviewJsonSchema(input.categories.map((c) => c.name), input.zones?.map((h) => h.zone.id));
 
     if (this.opts.useSession && !this.sessionId) {
       this.sessionId = crypto.randomUUID();
@@ -38,6 +38,7 @@ export class OpenCodeZenProvider implements LLMProvider {
       },
       body: JSON.stringify({
         model: this.opts.model,
+        stream: true,
         messages: [{ role: "user", content: buildReviewPrompt(input) }],
         tools: [
           {
@@ -57,20 +58,32 @@ export class OpenCodeZenProvider implements LLMProvider {
       throw new LlmParseError(`OpenCode Zen request failed: ${res.status} ${await res.text()}`);
     }
 
-    const body = (await res.json()) as {
-      choices?: Array<{
-        message?: {
-          content?: string | null;
-          tool_calls?: Array<{ function?: { name?: string; arguments?: string } }>;
-        };
-      }>;
-    };
+    // Streamed SSE: reasoning models can think for 5+ min on a big diff, past undici's
+    // 300s headers timeout ("fetch failed"). Streaming gets headers back immediately and
+    // keeps bytes flowing, so neither that nor an idle NAT/VPN drop kills the request.
+    let toolCallArgs = "";
+    let content = "";
+    let buffer = "";
+    for await (const chunk of res.body!.pipeThrough(new TextDecoderStream())) {
+      buffer += chunk;
+      const lines = buffer.split("\n");
+      buffer = lines.pop()!;
+      for (const line of lines) {
+        const data = line.startsWith("data:") ? line.slice(5).trim() : "";
+        if (!data || data === "[DONE]") continue;
+        const delta = (
+          JSON.parse(data) as {
+            choices?: Array<{ delta?: { content?: string | null; tool_calls?: Array<{ function?: { arguments?: string } }> } }>;
+          }
+        ).choices?.[0]?.delta;
+        toolCallArgs += delta?.tool_calls?.[0]?.function?.arguments ?? "";
+        content += delta?.content ?? "";
+      }
+    }
 
-    const message = body.choices?.[0]?.message;
-    const toolCallArgs = message?.tool_calls?.[0]?.function?.arguments;
-    const raw = toolCallArgs ?? message?.content;
+    const raw = toolCallArgs || content;
     if (!raw) {
-      throw new LlmParseError("OpenCode Zen response had neither a tool call nor message content", JSON.stringify(body, null, 2));
+      throw new LlmParseError("OpenCode Zen response had neither a tool call nor message content");
     }
 
     let json: unknown;

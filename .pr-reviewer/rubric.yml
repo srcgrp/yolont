@@ -30,6 +30,29 @@ severity_penalties:
   major: 8
   critical: 20
 
+# LLM findings are scored as density (issues per size of change), not raw count.
+# Each severity penalty is multiplied by:
+#   factor = clamp((reference_size / mr_size) ^ exponent, min_factor, max_factor)
+#   mr_size = added + deleted lines + lines_per_file * changed_files
+# (measured after generated/lock files are stripped, before truncation)
+#
+#   reference_size - MR size at which penalties apply at face value (factor 1)
+#   lines_per_file - how much each touched file counts, in line-equivalents
+#   exponent       - 0 = no size scaling, 1 = fully linear density; <1 keeps big
+#                    MRs from diluting findings away entirely
+#   min_factor     - floor: even huge MRs pay at least this share of a penalty
+#   max_factor     - cap: tiny MRs pay at most this multiple of a penalty
+#
+# With these defaults: 1 file/30 lines -> x2.32, 5 files/200 lines -> x0.68,
+# 30 files/600 lines -> x0.25 (floor). So one major in a 1-file change (-19)
+# costs more than two criticals spread over 30 files (-10).
+volume_scaling:
+  reference_size: 200
+  lines_per_file: 30
+  exponent: 0.7
+  min_factor: 0.25
+  max_factor: 3
+
 categories:
   # tests / lint_and_types (hybrid/deterministic, pipeline-sourced) intentionally
   # removed for now — not reviewing pipeline test/lint results here. Re-add with

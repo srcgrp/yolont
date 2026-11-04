@@ -36,3 +36,8 @@ it specific and example-driven rather than generic ("write clean code").
 
 - No secrets, tokens, or credentials in code or comments (enforced automatically via gitleaks).
 - Auth/permission checks are not skipped "temporarily."
+
+## AI tooling files
+
+- Don't add out-of-the-box agent skills (`.claude/skills/`, `SKILL.md`, etc.) or AI instruction markdown (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules`, `.github/copilot-instructions.md`, etc.) unless the file itself states which part of the project and which code needs it (concrete paths/modules).
+- Flag any such file that is generic/copy-pasted with no project-specific scope.

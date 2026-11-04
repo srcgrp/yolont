@@ -16,7 +16,7 @@ export class OllamaProvider implements LLMProvider {
       body: JSON.stringify({
         model: this.opts.model,
         stream: false,
-        format: buildReviewJsonSchema(input.categories.map((c) => c.name)),
+        format: buildReviewJsonSchema(input.categories.map((c) => c.name), input.zones?.map((h) => h.zone.id)),
         messages: [{ role: "user", content: buildReviewPrompt(input) }],
       }),
     });

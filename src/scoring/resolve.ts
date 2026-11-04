@@ -27,6 +27,7 @@ export function resolveCategory(
   detResults: Map<string, DetPartialResult>,
   llmOutcome: LlmOutcome,
   severityPenalties: { minor: number; major: number; critical: number },
+  volumeFactor = 1,
 ): CategoryResult {
   if (category.type === "deterministic") {
     const det = detResults.get(category.name);
@@ -40,7 +41,7 @@ export function resolveCategory(
     };
   }
 
-  const llmComponent = resolveLlmComponent(category.name, llmOutcome, severityPenalties);
+  const llmComponent = resolveLlmComponent(category.name, llmOutcome, severityPenalties, volumeFactor);
 
   if (category.type === "llm") {
     return {
@@ -102,6 +103,7 @@ function resolveLlmComponent(
   categoryName: string,
   llmOutcome: LlmOutcome,
   severityPenalties: { minor: number; major: number; critical: number },
+  volumeFactor: number,
 ): { available: boolean; score: number; findings: Finding[]; note?: string } {
   if (llmOutcome.status === "skipped") {
     return { available: false, score: 50, findings: [], note: `LLM skipped: ${llmOutcome.reason}` };
@@ -115,8 +117,8 @@ function resolveLlmComponent(
   }
   return {
     available: true,
-    score: scoreFromFindings(found.findings, severityPenalties),
+    score: scoreFromFindings(found.findings, severityPenalties, volumeFactor),
     findings: found.findings,
-    note: found.summary,
+    note: found.findings.length > 0 ? `${found.summary} (penalties ×${volumeFactor.toFixed(2)} for MR size)` : found.summary,
   };
 }

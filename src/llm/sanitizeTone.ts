@@ -74,6 +74,7 @@ export function sanitizeReviewText(text: string): string {
 
 export function sanitizeReviewResponse(response: LlmReviewResponse): LlmReviewResponse {
   return {
+    zone_verdicts: response.zone_verdicts?.map((v) => ({ ...v, verdict: sanitizeReviewText(v.verdict) })),
     categories: response.categories.map((c) => ({
       ...c,
       summary: sanitizeReviewText(c.summary),

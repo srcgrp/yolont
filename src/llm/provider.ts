@@ -1,3 +1,4 @@
+import type { ZoneHit } from "../zones/zones.js";
 import type { LlmReviewResponse } from "./schema.js";
 
 export interface ReviewCategorySpec {
@@ -17,6 +18,8 @@ export interface ReviewInput {
    * logic in the payment client, ignore unrelated lint churn." Optional, one-off, not
    * persisted as a convention or memory; unset for the unattended CI path. */
   reviewerFocus?: string;
+  /** Performance zones the diff's files matched (matched in code, see src/zones). Empty/unset = no zone section. */
+  zones?: ZoneHit[];
 }
 
 /**
@@ -39,7 +42,7 @@ export async function withRetry<T>(fn: () => Promise<T>, opts: { attempts?: numb
       lastError = err;
       if (attempt < attempts - 1) {
         const delayMs = baseDelayMs * 2 ** attempt;
-        console.error(`[pr-score] LLM call failed (attempt ${attempt + 1}/${attempts}): ${(err as Error).message} — retrying in ${delayMs}ms`);
+        console.error(`[pr-score] LLM call failed (attempt ${attempt + 1}/${attempts}): ${(err as Error).message}${(err as Error).cause ? ` (${String((err as Error).cause)})` : ""} — retrying in ${delayMs}ms`);
         await new Promise((resolve) => setTimeout(resolve, delayMs));
       }
     }
@@ -73,10 +76,24 @@ export class LlmParseError extends Error {
  * silently (that category just scores 0 with "LLM did not return this category"), which
  * is a scoring-corruption bug a human reviewing the diff would never catch.
  */
-export function buildReviewJsonSchema(categoryNames: string[]): Record<string, unknown> {
+export function buildReviewJsonSchema(categoryNames: string[], zoneIds: string[] = []): Record<string, unknown> {
   return {
     type: "object",
     properties: {
+      ...(zoneIds.length > 0 && {
+        zone_verdicts: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              zone_id: { type: "string", enum: zoneIds },
+              impact: { type: "string", enum: ["none", "low", "high"] },
+              verdict: { type: "string" },
+            },
+            required: ["zone_id", "impact", "verdict"],
+          },
+        },
+      }),
       categories: {
         type: "array",
         items: {
@@ -121,8 +138,29 @@ ${input.conventions}
 Author history (context only — do not penalize for past MRs, only for issues present in this diff):
 ${input.authorHistorySummary}
 
-${input.reviewerFocus ? `Reviewer's emphasis for this specific review — pay extra attention here, but still score every category:\n${input.reviewerFocus}\n\n` : ""}${input.truncated ? "NOTE: this diff was truncated to fit size limits; review only what is shown.\n" : ""}
+${input.zones?.length ? `${buildZonesPromptSection(input.zones)}\n` : ""}${input.reviewerFocus ? `Reviewer's emphasis for this specific review — pay extra attention here, but still score every category:\n${input.reviewerFocus}\n\n` : ""}${input.truncated ? "NOTE: this diff was truncated to fit size limits; review only what is shown.\n" : ""}
 Diff:
 ${input.diff}
+`;
+}
+
+function buildZonesPromptSection(hits: ZoneHit[]): string {
+  const zones = hits
+    .map(({ zone, files, feedback }) =>
+      [
+        `- ${zone.id} (${zone.level}): ${zone.why}`,
+        zone.watch_for.length > 0 ? `  watch for: ${zone.watch_for.join("; ")}` : "",
+        zone.budget ? `  budget: ${zone.budget}` : "",
+        `  changed files here: ${files.join(", ")}`,
+        feedback?.length ? `  past reviewer feedback on this zone's flags (weight heavily):\n${feedback.map((f) => `    - ${f}`).join("\n")}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n"),
+    )
+    .join("\n");
+  return `Performance zones this diff touches (rated by when the code runs — red = first load/every render, green = after interaction):
+${zones}
+
+For each zone above, add one zone_verdicts entry: impact none/low/high and one sentence naming the concrete runtime effect (e.g. "adds a fetch at mount, likely LCP impact"). Judge runtime cost only — this is independent of code quality, and must not change category findings or scores.
 `;
 }

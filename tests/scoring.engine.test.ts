@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { computeFinalScore, scoreFromFindings } from "../src/scoring/engine.js";
+import { DEFAULT_VOLUME_SCALING } from "../src/rubric/schema.js";
+import { computeFinalScore, scoreFromFindings, volumeFactor } from "../src/scoring/engine.js";
 import type { CategoryResult, Finding } from "../src/scoring/types.js";
 
 const penalties = { minor: 3, major: 8, critical: 20 };
@@ -20,6 +21,35 @@ describe("scoreFromFindings", () => {
   it("clamps at 0 for many critical findings", () => {
     const findings: Finding[] = Array.from({ length: 10 }, () => ({ severity: "critical" as const, issue: "x" }));
     expect(scoreFromFindings(findings, penalties)).toBe(0);
+  });
+});
+
+describe("volumeFactor", () => {
+  const major: Finding[] = [{ severity: "major", issue: "m" }];
+  const twoCritical: Finding[] = [
+    { severity: "critical", issue: "c1" },
+    { severity: "critical", issue: "c2" },
+  ];
+  const score = (findings: Finding[], lines: number, files: number) =>
+    scoreFromFindings(findings, penalties, volumeFactor({ added: lines, deleted: 0, files }, DEFAULT_VOLUME_SCALING));
+
+  it("one major in a 1-file change costs more than two criticals across 30 files", () => {
+    for (const smallLines of [10, 30]) {
+      for (const linesPerFile of [5, 20, 50]) {
+        expect(score(major, smallLines, 1)).toBeLessThan(score(twoCritical, 30 * linesPerFile, 30));
+      }
+    }
+  });
+
+  it("is 1 at the reference size and clamps at both ends", () => {
+    const cfg = { ...DEFAULT_VOLUME_SCALING, lines_per_file: 0 };
+    expect(volumeFactor({ added: 200, deleted: 0, files: 1 }, cfg)).toBe(1);
+    expect(volumeFactor({ added: 1, deleted: 0, files: 1 }, cfg)).toBe(cfg.max_factor);
+    expect(volumeFactor({ added: 100_000, deleted: 0, files: 1 }, cfg)).toBe(cfg.min_factor);
+  });
+
+  it("exponent 0 disables size scaling", () => {
+    expect(volumeFactor({ added: 5000, deleted: 0, files: 40 }, { ...DEFAULT_VOLUME_SCALING, exponent: 0 })).toBe(1);
   });
 });
 

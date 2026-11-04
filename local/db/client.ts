@@ -45,7 +45,41 @@ function migrate(db: DatabaseSync): void {
     db.exec("ALTER TABLE finding_discussions ADD COLUMN decision_sync_error TEXT");
   }
 
+  const scoresCols = db.prepare("PRAGMA table_info(scores)").all() as { name: string }[];
+  if (!scoresCols.some((c) => c.name === "volume_factor")) {
+    db.exec("ALTER TABLE scores ADD COLUMN volume_factor REAL NOT NULL DEFAULT 1");
+  }
+
+  widenFindingTagsCheck(db);
   backfillFindings(db);
+}
+
+/**
+ * SQLite can't ALTER a CHECK constraint, so a DB created before 'danger-zone' was a valid
+ * tag rejects it forever. Rebuild finding_tags once (rows copied as-is) when its stored
+ * DDL predates that tag.
+ */
+function widenFindingTagsCheck(db: DatabaseSync): void {
+  const { sql } = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'finding_tags'").get() as { sql: string };
+  if (sql.includes("'danger-zone'")) return;
+  const createSql = readFileSync(SCHEMA_PATH, "utf8").match(/CREATE TABLE IF NOT EXISTS finding_tags \([\s\S]*?\n\);/)![0];
+  // SQLite's documented table-rebuild procedure: FKs off (only settable outside a transaction).
+  db.exec("PRAGMA foreign_keys = OFF");
+  db.exec("BEGIN");
+  try {
+    db.exec("ALTER TABLE finding_tags RENAME TO finding_tags_old");
+    db.exec(createSql);
+    db.exec("INSERT INTO finding_tags (id, finding_id, tag, created_at) SELECT id, finding_id, tag, created_at FROM finding_tags_old");
+    db.exec("DROP TABLE finding_tags_old");
+    db.exec("CREATE INDEX IF NOT EXISTS idx_finding_tags_finding ON finding_tags (finding_id)");
+    db.exec("CREATE INDEX IF NOT EXISTS idx_finding_tags_tag ON finding_tags (tag)");
+    db.exec("COMMIT");
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  } finally {
+    db.exec("PRAGMA foreign_keys = ON");
+  }
 }
 
 /**

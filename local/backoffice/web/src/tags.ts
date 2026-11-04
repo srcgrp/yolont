@@ -9,6 +9,7 @@ export const FINDING_TAGS = [
   "documentation",
   "duplication",
   "accessibility",
+  "danger-zone",
 ] as const;
 
 export type FindingTag = (typeof FINDING_TAGS)[number];

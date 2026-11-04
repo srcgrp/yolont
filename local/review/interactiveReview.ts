@@ -9,13 +9,14 @@ import { DiffError, getMrDiff, isInsideGitWorkTree, resolveDiffPosition, truncat
 import { GitlabClient, PR_SCORE_LABEL } from "../../src/gitlab/client.js";
 import { createLlmProvider, filterNoiseWithJev, LlmParseError, withRetry, type ReviewCategorySpec } from "../../src/llm/index.js";
 import { loadRubric } from "../../src/rubric/loader.js";
-import { computeFinalScore } from "../../src/scoring/engine.js";
+import { computeFinalScore, volumeFactor } from "../../src/scoring/engine.js";
 import { DEFAULT_CATEGORY_DESCRIPTIONS, resolveCategory, type LlmOutcome } from "../../src/scoring/resolve.js";
 import type { ScoredCategory } from "../../src/scoring/types.js";
-import { listConventionFiles, resolveConventionsPath } from "../conventions/resolve.js";
+import { keepKnownVerdicts, loadZones, matchZones, type ZoneReport } from "../../src/zones/zones.js";
+import { listConventionFiles, resolveConventionsPath, zonesPathFor } from "../conventions/resolve.js";
 import { openDb } from "../db/client.js";
-import { insertCorrection, insertFindingDiscussion, upsertMergeRequest, upsertProject, upsertScore } from "../db/repo.js";
-import { buildAuthorHistorySummary } from "../memory/context.js";
+import { insertCorrection, insertFindingDiscussion, upsertMergeRequest, upsertProject, upsertScore, upsertZoneHits } from "../db/repo.js";
+import { applyZoneMemory, buildAuthorHistorySummary } from "../memory/context.js";
 import { computeAuthorTrend } from "../memory/trend.js";
 import { CONVENTIONS_DIR, DEFAULT_CONVENTIONS_PATH, DEFAULT_RUBRIC_PATH } from "../paths.js";
 import { clearSession, getCachedSession, saveSession } from "./sessionCache.js";
@@ -63,6 +64,8 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
   let scoredCategories: ScoredCategory[];
   let diffTruncated: boolean;
   let diffOmittedFiles: string[];
+  let sizeFactor: number;
+  let zoneReport: ZoneReport | undefined;
   // Only the non-cached path below fetches the diff this run; a resumed cached session
   // skips it entirely. Kept around (rather than only living in that branch's scope) because
   // the posting loop needs the raw diff text to resolve each finding's line position —
@@ -77,6 +80,8 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
     scoredCategories = cached.scoredCategories;
     diffTruncated = cached.diffTruncated;
     diffOmittedFiles = cached.omittedFiles ?? [];
+    sizeFactor = cached.volumeFactor ?? 1;
+    zoneReport = cached.zoneReport;
   } else {
     let reviewerFocus = opts.reviewerFocus;
     if (reviewerFocus === undefined) {
@@ -107,6 +112,17 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
       `Diff fetched${diff.truncated ? " (truncated)" : ""}${diff.omittedFiles.length > 0 ? ` (${diff.omittedFiles.length} generated file(s) omitted)` : ""}`,
     );
     diffText = diff.text;
+
+    try {
+      const zonesPath = zonesPathFor(project.pathWithNamespace);
+      const zones = loadZones(zonesPath);
+      if (zones) zoneReport = { zones, hits: matchZones(zones, diff.files), verdicts: [] };
+      else log.info(pc.dim(`No zones file at ${zonesPath} — only danger-zone tags apply.`));
+    } catch (err) {
+      log.warn(`${(err as Error).message} — continuing with danger-zone tags only.`);
+    }
+    zoneReport = applyZoneMemory(db, opts.projectId, zoneReport, diff.files);
+    if (zoneReport) log.info(`Zones: ${zoneReport.hits.length} of ${zoneReport.zones.length} touched`);
 
     s.start("Scanning for secrets");
     const secretsResult = await scanDiffForSecrets(diff.text);
@@ -157,8 +173,17 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
         const authorHistorySummary = buildAuthorHistorySummary(db, mr.authorUsername, opts.projectId);
 
         const response = await withRetry(() =>
-          provider.review({ diff: diff.text, truncated: diff.truncated, conventions, categories: categorySpecs, authorHistorySummary, reviewerFocus }),
+          provider.review({
+            diff: diff.text,
+            truncated: diff.truncated,
+            conventions,
+            categories: categorySpecs,
+            authorHistorySummary,
+            reviewerFocus,
+            zones: zoneReport?.hits,
+          }),
         );
+        if (zoneReport) zoneReport.verdicts = keepKnownVerdicts(response.zone_verdicts, zoneReport.hits);
         s.stop("LLM review complete");
 
         const findingCountBefore = response.categories.reduce((n, c) => n + c.findings.length, 0);
@@ -192,8 +217,9 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
       }
     }
 
+    sizeFactor = volumeFactor(diff.stats, rubric.volume_scaling);
     const categoryResults = rubric.categories.map((category) =>
-      resolveCategory(category, detResults, llmOutcome, rubric.severity_penalties),
+      resolveCategory(category, detResults, llmOutcome, rubric.severity_penalties, sizeFactor),
     );
     ({ finalScore, pass, categories: scoredCategories } = computeFinalScore(categoryResults, rubric.threshold));
     diffTruncated = diff.truncated;
@@ -208,11 +234,14 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
       scoredCategories,
       diffTruncated,
       omittedFiles: diffOmittedFiles,
+      volumeFactor: sizeFactor,
       reviewerFocus,
+      zoneReport,
     });
   }
 
   printScoreSummary(finalScore, pass, rubric.threshold, scoredCategories);
+  if (zoneReport) printZoneSummary(zoneReport);
 
   const mrRow = upsertMergeRequest(db, {
     projectId: opts.projectId,
@@ -333,8 +362,10 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
     categoryScores: Object.fromEntries(scoredCategories.map((c) => [c.name, c.score])),
     findings: scoredCategories.flatMap((c) => c.findings.map((f) => ({ ...f, category: c.name }))),
     source: "llm_live",
+    volumeFactor: sizeFactor,
     modelUsed: process.env.ANTHROPIC_MODEL ?? process.env.OPENCODE_ZEN_MODEL ?? process.env.OLLAMA_MODEL,
   });
+  if (zoneReport) upsertZoneHits(db, mrRow.id, zoneReport);
 
   const shouldPost = await confirm({
     message: "Post this score as a comment on the MR?",
@@ -367,6 +398,7 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
           categoryScores: Object.fromEntries(scoredCategories.map((c) => [c.name, c.score])),
           topFindings: scoredCategories.flatMap((c) => c.findings.map((f) => f.issue)).slice(0, 5),
         },
+        zones: zoneReport,
       }),
     );
     log.success("Posted to GitLab.");
@@ -489,6 +521,19 @@ function printScoreSummary(finalScore: number, pass: boolean, threshold: number,
       console.log(`    - ${color(pc.bold(`[${f.severity}]`))}${pc.dim(loc)} ${stripStrayTags(f.issue)}`);
       if (f.suggestion) console.log(pc.cyan(`        suggestion: ${stripStrayTags(f.suggestion)}`));
     }
+  }
+  console.log("");
+}
+
+const LEVEL_COLOR = { red: pc.red, amber: pc.yellow, green: pc.green } as const;
+
+function printZoneSummary(report: ZoneReport): void {
+  if (report.hits.length === 0) return;
+  console.log(pc.bold("Performance zones touched:"));
+  for (const { zone, files } of report.hits) {
+    const verdict = report.verdicts.find((v) => v.zone_id === zone.id);
+    console.log(`  ${LEVEL_COLOR[zone.level](pc.bold(`[${zone.level}]`))} ${zone.id}${verdict ? ` — impact ${verdict.impact}: ${stripStrayTags(verdict.verdict)}` : ""}`);
+    console.log(pc.dim(`    ${files.join(", ")}`));
   }
   console.log("");
 }

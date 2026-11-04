@@ -44,6 +44,8 @@ CREATE TABLE IF NOT EXISTS scores (
   findings_json TEXT NOT NULL,
   source TEXT NOT NULL CHECK (source IN ('llm_backfill', 'llm_live')),
   model_used TEXT,
+  -- size multiplier applied to finding penalties (see rubric volume_scaling); 1 for pre-scaling rows
+  volume_factor REAL NOT NULL DEFAULT 1,
   UNIQUE (merge_request_id, source)
 );
 
@@ -141,10 +143,27 @@ CREATE TABLE IF NOT EXISTS finding_tags (
   finding_id INTEGER NOT NULL REFERENCES findings (id),
   tag TEXT NOT NULL CHECK (tag IN (
     'technical-debt', 'security', 'performance', 'bug-risk', 'breaking-change',
-    'missing-tests', 'style', 'documentation', 'duplication', 'accessibility'
+    'missing-tests', 'style', 'documentation', 'duplication', 'accessibility', 'danger-zone'
   )),
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
   UNIQUE (finding_id, tag)
 );
 CREATE INDEX IF NOT EXISTS idx_finding_tags_finding ON finding_tags (finding_id);
 CREATE INDEX IF NOT EXISTS idx_finding_tags_tag ON finding_tags (tag);
+
+-- One row per performance zone a reviewed MR touched (see PERF_ZONES.md). Informational
+-- only — never feeds the score. A re-review upserts; the human vote survives it.
+CREATE TABLE IF NOT EXISTS zone_hits (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  merge_request_id INTEGER NOT NULL REFERENCES merge_requests (id),
+  zone_id TEXT NOT NULL,
+  level TEXT NOT NULL CHECK (level IN ('red', 'amber', 'green')),
+  files_json TEXT NOT NULL,
+  impact TEXT CHECK (impact IN ('none', 'low', 'high')),
+  verdict TEXT,
+  vote TEXT CHECK (vote IN ('up', 'down')),
+  vote_note TEXT,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  UNIQUE (merge_request_id, zone_id)
+);
+CREATE INDEX IF NOT EXISTS idx_zone_hits_mr ON zone_hits (merge_request_id);

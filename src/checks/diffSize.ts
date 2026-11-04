@@ -1,17 +1,20 @@
 export interface DiffStats {
   added: number;
   deleted: number;
+  files: number;
 }
 
 export function computeDiffStats(diffText: string): DiffStats {
   let added = 0;
   let deleted = 0;
+  let files = 0;
   for (const line of diffText.split("\n")) {
+    if (line.startsWith("diff --git ")) files++;
     if (line.startsWith("+++") || line.startsWith("---")) continue;
     if (line.startsWith("+")) added++;
     else if (line.startsWith("-")) deleted++;
   }
-  return { added, deleted };
+  return { added, deleted, files };
 }
 
 /** 100 at or under maxLines, linearly down to 0 by 2x maxLines. */

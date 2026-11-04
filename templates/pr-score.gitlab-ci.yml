@@ -21,6 +21,7 @@
 #   PR_SCORE_IMAGE     - defaults below; override to pin a specific tag
 #   RUBRIC_PATH         - defaults to .pr-reviewer/rubric.yml in the target repo
 #   CONVENTIONS_PATH    - defaults to CONVENTIONS.md in the target repo
+#   ZONES_PATH          - defaults to .pr-reviewer/zones.yml in the target repo (optional; see PERF_ZONES.md)
 
 variables:
   PR_SCORE_IMAGE: "${CI_REGISTRY}/<group>/ethos/pr-score:latest"

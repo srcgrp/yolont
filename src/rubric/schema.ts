@@ -26,6 +26,26 @@ export const SeverityPenaltiesSchema = z.object({
   critical: z.number().min(0).default(20),
 });
 
+// Findings are scored as density, not raw count: each penalty is multiplied by
+// clamp((reference_size / mr_size) ^ exponent, min_factor, max_factor), where
+// mr_size = changed_lines + lines_per_file * changed_files. exponent 0 disables scaling.
+export const VolumeScalingSchema = z.object({
+  reference_size: z.number().positive().default(200),
+  lines_per_file: z.number().min(0).default(30),
+  exponent: z.number().min(0).default(0.7),
+  min_factor: z.number().positive().default(0.25),
+  max_factor: z.number().positive().default(3),
+}).refine((v) => v.min_factor <= v.max_factor, { message: "min_factor must be <= max_factor", path: ["min_factor"] });
+export type VolumeScaling = z.infer<typeof VolumeScalingSchema>;
+
+export const DEFAULT_VOLUME_SCALING: VolumeScaling = {
+  reference_size: 200,
+  lines_per_file: 30,
+  exponent: 0.7,
+  min_factor: 0.25,
+  max_factor: 3,
+};
+
 export const RubricSchema = z
   .object({
     version: z.literal(1),
@@ -34,6 +54,7 @@ export const RubricSchema = z
     max_diff_bytes: z.number().positive().default(100_000),
     max_lines: z.number().positive().default(500),
     severity_penalties: SeverityPenaltiesSchema.default({ minor: 3, major: 8, critical: 20 }),
+    volume_scaling: VolumeScalingSchema.default(DEFAULT_VOLUME_SCALING),
     categories: z.array(CategorySchema).min(1),
   })
   .superRefine((rubric, ctx) => {

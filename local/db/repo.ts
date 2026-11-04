@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import type { ZoneLevel, ZoneReport } from "../../src/zones/zones.js";
 import { SeverityPenaltiesSchema } from "../../src/rubric/schema.js";
 import type { SeverityPenalties } from "../../src/scoring/types.js";
 
@@ -76,17 +77,19 @@ export function upsertScore(
     findings: unknown;
     source: "llm_backfill" | "llm_live";
     modelUsed?: string;
+    volumeFactor?: number;
   },
 ): void {
   db.prepare(
-    `INSERT INTO scores (merge_request_id, scored_at, final_score, category_scores_json, findings_json, source, model_used)
-     VALUES (?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO scores (merge_request_id, scored_at, final_score, category_scores_json, findings_json, source, model_used, volume_factor)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(merge_request_id, source) DO UPDATE SET
        scored_at = excluded.scored_at,
        final_score = excluded.final_score,
        category_scores_json = excluded.category_scores_json,
        findings_json = excluded.findings_json,
-       model_used = excluded.model_used`,
+       model_used = excluded.model_used,
+       volume_factor = excluded.volume_factor`,
   ).run(
     s.mergeRequestId,
     s.scoredAt,
@@ -95,6 +98,7 @@ export function upsertScore(
     JSON.stringify(s.findings),
     s.source,
     s.modelUsed ?? null,
+    s.volumeFactor ?? 1,
   );
   upsertFindingsForScore(db, s.mergeRequestId, s.findings as { category?: string; severity: string; issue: string; file?: string; line?: number }[]);
 }
@@ -276,6 +280,7 @@ export interface FindingContext {
   author_username: string;
   project_id: number;
   original_score: number;
+  volume_factor: number;
 }
 
 /** Finding + its MR + latest score's category/final score — used to default a vote-driven
@@ -292,8 +297,8 @@ export function getFindingContext(db: DatabaseSync, findingId: number): FindingC
   if (!mr) return undefined;
 
   const score = db
-    .prepare(`SELECT category_scores_json, final_score FROM scores WHERE merge_request_id = ? ORDER BY scored_at DESC LIMIT 1`)
-    .get(finding.merge_request_id) as unknown as { category_scores_json: string; final_score: number } | undefined;
+    .prepare(`SELECT category_scores_json, final_score, volume_factor FROM scores WHERE merge_request_id = ? ORDER BY scored_at DESC LIMIT 1`)
+    .get(finding.merge_request_id) as unknown as { category_scores_json: string; final_score: number; volume_factor: number } | undefined;
 
   let originalScore = score?.final_score ?? 0;
   if (score && finding.category) {
@@ -312,6 +317,7 @@ export function getFindingContext(db: DatabaseSync, findingId: number): FindingC
     author_username: mr.author_username,
     project_id: mr.project_id,
     original_score: originalScore,
+    volume_factor: score?.volume_factor ?? 1,
   };
 }
 
@@ -327,10 +333,11 @@ export function upsertFindingVote(
   const ctx = getFindingContext(db, findingId);
   if (!ctx) throw new Error(`finding ${findingId} not found`);
 
-  // A 👎 means false positive: with no explicit score, give back the finding's severity penalty.
+  // A 👎 means false positive: with no explicit score, give back the finding's size-scaled severity penalty.
   let correctedScore = v.correctedScore;
   if (correctedScore == null && v.vote === "down") {
-    correctedScore = Math.min(100, ctx.original_score + (DEFAULT_PENALTIES[ctx.severity as keyof SeverityPenalties] ?? 0));
+    const penalty = (DEFAULT_PENALTIES[ctx.severity as keyof SeverityPenalties] ?? 0) * ctx.volume_factor;
+    correctedScore = Math.min(100, Math.round(ctx.original_score + penalty));
   }
 
   let correctionId: number | null = null;
@@ -748,6 +755,7 @@ export function deleteMergeRequest(db: DatabaseSync, mergeRequestId: number): vo
   db.prepare(`DELETE FROM corrections WHERE merge_request_id = ?`).run(mergeRequestId);
   db.prepare(`DELETE FROM scores WHERE merge_request_id = ?`).run(mergeRequestId);
   db.prepare(`DELETE FROM human_review_comments WHERE merge_request_id = ?`).run(mergeRequestId);
+  db.prepare(`DELETE FROM zone_hits WHERE merge_request_id = ?`).run(mergeRequestId);
   db.prepare(`DELETE FROM merge_requests WHERE id = ?`).run(mergeRequestId);
 }
 
@@ -769,4 +777,87 @@ export function updateCorrection(
     patch.correctedNote,
     id,
   );
+}
+
+// ---- Performance zones (see PERF_ZONES.md) ----
+
+export interface ZoneHitRow {
+  id: number;
+  merge_request_id: number;
+  zone_id: string;
+  level: ZoneLevel;
+  files: string[];
+  impact: "none" | "low" | "high" | null;
+  verdict: string | null;
+  vote: "up" | "down" | null;
+  vote_note: string | null;
+  created_at: string;
+}
+
+export interface ProjectZoneHitRow extends ZoneHitRow {
+  mr_iid: number;
+  title: string;
+  author_username: string;
+}
+
+type RawZoneHit<T extends ZoneHitRow> = Omit<T, "files"> & { files_json: string };
+const parseZoneHit = <T extends ZoneHitRow>({ files_json, ...row }: RawZoneHit<T>): T => ({ ...row, files: JSON.parse(files_json) }) as unknown as T;
+
+/** Re-review overwrites what the machine said; the human vote on that zone survives. Zones
+ * this MR no longer touches (files moved after a push) are dropped unless someone voted on them. */
+export function upsertZoneHits(db: DatabaseSync, mergeRequestId: number, report: ZoneReport): void {
+  const touched = report.hits.map((h) => h.zone.id);
+  db.prepare(
+    `DELETE FROM zone_hits WHERE merge_request_id = ? AND vote IS NULL AND zone_id NOT IN (SELECT value FROM json_each(?))`,
+  ).run(mergeRequestId, JSON.stringify(touched));
+  const stmt = db.prepare(
+    `INSERT INTO zone_hits (merge_request_id, zone_id, level, files_json, impact, verdict)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT (merge_request_id, zone_id) DO UPDATE SET
+       level = excluded.level, files_json = excluded.files_json, impact = excluded.impact, verdict = excluded.verdict`,
+  );
+  for (const { zone, files } of report.hits) {
+    const verdict = report.verdicts.find((v) => v.zone_id === zone.id);
+    stmt.run(mergeRequestId, zone.id, zone.level, JSON.stringify(files), verdict?.impact ?? null, verdict?.verdict ?? null);
+  }
+}
+
+export function listZoneHitsForMr(db: DatabaseSync, mergeRequestId: number): ZoneHitRow[] {
+  const rows = db
+    .prepare(`SELECT * FROM zone_hits WHERE merge_request_id = ? ORDER BY CASE level WHEN 'red' THEN 0 WHEN 'amber' THEN 1 ELSE 2 END, zone_id`)
+    .all(mergeRequestId) as unknown as RawZoneHit<ZoneHitRow>[];
+  return rows.map(parseZoneHit);
+}
+
+export function listZoneHitsForProject(db: DatabaseSync, projectId: number): ProjectZoneHitRow[] {
+  const rows = db
+    .prepare(
+      `SELECT zh.*, mr.mr_iid, mr.title, mr.author_username
+       FROM zone_hits zh JOIN merge_requests mr ON mr.id = zh.merge_request_id
+       WHERE mr.project_id = ?
+       ORDER BY zh.created_at DESC`,
+    )
+    .all(projectId) as unknown as RawZoneHit<ProjectZoneHitRow>[];
+  return rows.map(parseZoneHit);
+}
+
+export function setZoneHitVote(db: DatabaseSync, id: number, vote: "up" | "down" | null, note: string | null): void {
+  db.prepare(`UPDATE zone_hits SET vote = ?, vote_note = ? WHERE id = ?`).run(vote, vote ? note : null, id);
+}
+
+/** Findings a reviewer tagged 'danger-zone' in this project — the human-taught red zone. */
+export function listDangerTaggedFindings(
+  db: DatabaseSync,
+  projectId: number,
+): { file: string; issue: string; merge_request_id: number; mr_iid: number }[] {
+  return db
+    .prepare(
+      `SELECT DISTINCT f.file, f.issue, f.merge_request_id, mr.mr_iid
+       FROM findings f
+       JOIN finding_tags ft ON ft.finding_id = f.id AND ft.tag = 'danger-zone'
+       JOIN merge_requests mr ON mr.id = f.merge_request_id
+       WHERE mr.project_id = ? AND f.file IS NOT NULL
+       ORDER BY f.created_at DESC`,
+    )
+    .all(projectId) as { file: string; issue: string; merge_request_id: number; mr_iid: number }[];
 }

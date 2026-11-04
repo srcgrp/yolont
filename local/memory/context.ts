@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
-import { listAuthorCorrections, listInsights } from "../db/repo.js";
+import type { Zone, ZoneReport } from "../../src/zones/zones.js";
+import { listAuthorCorrections, listDangerTaggedFindings, listInsights, listZoneHitsForProject } from "../db/repo.js";
 
 /**
  * The local-DB equivalent of src/history/summarize.ts's summarizeHistoryForPrompt — but
@@ -30,4 +31,44 @@ export function buildAuthorHistorySummary(db: DatabaseSync, authorUsername: stri
     }
   }
   return lines.join("\n");
+}
+
+export const FLAGGED_DANGER_ZONE_ID = "flagged-danger";
+
+/**
+ * Closes the zones memory loop for one project (see PERF_ZONES.md):
+ * - files whose earlier findings a reviewer tagged `danger-zone` become a synthetic red
+ *   zone, matched against this diff in code like any YAML zone — so it works even for a
+ *   project with no zones file yet;
+ * - past 👍/👎 votes on each touched zone's verdicts ride along as prompt feedback.
+ */
+export function applyZoneMemory(db: DatabaseSync, projectId: number, report: ZoneReport | undefined, changedFiles: string[]): ZoneReport | undefined {
+  const flagged = listDangerTaggedFindings(db, projectId);
+  // ponytail: exact file match only; widen to the file's directory if tagged files churn through renames.
+  const flaggedHere = [...new Set(flagged.filter((f) => changedFiles.includes(f.file)).map((f) => f.file))];
+
+  if (flaggedHere.length > 0) {
+    const zone: Zone = {
+      id: FLAGGED_DANGER_ZONE_ID,
+      level: "red",
+      paths: [...new Set(flagged.map((f) => f.file))],
+      why: "Reviewers tagged earlier findings in these files as danger-zone",
+      watch_for: [...new Set(flagged.filter((f) => flaggedHere.includes(f.file)).map((f) => f.issue))].slice(0, 5),
+    };
+    report ??= { zones: [], hits: [], verdicts: [] };
+    report = { ...report, zones: [zone, ...report.zones], hits: [{ zone, files: flaggedHere }, ...report.hits] };
+  }
+  if (!report) return undefined;
+
+  const voted = listZoneHitsForProject(db, projectId).filter((h) => h.vote && h.verdict);
+  return {
+    ...report,
+    hits: report.hits.map((hit) => {
+      const feedback = voted
+        .filter((h) => h.zone_id === hit.zone.id)
+        .slice(0, 3)
+        .map((h) => `${h.vote === "down" ? "rejected" : "confirmed"} on !${h.mr_iid}: "${h.verdict}"${h.vote_note ? ` — ${h.vote_note}` : ""}`);
+      return feedback.length > 0 ? { ...hit, feedback } : hit;
+    }),
+  };
 }

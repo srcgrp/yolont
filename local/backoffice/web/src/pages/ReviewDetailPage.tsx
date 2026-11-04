@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, type CorrectionEntry, type Finding, type ReviewDetail, type ScoreEntry, type SyncResult } from "../api.js";
 import { FINDING_TAGS } from "../tags.js";
+import { ZoneHitsCard } from "./ZonesPage.js";
 
 function findingKey(f: { file?: string; line?: number; issue: string }): string {
   return `${f.file ?? ""}|${f.line ?? ""}|${f.issue}`;
@@ -67,6 +68,13 @@ export function ReviewDetailPage({ mergeRequestId, onBack }: { mergeRequestId: n
           onFindingChanged={load}
         />
       ))}
+
+      {detail.zoneHits.length > 0 && (
+        <>
+          <h3 style={{ marginTop: 24 }}>Performance zones ({detail.zoneHits.length})</h3>
+          <ZoneHitsCard hits={detail.zoneHits} onChanged={load} />
+        </>
+      )}
 
       <h3 style={{ marginTop: 24 }}>Corrections ({detail.corrections.length})</h3>
       {detail.corrections.length === 0 ? (

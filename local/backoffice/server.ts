@@ -19,12 +19,16 @@ import {
   listAuthors,
   listCommentsForMr,
   listCorrectionsForMr,
+  listDangerTaggedFindings,
   listFindingsForMr,
   listInsights,
   listReviews,
   listScoresForMr,
+  listZoneHitsForMr,
+  listZoneHitsForProject,
   queryFindings,
   removeFindingTag,
+  setZoneHitVote,
   updateCorrection,
   upsertFindingVote,
 } from "../db/repo.js";
@@ -42,6 +46,7 @@ const FINDING_TAGS = [
   "documentation",
   "duplication",
   "accessibility",
+  "danger-zone",
 ] as const;
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -123,7 +128,26 @@ export async function startDashboard(opts: DashboardOptions = {}): Promise<void>
       corrections: listCorrectionsForMr(db, mergeRequestId),
       comments: listCommentsForMr(db, mergeRequestId),
       findings: listFindingsForMr(db, mergeRequestId),
+      zoneHits: listZoneHitsForMr(db, mergeRequestId),
     };
+  });
+
+  app.get<{ Querystring: { project?: string } }>("/api/zones", async (req, reply) => {
+    const projectId = Number(req.query.project);
+    if (!projectId) return reply.code(400).send({ error: "project is required" });
+    return { hits: listZoneHitsForProject(db, projectId), flagged: listDangerTaggedFindings(db, projectId) };
+  });
+
+  app.post<{ Params: { id: string }; Body: { vote: "up" | "down"; note?: string } }>("/api/zone-hits/:id/vote", async (req, reply) => {
+    const { vote, note } = req.body;
+    if (vote !== "up" && vote !== "down") return reply.code(400).send({ error: "vote must be 'up' or 'down'" });
+    setZoneHitVote(db, Number(req.params.id), vote, note?.trim() || null);
+    return { ok: true };
+  });
+
+  app.delete<{ Params: { id: string } }>("/api/zone-hits/:id/vote", async (req) => {
+    setZoneHitVote(db, Number(req.params.id), null, null);
+    return { ok: true };
   });
 
   app.get<{ Querystring: { project?: string; author?: string; tag?: string } }>("/api/findings", async (req) => {
