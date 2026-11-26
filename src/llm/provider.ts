@@ -76,10 +76,13 @@ export class LlmParseError extends Error {
  * silently (that category just scores 0 with "LLM did not return this category"), which
  * is a scoring-corruption bug a human reviewing the diff would never catch.
  */
-export function buildReviewJsonSchema(categoryNames: string[], zoneIds: string[] = []): Record<string, unknown> {
+export function buildReviewJsonSchema(categoryNames: string[], zoneIds: string[] = [], withFocus = false): Record<string, unknown> {
   return {
     type: "object",
     properties: {
+      ...(withFocus && {
+        focus_notes: { type: "string", description: "What you checked for the reviewer's focus and what you found, including 'checked X, Y, Z — no issues'." },
+      }),
       ...(zoneIds.length > 0 && {
         zone_verdicts: {
           type: "array",
@@ -132,26 +135,39 @@ export function buildReviewPrompt(input: ReviewInput): string {
 Categories to score (0-100 each, return exactly one entry per category, using the same category name):
 ${categoryList}
 
-Team conventions:
+${input.reviewerFocus ? buildFocusPromptSection(input.reviewerFocus) : ""}Team conventions:
 ${input.conventions}
 
 Author history (context only — do not penalize for past MRs, only for issues present in this diff):
 ${input.authorHistorySummary}
 
-${input.zones?.length ? `${buildZonesPromptSection(input.zones)}\n` : ""}${input.reviewerFocus ? `Reviewer's emphasis for this specific review — pay extra attention here, but still score every category:\n${input.reviewerFocus}\n\n` : ""}${input.truncated ? "NOTE: this diff was truncated to fit size limits; review only what is shown.\n" : ""}
+${input.zones?.length ? `${buildZonesPromptSection(input.zones)}\n` : ""}${input.truncated ? "NOTE: this diff was truncated to fit size limits; review only what is shown.\n" : ""}
 Diff:
 ${input.diff}
 `;
 }
 
+function buildFocusPromptSection(focus: string): string {
+  return `Reviewer's focus for this review (top priority — still score every category):
+${focus}
+
+How to apply it:
+- Before scoring, go through the diff and list for yourself every changed line related to this focus (e.g. for "dependency injection": every constructor, provider, injection token, registration and consumer; for "wrong function call": every changed call site — check the callee, argument order/types and the return value use against what the diff shows).
+- Check each one. Do not skip an item because it looks fine at a glance.
+- Report every real issue you find as a finding in the best-fitting category.
+- Fill focus_notes with one or two sentences: what you checked for this focus and what you found (say "no issues" explicitly if so).
+
+`;
+}
+
 function buildZonesPromptSection(hits: ZoneHit[]): string {
   const zones = hits
-    .map(({ zone, files, feedback }) =>
+    .map(({ zone, files, viaImport, feedback }) =>
       [
         `- ${zone.id} (${zone.level}): ${zone.why}`,
         zone.watch_for.length > 0 ? `  watch for: ${zone.watch_for.join("; ")}` : "",
         zone.budget ? `  budget: ${zone.budget}` : "",
-        `  changed files here: ${files.join(", ")}`,
+        `  changed files here: ${files.map((f) => (viaImport?.includes(f) ? `${f} (not in this zone's folders, but imported by it — so it runs with it)` : f)).join(", ")}`,
         feedback?.length ? `  past reviewer feedback on this zone's flags (weight heavily):\n${feedback.map((f) => `    - ${f}`).join("\n")}` : "",
       ]
         .filter(Boolean)

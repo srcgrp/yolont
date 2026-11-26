@@ -36,6 +36,8 @@ export type Zone = z.infer<typeof ZoneSchema>;
 export interface ZoneHit {
   zone: Zone;
   files: string[];
+  /** Subset of `files` that matched only because a red zone imports them (zones graph), not by path. */
+  viaImport?: string[];
   /** Past reviewer votes on this zone's verdicts in the same project (local memory only). */
   feedback?: string[];
 }
@@ -96,15 +98,81 @@ export function globToRegExp(glob: string): RegExp {
   return new RegExp(`^${re}$`);
 }
 
-/** Every zone a file falls into is recorded (overlaps allowed); hits are sorted most severe first. */
-export function matchZones(zones: Zone[], files: string[]): ZoneHit[] {
+/**
+ * Every zone a file falls into is recorded (overlaps allowed); hits are sorted most severe
+ * first. With a zones graph, a file a zone transitively imports counts as in that zone too
+ * — catches a "green" file that a red one pulls into first load.
+ */
+export function matchZones(zones: Zone[], files: string[], graph?: ZoneGraph | null): ZoneHit[] {
   const hits: ZoneHit[] = [];
   for (const zone of zones) {
     const patterns = zone.paths.map(globToRegExp);
-    const matched = files.filter((f) => patterns.some((re) => re.test(f)));
-    if (matched.length > 0) hits.push({ zone, files: matched });
+    const direct = files.filter((f) => patterns.some((re) => re.test(f)));
+    const reachable = new Set(graph?.reachable[zone.id] ?? []);
+    const viaImport = files.filter((f) => reachable.has(f) && !direct.includes(f));
+    if (direct.length + viaImport.length === 0) continue;
+    hits.push({ zone, files: [...direct, ...viaImport], ...(viaImport.length > 0 && { viaImport }) });
   }
   return hits.sort((a, b) => LEVEL_RANK[a.zone.level] - LEVEL_RANK[b.zone.level]);
+}
+
+/** Offline-generated import reachability (local `cli.ts zones graph`): zone id → repo files its files transitively import. */
+export const ZoneGraphSchema = z.object({
+  generated_at: z.string(),
+  sha: z.string().nullable(),
+  reachable: z.record(z.array(z.string())),
+});
+export type ZoneGraph = z.infer<typeof ZoneGraphSchema>;
+
+/** Missing = path-only matching. Invalid throws ZonesError, which callers already treat as "log, continue without zones". */
+export function loadZoneGraph(path: string): ZoneGraph | null {
+  let raw: string;
+  try {
+    raw = readFileSync(path, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw new ZonesError(`Could not read zones graph at '${path}': ${(err as Error).message}`);
+  }
+  const result = ZoneGraphSchema.safeParse(JSON.parse(raw));
+  if (!result.success) throw new ZonesError(`Zones graph at '${path}' is invalid: ${result.error.message}`);
+  return result.data;
+}
+
+// Device variants (example-app: Foo.mobile.tsx / Foo.desktop.tsx / Foo.ssr.tsx) are one module
+// at build time; TS resolution only ever picks one suffix, so the walk treats siblings as one.
+const VARIANT_SUFFIX = /\.(mobile|desktop|ssr)(?=\.[cm]?[jt]sx?$)/;
+
+/**
+ * Pure part of graph generation: BFS from each red zone's own files through the import
+ * graph (madge `.obj()` shape: file → files it imports), minus the zone's own files.
+ * Only red zones — "imported by first-load code" is what the graph is for; doing it for
+ * amber would paint every shared util amber and drown the signal.
+ */
+export function computeReachable(zones: Zone[], repoFiles: string[], imports: Record<string, string[]>): Record<string, string[]> {
+  const siblings = new Map<string, string[]>();
+  for (const f of repoFiles) {
+    const key = f.replace(VARIANT_SUFFIX, "");
+    siblings.set(key, [...(siblings.get(key) ?? []), f]);
+  }
+  const variantsOf = (f: string) => siblings.get(f.replace(VARIANT_SUFFIX, "")) ?? [f];
+
+  const reachable: Record<string, string[]> = {};
+  for (const hit of matchZones(zones.filter((z) => z.level === "red"), repoFiles)) {
+    const own = new Set(hit.files);
+    const seen = new Set<string>(hit.files.flatMap(variantsOf));
+    const queue = [...seen];
+    while (queue.length > 0) {
+      for (const dep of imports[queue.pop()!] ?? []) {
+        for (const v of variantsOf(dep)) {
+          if (seen.has(v)) continue;
+          seen.add(v);
+          queue.push(v);
+        }
+      }
+    }
+    reachable[hit.zone.id] = [...seen].filter((f) => !own.has(f)).sort();
+  }
+  return reachable;
 }
 
 /** Drops verdicts for zones that weren't in the prompt — the schema enum is a hint, not a guarantee. */

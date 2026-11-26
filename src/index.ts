@@ -13,7 +13,7 @@ import { loadRubric, RubricError } from "./rubric/loader.js";
 import { computeFinalScore, volumeFactor } from "./scoring/engine.js";
 import { DEFAULT_CATEGORY_DESCRIPTIONS, resolveCategory, type LlmOutcome } from "./scoring/resolve.js";
 import type { CategoryResult } from "./scoring/types.js";
-import { keepKnownVerdicts, loadZones, matchZones, type ZoneReport } from "./zones/zones.js";
+import { keepKnownVerdicts, loadZoneGraph, loadZones, matchZones, type ZoneReport } from "./zones/zones.js";
 import {
   renderComment,
   renderErrorComment,
@@ -40,6 +40,7 @@ async function main(): Promise<number> {
   const rubricPath = env.RUBRIC_PATH ?? ".pr-reviewer/rubric.yml";
   const conventionsPath = env.CONVENTIONS_PATH ?? "CONVENTIONS.md";
   const zonesPath = env.ZONES_PATH ?? ".pr-reviewer/zones.yml";
+  const zonesGraphPath = env.ZONES_GRAPH_PATH ?? ".pr-reviewer/zones.graph.json";
 
   const gitlab = new GitlabClient({ host: gitlabHost, token: gitlabToken });
   const mr = await gitlab.getMergeRequest(projectId, mrIid);
@@ -132,7 +133,7 @@ async function main(): Promise<number> {
   let zoneReport: ZoneReport | undefined;
   try {
     const zones = loadZones(zonesPath);
-    if (zones) zoneReport = { zones, hits: matchZones(zones, diff.files), verdicts: [] };
+    if (zones) zoneReport = { zones, hits: matchZones(zones, diff.files, loadZoneGraph(zonesGraphPath)), verdicts: [] };
     else console.log(`[pr-score] No zones file at ${zonesPath} — zones off.`);
   } catch (err) {
     console.error(`[pr-score] ${(err as Error).message} — continuing without zones.`);

@@ -114,11 +114,11 @@ export function renderComment(input: RenderInput): string {
 /** Informational only — zone verdicts never feed the score (see PERF_ZONES.md). */
 function renderZonesSection(report: ZoneReport): string[] {
   const lines = ["### Performance zones", "", renderZonesMermaid(report.zones, report.hits), ""];
-  for (const { zone, files } of report.hits) {
+  for (const { zone, files, viaImport } of report.hits) {
     const verdict = report.verdicts.find((v) => v.zone_id === zone.id);
     const verdictText = verdict ? ` — impact **${verdict.impact}**: ${escapeHtml(verdict.verdict)}` : "";
     lines.push(`- ${LEVEL_EMOJI[zone.level]} **${zone.id}** (${zone.level})${verdictText}`);
-    lines.push(`  <sub>${files.map((f) => `\`${escapeHtml(f)}\``).join(", ")}</sub>`);
+    lines.push(`  <sub>${files.map((f) => `\`${escapeHtml(f)}\`${viaImport?.includes(f) ? " (imported by this zone)" : ""}`).join(", ")}</sub>`);
   }
   lines.push("");
   return lines;

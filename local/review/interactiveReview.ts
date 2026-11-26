@@ -1,4 +1,4 @@
-import { confirm, intro, isCancel, log, multiselect, outro, select, spinner, text } from "@clack/prompts";
+import { confirm, intro, isCancel, log, multiline, multiselect, outro, select, spinner, text } from "@clack/prompts";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import pc from "picocolors";
@@ -7,13 +7,13 @@ import { scanDiffForSecrets } from "../../src/checks/secrets.js";
 import { runDeterministicChecks } from "../../src/checks/runner.js";
 import { DiffError, getMrDiff, isInsideGitWorkTree, resolveDiffPosition, truncateDiff } from "../../src/git.js";
 import { GitlabClient, PR_SCORE_LABEL } from "../../src/gitlab/client.js";
-import { createLlmProvider, filterNoiseWithJev, LlmParseError, withRetry, type ReviewCategorySpec } from "../../src/llm/index.js";
+import { createLlmProvider, filterNoiseWithJev, jevEnabled, LlmParseError, withRetry, type ReviewCategorySpec } from "../../src/llm/index.js";
 import { loadRubric } from "../../src/rubric/loader.js";
 import { computeFinalScore, volumeFactor } from "../../src/scoring/engine.js";
 import { DEFAULT_CATEGORY_DESCRIPTIONS, resolveCategory, type LlmOutcome } from "../../src/scoring/resolve.js";
 import type { ScoredCategory } from "../../src/scoring/types.js";
-import { keepKnownVerdicts, loadZones, matchZones, type ZoneReport } from "../../src/zones/zones.js";
-import { listConventionFiles, resolveConventionsPath, zonesPathFor } from "../conventions/resolve.js";
+import { keepKnownVerdicts, loadZoneGraph, loadZones, matchZones, type ZoneReport } from "../../src/zones/zones.js";
+import { listConventionFiles, resolveConventionsPath, zonesGraphPathFor, zonesPathFor } from "../conventions/resolve.js";
 import { openDb } from "../db/client.js";
 import { insertCorrection, insertFindingDiscussion, upsertMergeRequest, upsertProject, upsertScore, upsertZoneHits } from "../db/repo.js";
 import { applyZoneMemory, buildAuthorHistorySummary } from "../memory/context.js";
@@ -85,9 +85,12 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
   } else {
     let reviewerFocus = opts.reviewerFocus;
     if (reviewerFocus === undefined) {
-      const focusRaw = await text({
-        message: "Anything specific to emphasize for this review? (optional, Enter to skip)",
+      // showSubmit: Enter always inserts a newline (so pasted paragraphs with blank lines
+      // don't submit early); Tab to the [ submit ] button, then Enter.
+      const focusRaw = await multiline({
+        message: "Anything specific to emphasize for this review? (optional — Tab then Enter to submit/skip)",
         placeholder: "e.g. focus on the retry logic in the payment client, ignore unrelated lint churn",
+        showSubmit: true,
       });
       if (isCancel(focusRaw)) return cancelled(db);
       reviewerFocus = String(focusRaw).trim() || undefined;
@@ -116,7 +119,11 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
     try {
       const zonesPath = zonesPathFor(project.pathWithNamespace);
       const zones = loadZones(zonesPath);
-      if (zones) zoneReport = { zones, hits: matchZones(zones, diff.files), verdicts: [] };
+      if (zones) {
+        const graph = loadZoneGraph(zonesGraphPathFor(project.pathWithNamespace));
+        if (graph) log.info(pc.dim(`Zone graph from ${graph.generated_at}${graph.sha ? ` @ ${graph.sha.slice(0, 8)}` : ""}`));
+        zoneReport = { zones, hits: matchZones(zones, diff.files, graph), verdicts: [] };
+      }
       else log.info(pc.dim(`No zones file at ${zonesPath} — only danger-zone tags apply.`));
     } catch (err) {
       log.warn(`${(err as Error).message} — continuing with danger-zone tags only.`);
@@ -185,13 +192,14 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
         );
         if (zoneReport) zoneReport.verdicts = keepKnownVerdicts(response.zone_verdicts, zoneReport.hits);
         s.stop("LLM review complete");
+        if (reviewerFocus) log.info(`Focus check: ${response.focus_notes ?? pc.dim("(model returned no focus notes)")}`);
 
         const findingCountBefore = response.categories.reduce((n, c) => n + c.findings.length, 0);
-        if (process.env.TYPESAFE_API_KEY) {
+        if (jevEnabled(process.env)) {
           s.start("Cross-checking findings with Jev");
         }
-        const filteredCategories = await filterNoiseWithJev(response.categories, diff.text, process.env, authorHistorySummary);
-        if (process.env.TYPESAFE_API_KEY) {
+        const filteredCategories = await filterNoiseWithJev(response.categories, diff.text, process.env, authorHistorySummary, reviewerFocus);
+        if (jevEnabled(process.env)) {
           const findingCountAfter = filteredCategories.reduce((n, c) => n + c.findings.length, 0);
           s.stop(`Jev cross-check complete (${findingCountBefore - findingCountAfter} of ${findingCountBefore} findings dropped as likely noise)`);
 
@@ -530,10 +538,10 @@ const LEVEL_COLOR = { red: pc.red, amber: pc.yellow, green: pc.green } as const;
 function printZoneSummary(report: ZoneReport): void {
   if (report.hits.length === 0) return;
   console.log(pc.bold("Performance zones touched:"));
-  for (const { zone, files } of report.hits) {
+  for (const { zone, files, viaImport } of report.hits) {
     const verdict = report.verdicts.find((v) => v.zone_id === zone.id);
     console.log(`  ${LEVEL_COLOR[zone.level](pc.bold(`[${zone.level}]`))} ${zone.id}${verdict ? ` — impact ${verdict.impact}: ${stripStrayTags(verdict.verdict)}` : ""}`);
-    console.log(pc.dim(`    ${files.join(", ")}`));
+    console.log(pc.dim(`    ${files.map((f) => (viaImport?.includes(f) ? `${f} (via import)` : f)).join(", ")}`));
   }
   console.log("");
 }

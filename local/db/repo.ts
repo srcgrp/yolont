@@ -803,8 +803,9 @@ export interface ProjectZoneHitRow extends ZoneHitRow {
 type RawZoneHit<T extends ZoneHitRow> = Omit<T, "files"> & { files_json: string };
 const parseZoneHit = <T extends ZoneHitRow>({ files_json, ...row }: RawZoneHit<T>): T => ({ ...row, files: JSON.parse(files_json) }) as unknown as T;
 
-/** Re-review overwrites what the machine said; the human vote on that zone survives. Zones
- * this MR no longer touches (files moved after a push) are dropped unless someone voted on them. */
+/** Re-review overwrites what the machine said (a run with no verdict — LLM failed, or a
+ * zones-only backfill — keeps the old one); the human vote survives. Zones this MR no
+ * longer touches (files moved after a push) are dropped unless someone voted on them. */
 export function upsertZoneHits(db: DatabaseSync, mergeRequestId: number, report: ZoneReport): void {
   const touched = report.hits.map((h) => h.zone.id);
   db.prepare(
@@ -814,12 +815,18 @@ export function upsertZoneHits(db: DatabaseSync, mergeRequestId: number, report:
     `INSERT INTO zone_hits (merge_request_id, zone_id, level, files_json, impact, verdict)
      VALUES (?, ?, ?, ?, ?, ?)
      ON CONFLICT (merge_request_id, zone_id) DO UPDATE SET
-       level = excluded.level, files_json = excluded.files_json, impact = excluded.impact, verdict = excluded.verdict`,
+       level = excluded.level, files_json = excluded.files_json,
+       impact = COALESCE(excluded.impact, impact), verdict = COALESCE(excluded.verdict, verdict)`,
   );
   for (const { zone, files } of report.hits) {
     const verdict = report.verdicts.find((v) => v.zone_id === zone.id);
     stmt.run(mergeRequestId, zone.id, zone.level, JSON.stringify(files), verdict?.impact ?? null, verdict?.verdict ?? null);
   }
+}
+
+/** Live review owns an MR's zone rows once it has run — backfill leaves those MRs alone. */
+export function hasLiveScore(db: DatabaseSync, mergeRequestId: number): boolean {
+  return db.prepare(`SELECT 1 FROM scores WHERE merge_request_id = ? AND source = 'llm_live'`).get(mergeRequestId) !== undefined;
 }
 
 export function listZoneHitsForMr(db: DatabaseSync, mergeRequestId: number): ZoneHitRow[] {

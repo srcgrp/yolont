@@ -34,3 +34,8 @@ export function resolveConventionsPath(pathWithNamespace: string | null | undefi
 export function zonesPathFor(pathWithNamespace: string): string {
   return join(ZONES_DIR, `${slugifyProjectPath(pathWithNamespace)}.yaml`);
 }
+
+/** zones/<slug>.graph.json — import reachability written by `cli.ts zones graph`; optional. */
+export function zonesGraphPathFor(pathWithNamespace: string): string {
+  return join(ZONES_DIR, `${slugifyProjectPath(pathWithNamespace)}.graph.json`);
+}

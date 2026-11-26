@@ -8,9 +8,10 @@ import { createLlmProvider, withRetry, type ReviewCategorySpec } from "../../src
 import { loadRubric } from "../../src/rubric/loader.js";
 import { computeFinalScore, volumeFactor } from "../../src/scoring/engine.js";
 import { DEFAULT_CATEGORY_DESCRIPTIONS, resolveCategory, type LlmOutcome } from "../../src/scoring/resolve.js";
-import { resolveConventionsPath } from "../conventions/resolve.js";
+import { keepKnownVerdicts, loadZoneGraph, loadZones, matchZones, type Zone, type ZoneGraph, type ZoneReport } from "../../src/zones/zones.js";
+import { resolveConventionsPath, zonesGraphPathFor, zonesPathFor } from "../conventions/resolve.js";
 import { openDb } from "../db/client.js";
-import { insertHumanComment, markDiscussionsMined, upsertMergeRequest, upsertProject, upsertScore } from "../db/repo.js";
+import { hasLiveScore, insertHumanComment, markDiscussionsMined, upsertMergeRequest, upsertProject, upsertScore, upsertZoneHits } from "../db/repo.js";
 import { DEFAULT_RUBRIC_PATH } from "../paths.js";
 
 export interface BackfillOptions {
@@ -19,6 +20,8 @@ export interface BackfillOptions {
   gitlabToken: string;
   maxMrs?: number;
   withLlm?: boolean;
+  /** Match every MR's changed files to the project's zones (one diff fetch per MR, no LLM). */
+  zones?: boolean;
   rubricPath?: string;
   conventionsPath?: string;
 }
@@ -40,6 +43,13 @@ export async function runBackfill(opts: BackfillOptions): Promise<void> {
   const conventionsPath = opts.conventionsPath ?? resolveConventionsPath(project.pathWithNamespace);
   opts = { ...opts, conventionsPath };
 
+  // --zones requires the file; --with-llm picks zones up whenever the project has one.
+  const zonesPath = zonesPathFor(project.pathWithNamespace);
+  const zones = opts.zones || opts.withLlm ? loadZones(zonesPath) : null;
+  if (opts.zones && !zones) throw new Error(`--zones: no zones file at ${zonesPath}`);
+  // ponytail: today's graph applied to old MRs — files imported by red code now may not have been then. Fine for a heatmap.
+  const graph = zones ? loadZoneGraph(zonesGraphPathFor(project.pathWithNamespace)) : null;
+
   const maxMrs = opts.maxMrs ?? 1000;
   const maxPages = Math.max(1, Math.ceil(maxMrs / 100));
   const mrs = (await client.listProjectMergeRequests(opts.projectId, { state: "merged", maxPages })).slice(0, maxMrs);
@@ -49,6 +59,7 @@ export async function runBackfill(opts: BackfillOptions): Promise<void> {
   let mined = 0;
   let alreadyMined = 0;
   let scored = 0;
+  let zoneMatched = 0;
 
   for (const mr of mrs) {
     const row = upsertMergeRequest(db, {
@@ -80,15 +91,28 @@ export async function runBackfill(opts: BackfillOptions): Promise<void> {
       mined++;
     }
 
+    // Historical replay uses only the YAML zones: danger-zone tags/votes are later human
+    // knowledge, same reason author memory isn't replayed (see scoreMrForBackfill).
+    const zonesForMr = zones && !hasLiveScore(db, row.id) ? zones : null;
     if (opts.withLlm) {
-      const ok = await scoreMrForBackfill(db, client, opts, mr, row.id);
-      if (ok) scored++;
+      const result = await scoreMrForBackfill(db, client, opts, mr, row.id, zonesForMr, graph);
+      if (result.scored) scored++;
+      if (result.zoneMatched) zoneMatched++;
+    } else if (zonesForMr) {
+      try {
+        const files = truncateDiff(await client.getMrDiffText(opts.projectId, mr.iid), Infinity).files;
+        upsertZoneHits(db, row.id, { zones: zonesForMr, hits: matchZones(zonesForMr, files, graph), verdicts: [] });
+        zoneMatched++;
+      } catch (err) {
+        console.error(`[backfill] MR !${mr.iid}: zone matching failed: ${(err as Error).message}`);
+      }
     }
   }
 
   console.log(
     `[backfill] done. Mined discussions for ${mined} MR(s), ${alreadyMined} already mined.` +
-      (opts.withLlm ? ` Scored ${scored}/${mrs.length} via LLM.` : ""),
+      (opts.withLlm ? ` Scored ${scored}/${mrs.length} via LLM.` : "") +
+      (zones ? ` Zone-matched ${zoneMatched} MR(s) (MRs reviewed live keep their own zones).` : ""),
   );
   db.close();
 }
@@ -99,16 +123,26 @@ async function scoreMrForBackfill(
   opts: BackfillOptions,
   mr: ProjectMrSummary,
   mergeRequestId: number,
-): Promise<boolean> {
+  zones: Zone[] | null,
+  graph: ZoneGraph | null,
+): Promise<{ scored: boolean; zoneMatched: boolean }> {
+  let zoneReport: ZoneReport | undefined;
   try {
     const rubric = loadRubric(opts.rubricPath ?? DEFAULT_RUBRIC_PATH);
     const diffText = await client.getMrDiffText(opts.projectId, mr.iid);
     const diff = truncateDiff(diffText, rubric.max_diff_bytes);
 
+    // Matched (and stored) before the secrets gate — file paths alone are safe to record
+    // even when the diff itself must never reach the LLM.
+    if (zones) {
+      zoneReport = { zones, hits: matchZones(zones, diff.files, graph), verdicts: [] };
+      upsertZoneHits(db, mergeRequestId, zoneReport);
+    }
+
     const secretsResult = await scanDiffForSecrets(diff.text);
     if (secretsResult.scannerFailed || secretsResult.findings.length > 0) {
       console.log(`[backfill] MR !${mr.iid}: skipping LLM score (secrets check ${secretsResult.scannerFailed ? "failed to run" : "flagged a hit"}).`);
-      return false;
+      return { scored: false, zoneMatched: Boolean(zoneReport) };
     }
 
     // Historical replay has no live pipeline to consume job/coverage/test-report data
@@ -144,8 +178,12 @@ async function scoreMrForBackfill(
             // attempted here — it entangles correctness with MR processing order. The
             // interactive `review` command is where local-DB memory feeds back in.
             authorHistorySummary: "Historical backfill — no author memory applied.",
+            zones: zoneReport?.hits,
           }),
         );
+        if (zoneReport) {
+          upsertZoneHits(db, mergeRequestId, { ...zoneReport, verdicts: keepKnownVerdicts(response.zone_verdicts, zoneReport.hits) });
+        }
         const categoryMap = new Map(response.categories.map((c) => [c.category, { findings: c.findings, summary: c.summary }]));
         llmOutcome = { status: "ok", categories: categoryMap };
       } catch (err) {
@@ -171,9 +209,9 @@ async function scoreMrForBackfill(
     });
 
     console.log(`[backfill] MR !${mr.iid}: scored ${finalScore}/100.`);
-    return true;
+    return { scored: true, zoneMatched: Boolean(zoneReport) };
   } catch (err) {
     console.error(`[backfill] MR !${mr.iid}: scoring failed: ${(err as Error).message}`);
-    return false;
+    return { scored: false, zoneMatched: Boolean(zoneReport) };
   }
 }

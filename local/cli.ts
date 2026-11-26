@@ -8,7 +8,9 @@ import { runDistill } from "./memory/distill.js";
 import { runInteractiveReview } from "./review/interactiveReview.js";
 import { runSyncReplies } from "./review/syncReplies.js";
 import { startDashboard } from "./backoffice/server.js";
-import { zonesPathFor } from "./conventions/resolve.js";
+import { writeFileSync } from "node:fs";
+import { zonesGraphPathFor, zonesPathFor } from "./conventions/resolve.js";
+import { buildZoneGraph } from "./zones/graph.js";
 import { loadZones, renderZonesMermaid } from "../src/zones/zones.js";
 
 // Load the repo-root .env so every entrypoint (incl. `pnpm dashboard`) sees GitLab/LLM creds
@@ -33,10 +35,11 @@ async function main(): Promise<void> {
         options: {
           "max-mrs": { type: "string", default: "1000" },
           "with-llm": { type: "boolean", default: false },
+          zones: { type: "boolean", default: false },
         },
       });
       const projectId = Number(positionals[0]);
-      if (!projectId) throw new Error("Usage: cli.ts backfill <project-id> [--max-mrs 1000] [--with-llm]");
+      if (!projectId) throw new Error("Usage: cli.ts backfill <project-id> [--max-mrs 1000] [--with-llm] [--zones]");
 
       await runBackfill({
         projectId,
@@ -44,6 +47,7 @@ async function main(): Promise<void> {
         gitlabToken: requireEnv("GITLAB_API_TOKEN"),
         maxMrs: Number(values["max-mrs"]),
         withLlm: Boolean(values["with-llm"]),
+        zones: Boolean(values.zones),
       });
       return;
     }
@@ -116,12 +120,25 @@ async function main(): Promise<void> {
     }
 
     case "zones": {
-      const [projectPath] = rest;
-      if (!projectPath) throw new Error("Usage: cli.ts zones <group/project>");
+      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { repo: { type: "string" } } });
+      const graphMode = positionals[0] === "graph";
+      const projectPath = graphMode ? positionals[1] : positionals[0];
+      if (!projectPath || (graphMode && !values.repo)) {
+        throw new Error("Usage: cli.ts zones <group/project> | cli.ts zones graph <group/project> --repo <checkout>");
+      }
       const path = zonesPathFor(projectPath);
       const zones = loadZones(path);
       if (!zones) throw new Error(`No zones file at ${path}`);
-      console.log(renderZonesMermaid(zones));
+      if (!graphMode) {
+        console.log(renderZonesMermaid(zones));
+        return;
+      }
+      console.log(`[zones] building import graph of ${values.repo} (can take a while on big repos)…`);
+      const graph = await buildZoneGraph(values.repo!, zones);
+      const out = zonesGraphPathFor(projectPath);
+      writeFileSync(out, `${JSON.stringify(graph, null, 2)}\n`);
+      for (const [id, files] of Object.entries(graph.reachable)) console.log(`  ${id}: ${files.length} file(s) reachable via import`);
+      console.log(`[zones] wrote ${out}${graph.sha ? ` (@ ${graph.sha.slice(0, 8)})` : ""} — for CI, copy it to the target repo as .pr-reviewer/zones.graph.json`);
       return;
     }
 
@@ -129,12 +146,13 @@ async function main(): Promise<void> {
       console.log(
         [
           "pr-score local — usage:",
-          "  cli.ts backfill <project-id> [--max-mrs 1000] [--with-llm]",
+          "  cli.ts backfill <project-id> [--max-mrs 1000] [--with-llm] [--zones]   (--zones: match MRs to zones/<slug>.yaml, no LLM)",
           "  cli.ts review <project-id> <mr-iid> [--pipeline-id N] [--focus \"...\"]",
           "  cli.ts sync-replies <project-id> <mr-iid>",
           "  cli.ts distill [--author <username>] [--project <project-id>]",
           "  cli.ts dashboard [--port 4173]",
           "  cli.ts zones <group/project>   (print the project's zone map as Mermaid)",
+          "  cli.ts zones graph <group/project> --repo <checkout>   (write zones/<slug>.graph.json: files red zones import)",
           "",
           "Requires CI_SERVER_URL and GITLAB_API_TOKEN — read from the repo-root .env",
           "automatically (shell env overrides).",

@@ -22,6 +22,7 @@
 #   RUBRIC_PATH         - defaults to .pr-reviewer/rubric.yml in the target repo
 #   CONVENTIONS_PATH    - defaults to CONVENTIONS.md in the target repo
 #   ZONES_PATH          - defaults to .pr-reviewer/zones.yml in the target repo (optional; see PERF_ZONES.md)
+#   ZONES_GRAPH_PATH    - defaults to .pr-reviewer/zones.graph.json (optional; output of `cli.ts zones graph`)
 
 variables:
   PR_SCORE_IMAGE: "${CI_REGISTRY}/<group>/ethos/pr-score:latest"

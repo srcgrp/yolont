@@ -7,7 +7,7 @@ import { buildReviewPrompt } from "../../src/llm/provider.js";
 import type { ZoneReport } from "../../src/zones/zones.js";
 import { applyZoneMemory, FLAGGED_DANGER_ZONE_ID } from "../memory/context.js";
 import { openDb } from "./client.js";
-import { addFindingTag, listZoneHitsForMr, setZoneHitVote, upsertZoneHits } from "./repo.js";
+import { addFindingTag, hasLiveScore, listZoneHitsForMr, setZoneHitVote, upsertZoneHits } from "./repo.js";
 
 const providers = { id: "root-providers", level: "red" as const, paths: ["src/providers/**"], why: "every render", watch_for: [] };
 
@@ -44,6 +44,20 @@ describe("zone hits", () => {
     setZoneHitVote(db, listZoneHitsForMr(db, 1).find((h) => h.zone_id === "root-providers")!.id, "up", "");
     upsertZoneHits(db, 1, { zones: [providers, store], hits: [], verdicts: [] });
     expect(listZoneHitsForMr(db, 1).map((h) => h.zone_id)).toEqual(["root-providers"]);
+  });
+
+  it("a verdict-less run (zones-only backfill, failed LLM) keeps the stored verdict but refreshes files", () => {
+    const db = seed();
+    upsertZoneHits(db, 1, report("adds fetch at mount"));
+    upsertZoneHits(db, 1, { ...report(""), hits: [{ zone: providers, files: ["src/providers/New.tsx"] }], verdicts: [] });
+    expect(listZoneHitsForMr(db, 1)).toMatchObject([{ impact: "high", verdict: "adds fetch at mount", files: ["src/providers/New.tsx"] }]);
+  });
+
+  it("hasLiveScore marks MRs whose zones the live review owns", () => {
+    const db = seed();
+    expect(hasLiveScore(db, 1)).toBe(false);
+    db.exec(`INSERT INTO scores (merge_request_id, scored_at, final_score, category_scores_json, findings_json, source) VALUES (1, 'x', 70, '{}', '[]', 'llm_live')`);
+    expect(hasLiveScore(db, 1)).toBe(true);
   });
 });
 

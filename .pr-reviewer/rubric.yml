@@ -59,7 +59,7 @@ categories:
   # source: test_report / "job:lint" if that's wanted back later.
 
   - name: ai_authenticity
-    weight: 40
+    weight: 20
     type: llm
     description: >
       Detect code that reads as raw, unedited AI output rather than
@@ -72,7 +72,7 @@ categories:
       would have simplified or adapted.
 
   - name: conventions
-    weight: 15
+    weight: 30
     type: llm
     description: >
       Naming, file/module structure, and style conventions as defined in
@@ -86,7 +86,7 @@ categories:
       segments for each touched file's path and compare — don't eyeball it.
 
   - name: maintainability
-    weight: 15
+    weight: 30
     type: llm
     description: >
       Readability, complexity, duplication, and architectural drift. Flag
@@ -97,18 +97,20 @@ categories:
   # reached (a hit skips the LLM call and fails the job outright, independent
   # of `gate`). Blending that constant-pass signal into a hybrid score here
   # would just dilute the LLM's actual finding; `llm` alone is more honest.
-  # This 15% weight is therefore purely the LLM's narrative security review —
+  # This weight is therefore purely the LLM's narrative security review —
   # it does not "cover" the automated secret scan, which sits outside the
   # rubric entirely and already blocks the pipeline on its own.
   - name: security
-    weight: 10
+    weight: 12
     type: llm
     description: >
       Beyond the automated secret scan: injection risks, unsafe
       deserialization, missing auth checks, and other OWASP-style issues
       visible in the diff.
 
+  # Not reviewed by the LLM: purely a size check. 100 if added+deleted lines
+  # <= max_lines, then drops linearly to 0 at 2x max_lines. Rewards small MRs.
   - name: pr_hygiene
-    weight: 20
+    weight: 8
     type: deterministic
     source: diff_size

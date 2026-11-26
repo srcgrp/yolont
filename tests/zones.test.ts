@@ -109,3 +109,16 @@ describe("loadZones", () => {
     expect(starter?.find((z) => z.id === "root-providers")?.level).toBe("red");
   });
 });
+
+describe("reviewer focus", () => {
+  it("puts focus guidance before the diff and asks for focus_notes only when focused", () => {
+    const base = { diff: "DIFF", truncated: false, conventions: "", categories: [{ name: "x", description: "" }], authorHistorySummary: "" };
+    const prompt = buildReviewPrompt({ ...base, reviewerFocus: "wrong function calls" });
+    expect(prompt.indexOf("wrong function calls")).toBeLessThan(prompt.indexOf("Team conventions"));
+    expect(prompt).toContain("focus_notes");
+    expect(buildReviewPrompt(base)).not.toContain("focus");
+    expect(buildReviewJsonSchema(["x"], [], true)).toHaveProperty("properties.focus_notes");
+    expect(buildReviewJsonSchema(["x"])).not.toHaveProperty("properties.focus_notes");
+    expect(LlmReviewResponseSchema.parse({ categories: [], focus_notes: 5 }).focus_notes).toBeUndefined();
+  });
+});

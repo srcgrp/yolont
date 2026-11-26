@@ -23,7 +23,7 @@ export class OpenCodeZenProvider implements LLMProvider {
 
   async review(input: ReviewInput): Promise<LlmReviewResponse> {
     const baseUrl = (this.opts.baseUrl ?? "https://opencode.ai/zen/v1").replace(/\/$/, "");
-    const schema = buildReviewJsonSchema(input.categories.map((c) => c.name), input.zones?.map((h) => h.zone.id));
+    const schema = buildReviewJsonSchema(input.categories.map((c) => c.name), input.zones?.map((h) => h.zone.id), !!input.reviewerFocus);
 
     if (this.opts.useSession && !this.sessionId) {
       this.sessionId = crypto.randomUUID();
