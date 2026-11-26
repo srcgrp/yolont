@@ -1,0 +1,98 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import yaml from "js-yaml";
+import { z } from "zod";
+import { CONFIG_DIR } from "../paths.js";
+import { getSecret } from "./secrets.js";
+
+export const CONFIG_PATH = join(CONFIG_DIR, "config.yaml");
+
+const ForgeSchema = z.object({
+  /** Bare host, the key everything else uses: "gitlab.com", "git.example.com:8443". */
+  host: z.string().min(1),
+  type: z.enum(["gitlab", "github"]),
+  /** API base URL; defaults to https://<host>. */
+  url: z.string().url().optional(),
+});
+
+const LlmProfileSchema = z.object({
+  name: z.string().min(1),
+  /** openai-compatible covers OpenCode Zen, OpenRouter, any /v1/chat/completions gateway. */
+  provider: z.enum(["anthropic", "openai-compatible", "ollama"]),
+  model: z.string().min(1),
+  baseUrl: z.string().url().optional(),
+});
+
+const ConfigSchema = z.object({
+  forges: z.array(ForgeSchema).default([]),
+  defaultForge: z.string().optional(),
+  llmProfiles: z.array(LlmProfileSchema).default([]),
+  defaultLlmProfile: z.string().optional(),
+  jev: z.object({ model: z.string().optional(), threshold: z.number().min(0).max(1).optional(), disabled: z.boolean().optional() }).optional(),
+});
+
+export type EthosConfig = z.infer<typeof ConfigSchema>;
+export type ForgeConfig = z.infer<typeof ForgeSchema>;
+export type LlmProfile = z.infer<typeof LlmProfileSchema>;
+
+/** Never contains secrets — those go through secrets.ts, keyed `forge:<host>` / `llm:<name>` / `jev`. */
+export function loadConfig(path = CONFIG_PATH): EthosConfig {
+  if (!existsSync(path)) return ConfigSchema.parse({});
+  const parsed = ConfigSchema.safeParse(yaml.load(readFileSync(path, "utf8")) ?? {});
+  if (!parsed.success) throw new Error(`Invalid ${path}: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
+  return parsed.data;
+}
+
+export function saveConfig(config: EthosConfig, path = CONFIG_PATH): void {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, `# Ethos config — no secrets here (see \`ethos config show\` for where they live).\n${yaml.dump(ConfigSchema.parse(config))}`);
+}
+
+export const forgeUrl = (f: ForgeConfig) => f.url ?? `https://${f.host}`;
+
+/**
+ * Bridge until the forge/LLM code reads config directly (Phase 1/2): fills the env vars
+ * the existing code reads, from config + secrets, **only where unset** — shell env and
+ * CI variables always win. Returns the names it filled, for `config show`.
+ */
+export function applyConfigToEnv(config: EthosConfig, env: NodeJS.ProcessEnv = process.env): string[] {
+  const filled: string[] = [];
+  const put = (k: string, v: string | undefined) => {
+    if (v !== undefined && v !== "" && !env[k]) {
+      env[k] = v;
+      filled.push(k);
+    }
+  };
+
+  const forge = config.forges.find((f) => f.host === config.defaultForge) ?? config.forges[0];
+  // ponytail: one default forge feeds CI_SERVER_URL; per-MR forge choice comes with `review <url>` in Phase 1.
+  if (forge?.type === "gitlab") {
+    put("CI_SERVER_URL", forgeUrl(forge));
+    put("GITLAB_API_TOKEN", getSecret(`forge:${forge.host}`));
+  }
+
+  const profile = config.llmProfiles.find((p) => p.name === config.defaultLlmProfile) ?? config.llmProfiles[0];
+  // createLlmProvider picks the first provider whose key is set, so only fill one — and
+  // only if the shell hasn't already chosen one, or we'd silently override that choice.
+  const llmKeys = ["ANTHROPIC_API_KEY", "OPENCODE_ZEN_API_KEY", "OPENCODE_ZEN_GO_API_KEY", "OMNI_API_KEY", "OLLAMA_URL"];
+  if (profile && !llmKeys.some((k) => env[k])) {
+    const key = getSecret(`llm:${profile.name}`);
+    if (profile.provider === "anthropic") {
+      put("ANTHROPIC_API_KEY", key);
+      put("ANTHROPIC_MODEL", profile.model);
+    } else if (profile.provider === "openai-compatible") {
+      put("OPENCODE_ZEN_API_KEY", key);
+      put("OPENCODE_ZEN_MODEL", profile.model);
+      put("OPENCODE_ZEN_BASE_URL", profile.baseUrl);
+    } else {
+      put("OLLAMA_URL", profile.baseUrl ?? "http://localhost:11434");
+      put("OLLAMA_MODEL", profile.model);
+    }
+  }
+
+  put("TYPESAFE_API_KEY", getSecret("jev"));
+  put("JEV_MODEL", config.jev?.model);
+  put("JEV_NOISE_THRESHOLD", config.jev?.threshold?.toString());
+  if (config.jev?.disabled) put("JEV_DISABLED", "1");
+  return filled;
+}

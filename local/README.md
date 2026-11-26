@@ -15,15 +15,24 @@ cd local
 npm install
 ```
 
-Uses the same `.env` at the repo root as the CI tool (`CI_SERVER_URL`, `GITLAB_API_TOKEN`,
-plus one of `ANTHROPIC_API_KEY` / `OPENCODE_ZEN_API_KEY` / `OLLAMA_URL`). Run everything
-from inside `local/`:
+Run everything from inside `local/`:
 
 ```bash
 npx tsx cli.ts <command>
 ```
 
-(`cli.ts` loads the repo-root `.env` itself; variables already set in the shell win.)
+Git host, token and LLM settings live in `~/.config/ethos/config.yaml` (no secrets) plus
+the OS keychain (macOS Keychain / Windows Credential Manager / Linux Secret Service).
+Without a keychain (headless Linux, WSL) secrets go to `~/.config/ethos/credentials.json`
+(0600), encrypted when `ETHOS_PASSPHRASE` is set.
+
+```bash
+npx tsx cli.ts config import-env          # one-time: move an existing repo-root .env in
+npx tsx cli.ts config show                # what's configured, secrets masked
+npx tsx cli.ts config set-secret forge:gitlab.com   # or llm:<profile>, jev
+```
+
+Precedence: shell env > repo-root `.env` (only read until `config.yaml` exists) > config.
 
 Data lives in `~/.local/share/ethos/ethos.db` (`%LOCALAPPDATA%\ethos` on Windows,
 `ETHOS_DATA_DIR` overrides) — SQLite via Node's built-in `node:sqlite`, not the
