@@ -46,6 +46,8 @@ CREATE TABLE IF NOT EXISTS scores (
   model_used TEXT,
   -- size multiplier applied to finding penalties (see rubric volume_scaling); 1 for pre-scaling rows
   volume_factor REAL NOT NULL DEFAULT 1,
+  -- machine category scores + weights before corrections (see refreshScores); NULL for old rows
+  base_json TEXT,
   UNIQUE (merge_request_id, source)
 );
 

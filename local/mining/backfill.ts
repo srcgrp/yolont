@@ -205,6 +205,7 @@ async function scoreMrForBackfill(
       findings: scoredCategories.flatMap((c) => c.findings.map((f) => ({ ...f, category: c.name }))),
       source: "llm_backfill",
       volumeFactor: sizeFactor,
+      base: scoredCategories,
       modelUsed: process.env.ANTHROPIC_MODEL ?? process.env.OPENCODE_ZEN_MODEL ?? process.env.OLLAMA_MODEL,
     });
 

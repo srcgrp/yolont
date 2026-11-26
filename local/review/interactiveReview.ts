@@ -261,6 +261,21 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
     source: "live",
   });
 
+  // Saved before the agree/correct prompts: corrections below are timestamped after
+  // scored_at, so refreshScores applies them (and ignores ones from older reviews).
+  upsertScore(db, {
+    mergeRequestId: mrRow.id,
+    scoredAt: new Date().toISOString(),
+    finalScore,
+    categoryScores: Object.fromEntries(scoredCategories.map((c) => [c.name, c.score])),
+    findings: scoredCategories.flatMap((c) => c.findings.map((f) => ({ ...f, category: c.name }))),
+    source: "llm_live",
+    volumeFactor: sizeFactor,
+    base: scoredCategories,
+    modelUsed: process.env.ANTHROPIC_MODEL ?? process.env.OPENCODE_ZEN_MODEL ?? process.env.OLLAMA_MODEL,
+  });
+  if (zoneReport) upsertZoneHits(db, mrRow.id, zoneReport);
+
   const agree = await confirm({ message: `Agree with the computed score (${finalScore}/100)?` });
   if (isCancel(agree)) return cancelled(db);
 
@@ -353,27 +368,14 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
         const corr = categoryCorrections.get(c.name);
         return corr ? { ...c, score: corr.score, note: corr.note ?? c.note } : c;
       });
-      const recomputedFinal = updatedCategories.reduce(
-        (sum, c) => sum + (c.available ? (c.score * c.effectiveWeight) / 100 : 0),
-        0,
-      );
-      scoredCategories = updatedCategories;
-      finalScore = overallCorrection ?? Math.round(Math.min(100, Math.max(0, recomputedFinal)));
+      // Same math refreshScores runs on the stored row, so the TUI and DB/panel agree.
+      const recomputed = computeFinalScore(updatedCategories, rubric.threshold);
+      scoredCategories = recomputed.categories;
+      finalScore = overallCorrection ?? recomputed.finalScore;
       pass = finalScore >= rubric.threshold;
     }
   }
 
-  upsertScore(db, {
-    mergeRequestId: mrRow.id,
-    scoredAt: new Date().toISOString(),
-    finalScore,
-    categoryScores: Object.fromEntries(scoredCategories.map((c) => [c.name, c.score])),
-    findings: scoredCategories.flatMap((c) => c.findings.map((f) => ({ ...f, category: c.name }))),
-    source: "llm_live",
-    volumeFactor: sizeFactor,
-    modelUsed: process.env.ANTHROPIC_MODEL ?? process.env.OPENCODE_ZEN_MODEL ?? process.env.OLLAMA_MODEL,
-  });
-  if (zoneReport) upsertZoneHits(db, mrRow.id, zoneReport);
 
   const shouldPost = await confirm({
     message: "Post this score as a comment on the MR?",

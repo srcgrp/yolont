@@ -49,6 +49,9 @@ function migrate(db: DatabaseSync): void {
   if (!scoresCols.some((c) => c.name === "volume_factor")) {
     db.exec("ALTER TABLE scores ADD COLUMN volume_factor REAL NOT NULL DEFAULT 1");
   }
+  if (!scoresCols.some((c) => c.name === "base_json")) {
+    db.exec("ALTER TABLE scores ADD COLUMN base_json TEXT");
+  }
 
   widenFindingTagsCheck(db);
   backfillFindings(db);

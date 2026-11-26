@@ -1,7 +1,8 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { ZoneLevel, ZoneReport } from "../../src/zones/zones.js";
 import { SeverityPenaltiesSchema } from "../../src/rubric/schema.js";
-import type { SeverityPenalties } from "../../src/scoring/types.js";
+import { computeFinalScore } from "../../src/scoring/engine.js";
+import type { CategoryResult, SeverityPenalties } from "../../src/scoring/types.js";
 
 // ponytail: rubric defaults, not the repo's .pr-score rubric (not stored locally); the vote UI lets you override the score.
 const DEFAULT_PENALTIES: SeverityPenalties = SeverityPenaltiesSchema.parse({});
@@ -78,18 +79,22 @@ export function upsertScore(
     source: "llm_backfill" | "llm_live";
     modelUsed?: string;
     volumeFactor?: number;
+    /** Machine scores + rubric weights before any human correction — what refreshScores
+     * rebuilds the total from. Without it a past review can't be recomputed. */
+    base: ScoreBase;
   },
 ): void {
   db.prepare(
-    `INSERT INTO scores (merge_request_id, scored_at, final_score, category_scores_json, findings_json, source, model_used, volume_factor)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO scores (merge_request_id, scored_at, final_score, category_scores_json, findings_json, source, model_used, volume_factor, base_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(merge_request_id, source) DO UPDATE SET
        scored_at = excluded.scored_at,
        final_score = excluded.final_score,
        category_scores_json = excluded.category_scores_json,
        findings_json = excluded.findings_json,
        model_used = excluded.model_used,
-       volume_factor = excluded.volume_factor`,
+       volume_factor = excluded.volume_factor,
+       base_json = excluded.base_json`,
   ).run(
     s.mergeRequestId,
     s.scoredAt,
@@ -99,8 +104,36 @@ export function upsertScore(
     s.source,
     s.modelUsed ?? null,
     s.volumeFactor ?? 1,
+    JSON.stringify(s.base),
   );
   upsertFindingsForScore(db, s.mergeRequestId, s.findings as { category?: string; severity: string; issue: string; file?: string; line?: number }[]);
+  refreshScores(db, s.mergeRequestId);
+}
+
+export type ScoreBase = Pick<CategoryResult, "name" | "score" | "weight" | "available">[];
+
+/**
+ * Re-derives final_score + category_scores_json for every score row of an MR from its
+ * machine base plus the corrections made since that row was scored (latest per category
+ * wins; a category-less correction overrides the total). Same computeFinalScore the
+ * review used, so TUI, panel edits and finding votes all agree. Called after every
+ * score/correction write. Corrections older than the score belong to a previous review
+ * of this MR and are ignored. Rows from before base_json existed are left as stored.
+ */
+export function refreshScores(db: DatabaseSync, mergeRequestId: number): void {
+  const rows = db
+    .prepare(`SELECT id, scored_at, base_json FROM scores WHERE merge_request_id = ? AND base_json IS NOT NULL`)
+    .all(mergeRequestId) as unknown as { id: number; scored_at: string; base_json: string }[];
+  const update = db.prepare(`UPDATE scores SET final_score = ?, category_scores_json = ? WHERE id = ?`);
+  for (const row of rows) {
+    const corrections = db
+      .prepare(`SELECT category, corrected_score FROM corrections WHERE merge_request_id = ? AND created_at >= ? ORDER BY created_at, id`)
+      .all(mergeRequestId, row.scored_at) as unknown as { category: string | null; corrected_score: number }[];
+    const latest = new Map(corrections.map((c) => [c.category, c.corrected_score]));
+    const categories = (JSON.parse(row.base_json) as ScoreBase).map((c) => ({ ...c, score: latest.get(c.name) ?? c.score, findings: [] }));
+    const { finalScore } = computeFinalScore(categories, 0);
+    update.run(latest.get(null) ?? finalScore, JSON.stringify(Object.fromEntries(categories.map((c) => [c.name, c.score]))), row.id);
+  }
 }
 
 /** Gives each finding a stable row/id — see `findings` table comment in schema.sql for the
@@ -140,6 +173,7 @@ export function insertCorrection(
     .get(c.mergeRequestId, c.category, c.originalScore, c.correctedScore, c.reason, c.correctedNote ?? null) as unknown as {
     id: number;
   };
+  refreshScores(db, c.mergeRequestId);
   return row.id;
 }
 
@@ -383,7 +417,7 @@ export function deleteFindingVote(db: DatabaseSync, findingId: number): void {
   if (!existing) return;
 
   db.prepare(`DELETE FROM finding_votes WHERE finding_id = ?`).run(findingId);
-  if (existing.correction_id != null) db.prepare(`DELETE FROM corrections WHERE id = ?`).run(existing.correction_id);
+  if (existing.correction_id != null) deleteCorrection(db, existing.correction_id);
   if (existing.insight_id != null) db.prepare(`DELETE FROM insights WHERE id = ?`).run(existing.insight_id);
 }
 
@@ -760,7 +794,8 @@ export function deleteMergeRequest(db: DatabaseSync, mergeRequestId: number): vo
 }
 
 export function deleteCorrection(db: DatabaseSync, id: number): void {
-  db.prepare(`DELETE FROM corrections WHERE id = ?`).run(id);
+  const row = db.prepare(`DELETE FROM corrections WHERE id = ? RETURNING merge_request_id`).get(id) as unknown as { merge_request_id: number } | undefined;
+  if (row) refreshScores(db, row.merge_request_id);
 }
 
 /** Full replace, not a partial patch — the edit form always submits every field, and a
@@ -777,6 +812,8 @@ export function updateCorrection(
     patch.correctedNote,
     id,
   );
+  const row = db.prepare(`SELECT merge_request_id FROM corrections WHERE id = ?`).get(id) as unknown as { merge_request_id: number } | undefined;
+  if (row) refreshScores(db, row.merge_request_id);
 }
 
 // ---- Performance zones (see PERF_ZONES.md) ----
