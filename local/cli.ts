@@ -210,7 +210,7 @@ async function main(): Promise<void> {
     default:
       console.log(
         [
-          "pr-score local — usage:",
+          "Ethos — usage (npx tsx cli.ts …):",
           "  cli.ts backfill <project-id> [--max-mrs 1000] [--with-llm] [--zones]   (--zones: match MRs to the project's zones.yaml, no LLM)",
           "  cli.ts review <project-id> <mr-iid> [--pipeline-id N] [--focus \"...\"]",
           "  cli.ts sync-replies <project-id> <mr-iid>",
@@ -228,6 +228,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
-  console.error(`[pr-score-local] ${(err as Error).message}`);
+  console.error(`[ethos] ${(err as Error).message}`);
   process.exitCode = 1;
 });

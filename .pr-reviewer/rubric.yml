@@ -1,6 +1,6 @@
-# PR-Score rubric — versioned like code, reviewed like code.
+# Ethos rubric — versioned like code, reviewed like code.
 #
-# `gate: false` means PR-Score is informational only (job runs with
+# `gate: false` means Ethos is informational only (job runs with
 # allow_failure: true): it posts a score/comment but never blocks a merge.
 # Set `gate: true` to turn `threshold` into an actual pipeline failure.
 # Secret-detection failures are ALWAYS hard-fail, independent of `gate`.

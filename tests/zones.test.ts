@@ -1,3 +1,6 @@
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { renderComment } from "../src/comment/render.js";
 import { truncateDiff } from "../src/git.js";
@@ -103,10 +106,11 @@ describe("renderComment zones section", () => {
 });
 
 describe("loadZones", () => {
-  it("treats a missing file as zones-off and parses the shipped starter file", () => {
+  it("treats a missing file as zones-off and parses a zones file", () => {
     expect(loadZones("does/not/exist.yaml")).toBeNull();
-    const starter = loadZones("zones/frontend-app.yaml");
-    expect(starter?.find((z) => z.id === "root-providers")?.level).toBe("red");
+    const path = join(mkdtempSync(join(tmpdir(), "ethos-zones-")), "zones.yaml");
+    writeFileSync(path, 'zones:\n  - id: root-providers\n    level: red\n    paths: ["src/providers/**"]\n    why: "every render"\n');
+    expect(loadZones(path)?.find((z) => z.id === "root-providers")?.level).toBe("red");
   });
 });
 

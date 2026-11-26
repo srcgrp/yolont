@@ -42,7 +42,7 @@ export async function withRetry<T>(fn: () => Promise<T>, opts: { attempts?: numb
       lastError = err;
       if (attempt < attempts - 1) {
         const delayMs = baseDelayMs * 2 ** attempt;
-        console.error(`[pr-score] LLM call failed (attempt ${attempt + 1}/${attempts}): ${(err as Error).message}${(err as Error).cause ? ` (${String((err as Error).cause)})` : ""} — retrying in ${delayMs}ms`);
+        console.error(`[ethos] LLM call failed (attempt ${attempt + 1}/${attempts}): ${(err as Error).message}${(err as Error).cause ? ` (${String((err as Error).cause)})` : ""} — retrying in ${delayMs}ms`);
         await new Promise((resolve) => setTimeout(resolve, delayMs));
       }
     }

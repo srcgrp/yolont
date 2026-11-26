@@ -138,7 +138,7 @@ export function loadZoneGraph(path: string): ZoneGraph | null {
   return result.data;
 }
 
-// Device variants (example-app: Foo.mobile.tsx / Foo.desktop.tsx / Foo.ssr.tsx) are one module
+// Device variants (e.g. Foo.mobile.tsx / Foo.desktop.tsx / Foo.ssr.tsx) are one module
 // at build time; TS resolution only ever picks one suffix, so the walk treats siblings as one.
 const VARIANT_SUFFIX = /\.(mobile|desktop|ssr)(?=\.[cm]?[jt]sx?$)/;
 

@@ -137,7 +137,7 @@ Override with `--conventions <path>` on either command to force a file for one r
 
 Memory (the `insights` table) is scoped the same way: an insight distilled with
 `distill --project <id>` only surfaces in `review` runs against that project — a
-example-app-specific habit (e.g. "always uses `tv()` correctly now") shouldn't leak into
+repo-specific habit (e.g. "always uses the design-system `tv()` helper correctly now") shouldn't leak into
 a review of an author's PR on a repo with a completely different stack. Distilling
 without `--project` still works and produces a global (cross-repo) insight, which is
 what you want for genuinely repo-agnostic patterns (e.g. "writes vague PR descriptions").

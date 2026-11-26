@@ -1,7 +1,7 @@
 {
-  "name": "pr-score",
+  "name": "ethos",
   "version": "0.1.0",
-  "description": "Self-hosted GitLab MR quality scorer (0-100) — deterministic checks + LLM rubric review",
+  "description": "Ethos — self-hosted PR/MR quality scorer (0-100) for GitHub and GitLab: deterministic checks + LLM rubric review",
   "private": true,
   "type": "module",
   "engines": {

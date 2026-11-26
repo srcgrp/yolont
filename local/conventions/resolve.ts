@@ -11,7 +11,7 @@ export function listConventionFiles(): string[] {
     .map((f) => join(BUILTIN_CONVENTIONS_DIR, f));
 }
 
-/** "frontend/app" -> "frontend-app" — the pre-Ethos flat file naming. */
+/** "group/app" -> "group-app" — the pre-Ethos flat file naming (legacy migration only). */
 export function slugifyProjectPath(pathWithNamespace: string): string {
   return pathWithNamespace
     .toLowerCase()

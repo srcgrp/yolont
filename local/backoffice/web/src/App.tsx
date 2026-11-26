@@ -22,7 +22,7 @@ export function App() {
   return (
     <div className="app">
       <nav className="nav">
-        <h1>PR-Score</h1>
+        <h1>Ethos</h1>
         <button className={view.name === "authors" || view.name === "author" ? "active" : ""} onClick={() => setView({ name: "authors" })}>
           Authors
         </button>

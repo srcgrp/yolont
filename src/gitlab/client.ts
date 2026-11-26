@@ -1,5 +1,7 @@
 import { Gitlab } from "@gitbeaker/rest";
 
+// Stable contract, not branding: existing MR comments are found (and updated, and mined for
+// author history) by this exact string. Renaming it would orphan every past comment.
 export const PR_SCORE_MARKER = "<!-- pr-score:v1 -->";
 
 /** Added to an MR once a score is posted, so the GitLab MR list can filter reviewed vs not. */
@@ -103,7 +105,7 @@ export class GitlabClient {
       await this.api.MergeRequests.edit(projectId, mrIid, { addLabels: PR_SCORE_LABEL });
       return true;
     } catch (err) {
-      console.warn(`[pr-score] could not add '${PR_SCORE_LABEL}' label: ${(err as Error).message}`);
+      console.warn(`[ethos] could not add '${PR_SCORE_LABEL}' label: ${(err as Error).message}`);
       return false;
     }
   }
@@ -191,8 +193,8 @@ export class GitlabClient {
   /**
    * Real human review comments on an MR (diff-line and general discussion notes),
    * filtered to non-system notes only — used by the local mining tool to build the
-   * `human_review_comments` table. Caller is responsible for excluding the pr-score
-   * bot's own notes (see getCurrentUser) since a bot's PR-Score comment is itself a
+   * `human_review_comments` table. Caller is responsible for excluding the Ethos
+   * bot's own notes (see getCurrentUser) since a bot's Ethos comment is itself a
    * non-system note and would otherwise be mined as "human" signal.
    */
   async listMrDiscussions(projectId: number, mrIid: number): Promise<DiscussionComment[]> {

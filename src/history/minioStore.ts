@@ -9,6 +9,7 @@ export interface MinioConfig {
   region?: string;
 }
 
+// Stable storage path (existing objects live here) — not renamed with the project.
 const KEY_PREFIX = "pr-score/authors/";
 
 /**
@@ -55,7 +56,7 @@ export class MinioHistoryStore {
         }),
       );
     } catch (err) {
-      console.error(`[pr-score] MinIO write failed for author '${author}': ${(err as Error).message}`);
+      console.error(`[ethos] MinIO write failed for author '${author}': ${(err as Error).message}`);
     }
   }
 }

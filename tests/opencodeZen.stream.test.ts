@@ -26,5 +26,5 @@ it("assembles tool-call arguments from SSE deltas split across chunks", async ()
     authorHistorySummary: "",
     categories: [{ name: "correctness", description: "bugs" }],
   });
-  expect(res.categories[0].category).toBe("correctness");
+  expect(res.categories[0]?.category).toBe("correctness");
 });

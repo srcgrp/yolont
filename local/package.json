@@ -1,7 +1,7 @@
 {
-  "name": "pr-score-local",
+  "name": "ethos-local",
   "version": "0.1.0",
-  "description": "Local-only data-gathering tooling for pr-score: mining, interactive review, memory distillation, backoffice. Never bundled into the CI artifact (see ../src).",
+  "description": "Local Ethos tooling: mining, interactive review, memory distillation, backoffice. Never bundled into the CI artifact (see ../src).",
   "private": true,
   "type": "module",
   "engines": {

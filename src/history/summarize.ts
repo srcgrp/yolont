@@ -38,7 +38,7 @@ export function computeTrend(history: AuthorHistory, lastN = 5): HistoryTrend {
 /** Fed into the LLM prompt as context — never used to alter the deterministic score. */
 export function summarizeHistoryForPrompt(history: AuthorHistory, lastN = 5): string {
   if (history.records.length === 0) {
-    return "No prior PR-Score history for this author.";
+    return "No prior Ethos history for this author.";
   }
   const { recentScores, weakestCategory } = computeTrend(history, lastN);
   const scoreLine = `Last ${recentScores.length} score(s): ${recentScores.join(", ")}.`;

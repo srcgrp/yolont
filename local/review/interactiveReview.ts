@@ -37,7 +37,7 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
   const db = openDb();
   const client = new GitlabClient({ host: opts.gitlabHost, token: opts.gitlabToken });
 
-  intro(`pr-score local review — project ${opts.projectId}, MR !${opts.mrIid}`);
+  intro(`Ethos review — project ${opts.projectId}, MR !${opts.mrIid}`);
 
   const mr = await client.getMergeRequest(opts.projectId, opts.mrIid);
   const project = await client.getProject(opts.projectId);
@@ -438,7 +438,7 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
       }
 
       const body = [
-        `**[${finding.severity}/${finding.category}] PR-Score finding**`,
+        `**[${finding.severity}/${finding.category}] Ethos finding**`,
         "",
         finding.issue,
         finding.suggestion ? `\n_Suggestion: ${finding.suggestion}_` : "",

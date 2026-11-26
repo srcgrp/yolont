@@ -29,7 +29,7 @@ async function main(): Promise<number> {
 
   const mrIid = env.CI_MERGE_REQUEST_IID ? Number(env.CI_MERGE_REQUEST_IID) : null;
   if (!mrIid) {
-    console.log("[pr-score] Not a merge request pipeline — nothing to do.");
+    console.log("[ethos] Not a merge request pipeline — nothing to do.");
     return 0;
   }
 
@@ -54,7 +54,7 @@ async function main(): Promise<number> {
   } catch (err) {
     if (err instanceof RubricError) {
       await gitlab.upsertPrScoreNote(projectId, mrIid, renderErrorComment("rubric", err.message));
-      console.error(`[pr-score] ${err.message}`);
+      console.error(`[ethos] ${err.message}`);
       return 1;
     }
     throw err;
@@ -63,7 +63,7 @@ async function main(): Promise<number> {
   const skip = evaluateSkipRules(mr);
   if (skip.skip) {
     await gitlab.upsertPrScoreNote(projectId, mrIid, renderSkippedComment(skip.reason ?? "Skipped."));
-    console.log(`[pr-score] ${skip.reason}`);
+    console.log(`[ethos] ${skip.reason}`);
     return 0;
   }
 
@@ -82,11 +82,11 @@ async function main(): Promise<number> {
     try {
       const text = await gitlab.getMrDiffText(projectId, mrIid);
       diff = truncateDiff(text, rubric.max_diff_bytes);
-      console.log("[pr-score] Using GitLab API diff (no local checkout available).");
+      console.log("[ethos] Using GitLab API diff (no local checkout available).");
     } catch (apiErr) {
       const message = `local: ${(localErr as Error).message}; API: ${(apiErr as Error).message}`;
       await gitlab.upsertPrScoreNote(projectId, mrIid, renderErrorComment("diff", message));
-      console.error(`[pr-score] ${message}`);
+      console.error(`[ethos] ${message}`);
       return 1;
     }
   }
@@ -99,12 +99,12 @@ async function main(): Promise<number> {
     // missing/broken gitleaks layer in the image doesn't fail every MR in the repo.
     // The LLM is still skipped out of caution (never send an unscanned diff externally).
     await gitlab.upsertPrScoreNote(projectId, mrIid, renderSecretsScanFailedComment(secretsResult.scannerError ?? "unknown error"));
-    console.error(`[pr-score] gitleaks could not run: ${secretsResult.scannerError}`);
+    console.error(`[ethos] gitleaks could not run: ${secretsResult.scannerError}`);
     return 0;
   }
   if (secretsResult.findings.length > 0) {
     await gitlab.upsertPrScoreNote(projectId, mrIid, renderSecretsBlockedComment(secretsResult.findings));
-    console.error(`[pr-score] Secrets detected (${secretsResult.findings.length}) — failing closed.`);
+    console.error(`[ethos] Secrets detected (${secretsResult.findings.length}) — failing closed.`);
     return 1;
   }
 
@@ -137,9 +137,9 @@ async function main(): Promise<number> {
   try {
     const zones = loadZones(zonesPath);
     if (zones) zoneReport = { zones, hits: matchZones(zones, diff.files, loadZoneGraph(zonesGraphPath)), verdicts: [] };
-    else console.log(`[pr-score] No zones file at ${zonesPath} — zones off.`);
+    else console.log(`[ethos] No zones file at ${zonesPath} — zones off.`);
   } catch (err) {
-    console.error(`[pr-score] ${(err as Error).message} — continuing without zones.`);
+    console.error(`[ethos] ${(err as Error).message} — continuing without zones.`);
   }
 
   const llmCategories = rubric.categories.filter((c) => c.type === "llm" || c.type === "hybrid");
@@ -179,7 +179,7 @@ async function main(): Promise<number> {
           // requested names, but that's a request-time hint, not a runtime guarantee for
           // every model — an unrecognized name here silently drops that category's score
           // in resolveLlmComponent, so it's worth a loud log even though we still proceed.
-          console.error(`[pr-score] LLM returned unrecognized category name '${c.category}' — its score will be dropped.`);
+          console.error(`[ethos] LLM returned unrecognized category name '${c.category}' — its score will be dropped.`);
         }
       }
 
@@ -188,7 +188,7 @@ async function main(): Promise<number> {
       llmOutcome = { status: "ok", categories: categoryMap };
     } catch (err) {
       const reason = err instanceof LlmParseError ? err.message : (err as Error).message;
-      console.error(`[pr-score] LLM review failed: ${reason}`);
+      console.error(`[ethos] LLM review failed: ${reason}`);
       llmOutcome = { status: "error", reason };
     }
   }
@@ -244,7 +244,7 @@ async function main(): Promise<number> {
     }
   }
 
-  console.log(`[pr-score] Final score: ${finalScore}/100 (${pass ? "pass" : "fail"} vs threshold ${rubric.threshold})`);
+  console.log(`[ethos] Final score: ${finalScore}/100 (${pass ? "pass" : "fail"} vs threshold ${rubric.threshold})`);
 
   if (rubric.gate && !pass) return 1;
   return 0;
@@ -270,6 +270,6 @@ function requireEnv(env: NodeJS.ProcessEnv, name: string): string {
 main()
   .then((code) => process.exit(code))
   .catch((err) => {
-    console.error(`[pr-score] Unexpected error: ${(err as Error).stack ?? err}`);
+    console.error(`[ethos] Unexpected error: ${(err as Error).stack ?? err}`);
     process.exit(1);
   });

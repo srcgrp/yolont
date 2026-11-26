@@ -30,7 +30,6 @@ export interface LlmEnv {
 // OPENCODE_ZEN_MODEL if this one has been retired.
 const DEFAULT_OPENCODE_ZEN_FREE_MODEL = "deepseek-v4-flash-free";
 const DEFAULT_OPENCODE_ZEN_GO_BASE_URL = "https://opencode.ai/zen/go/v1";
-const DEFAULT_OMNI_BASE_URL = "https://gateway.example.com/v1";
 
 /**
  * Claude API is the default (per team decision). OpenCode Zen is the free-tier
@@ -64,10 +63,12 @@ function createRawLlmProvider(env: LlmEnv): LLMProvider {
     });
   }
   if (env.OMNI_API_KEY) {
+    // No built-in default host: a key alone must not silently send code to someone's gateway.
+    if (!env.OMNI_BASE_URL) throw new Error("OMNI_API_KEY is set but OMNI_BASE_URL is not — set the gateway's /v1 URL.");
     return new OpenCodeZenProvider({
       apiKey: env.OMNI_API_KEY,
       model: env.OMNI_MODEL ?? "google/gemini-3.7-flash",
-      baseUrl: env.OMNI_BASE_URL ?? DEFAULT_OMNI_BASE_URL,
+      baseUrl: env.OMNI_BASE_URL,
     });
   }
   if (env.OLLAMA_URL) {

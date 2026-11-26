@@ -5,7 +5,7 @@ import { insertInsight, listAuthorCorrections, listAuthorFindingResponses, listA
 export interface DistillOptions {
   author?: string;
   /** Scope to one GitLab project's corrections only — insights are tagged with this
-   * project_id and won't surface in reviews of other repos (a example-app-specific habit
+   * project_id and won't surface in reviews of other repos (one repo's habit
    * shouldn't color a review on a repo with different conventions). Omit for the prior,
    * cross-repo behavior (insight tagged project_id NULL = global). */
   projectId?: number;

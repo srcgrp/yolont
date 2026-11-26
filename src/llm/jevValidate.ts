@@ -89,7 +89,7 @@ export async function filterNoiseWithJev(
     response = (await res.json()) as JevResponse;
     if (!response?.answers || typeof response.answers !== "object") throw new Error("Jev response has no answers");
   } catch (err) {
-    console.error(`[pr-score] Jev noise filter failed, keeping findings unfiltered: ${(err as Error).message}`);
+    console.error(`[ethos] Jev noise filter failed, keeping findings unfiltered: ${(err as Error).message}`);
     return grounded;
   }
 
