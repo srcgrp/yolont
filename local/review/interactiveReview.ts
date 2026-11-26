@@ -41,7 +41,8 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
 
   const mr = await client.getMergeRequest(opts.projectId, opts.mrIid);
   const project = await client.getProject(opts.projectId);
-  upsertProject(db, project);
+  // DB calls use dbProjectId; opts.projectId is GitLab's id, for API calls only.
+  const dbProjectId = upsertProject(db, { ...project, host: opts.gitlabHost });
   const projectFiles = resolveProjectFiles(opts.gitlabHost, project.pathWithNamespace);
   const rubricPath = opts.rubricPath ?? projectFiles.rubric;
   const rubric = loadRubric(rubricPath);
@@ -130,7 +131,7 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
     } catch (err) {
       log.warn(`${(err as Error).message} — continuing with danger-zone tags only.`);
     }
-    zoneReport = applyZoneMemory(db, opts.projectId, zoneReport, diff.files);
+    zoneReport = applyZoneMemory(db, dbProjectId, zoneReport, diff.files);
     if (zoneReport) log.info(`Zones: ${zoneReport.hits.length} of ${zoneReport.zones.length} touched`);
 
     s.start("Scanning for secrets");
@@ -179,7 +180,7 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
         }));
         // This is what closes the memory loop: local corrections/insights, not the
         // GitLab-notes history src/index.ts uses. Scoped to this project + global insights.
-        const authorHistorySummary = buildAuthorHistorySummary(db, mr.authorUsername, opts.projectId);
+        const authorHistorySummary = buildAuthorHistorySummary(db, mr.authorUsername, dbProjectId);
 
         const response = await withRetry(() =>
           provider.review({
@@ -254,7 +255,7 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
   if (zoneReport) printZoneSummary(zoneReport);
 
   const mrRow = upsertMergeRequest(db, {
-    projectId: opts.projectId,
+    projectId: dbProjectId,
     mrIid: opts.mrIid,
     authorUsername: mr.authorUsername,
     sha: mr.sha,

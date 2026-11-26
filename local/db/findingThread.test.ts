@@ -7,7 +7,7 @@ import { addFindingTag, deleteFindingVote, getFindingThread, removeFindingTag, u
 function seed() {
   const db = openDb(":memory:");
   db.exec(`
-    INSERT INTO projects (id, path_with_namespace, name) VALUES (1, 'g/p', 'p');
+    INSERT INTO projects (id, path_with_namespace, name, forge_host, forge_project_id) VALUES (1, 'g/p', 'p', 'gl.test', '1');
     INSERT INTO merge_requests (id, project_id, mr_iid, author_username, sha, title, source) VALUES (1, 1, 7, 'dev', 'abc', 't', 'live');
     INSERT INTO scores (merge_request_id, scored_at, final_score, category_scores_json, findings_json, source)
       VALUES (1, '2026-01-01', 70, '{"security":60}', '[]', 'llm_live');

@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { openDb } from "./db/client.js";
+import { findProjectId, stampLegacyProjectHost } from "./db/repo.js";
 import { runBackfill } from "./mining/backfill.js";
 import { runDistill } from "./memory/distill.js";
 import { runInteractiveReview } from "./review/interactiveReview.js";
@@ -79,6 +80,13 @@ async function main(): Promise<void> {
   // ponytail: legacy data has no host, so it's assumed to belong to CI_SERVER_URL; drop with the DB host migration.
   const migrated = migrateLegacyState(process.env.CI_SERVER_URL);
   if (migrated.length > 0) console.error(`[ethos] copied pre-Ethos data to the user dirs:\n${migrated.map((p) => `  ${p}`).join("\n")}`);
+  // Must run before any upsertProject: a host-less legacy row never conflicts (NULL), so it'd be duplicated.
+  if (process.env.CI_SERVER_URL) {
+    const db = openDb();
+    const stamped = stampLegacyProjectHost(db, process.env.CI_SERVER_URL);
+    db.close();
+    if (stamped > 0) console.error(`[ethos] ${stamped} pre-Ethos project(s) assigned to ${process.env.CI_SERVER_URL}.`);
+  }
 
   switch (command) {
     case "backfill": {
@@ -154,7 +162,10 @@ async function main(): Promise<void> {
         },
       });
       const db = openDb();
-      await runDistill(db, { author: values.author, projectId: values.project ? Number(values.project) : undefined });
+      // --project is the GitLab project id (as everywhere on the CLI); memory is keyed by Ethos's own id.
+      const projectId = values.project ? findProjectId(db, requireEnv("CI_SERVER_URL"), values.project) : undefined;
+      if (values.project && projectId === undefined) throw new Error(`Project ${values.project} isn't in the DB yet — review or backfill it first.`);
+      await runDistill(db, { author: values.author, projectId });
       db.close();
       return;
     }

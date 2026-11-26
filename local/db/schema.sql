@@ -1,7 +1,13 @@
+-- id is Ethos's own key (what every project_id column references). A project is identified
+-- on its forge by (forge_host, forge_project_id): GitLab's numeric id / GitHub's repo id, as
+-- text. Pre-Ethos rows used the GitLab id as `id` and get their host stamped on first run;
+-- until then forge_host is NULL. Unique index is created in migrate() (columns may be new).
 CREATE TABLE IF NOT EXISTS projects (
   id INTEGER PRIMARY KEY,
   path_with_namespace TEXT NOT NULL,
-  name TEXT NOT NULL
+  name TEXT NOT NULL,
+  forge_host TEXT,
+  forge_project_id TEXT
 );
 
 CREATE TABLE IF NOT EXISTS authors (

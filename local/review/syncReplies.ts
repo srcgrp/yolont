@@ -1,6 +1,6 @@
 import { GitlabClient } from "../../src/gitlab/client.js";
 import { openDb } from "../db/client.js";
-import { getMergeRequestByProjectAndIid, insertFindingResponse, listFindingDiscussionsForMr } from "../db/repo.js";
+import { findProjectId, getMergeRequestByProjectAndIid, insertFindingResponse, listFindingDiscussionsForMr } from "../db/repo.js";
 
 export interface SyncRepliesOptions {
   projectId: number;
@@ -18,7 +18,8 @@ export async function runSyncReplies(opts: SyncRepliesOptions): Promise<void> {
   const db = openDb();
   const client = new GitlabClient({ host: opts.gitlabHost, token: opts.gitlabToken });
 
-  const mrRow = getMergeRequestByProjectAndIid(db, opts.projectId, opts.mrIid);
+  const dbProjectId = findProjectId(db, opts.gitlabHost, opts.projectId);
+  const mrRow = dbProjectId === undefined ? undefined : getMergeRequestByProjectAndIid(db, dbProjectId, opts.mrIid);
   if (!mrRow) {
     throw new Error(`No tracked findings for project ${opts.projectId} MR !${opts.mrIid} — run 'review' and post to GitLab first.`);
   }

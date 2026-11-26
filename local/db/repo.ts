@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { ZoneLevel, ZoneReport } from "../../src/zones/zones.js";
 import { SeverityPenaltiesSchema } from "../../src/rubric/schema.js";
 import { computeFinalScore } from "../../src/scoring/engine.js";
+import { bareHost } from "../paths.js";
 import type { CategoryResult, SeverityPenalties } from "../../src/scoring/types.js";
 
 // ponytail: rubric defaults, not the repo's .pr-score rubric (not stored locally); the vote UI lets you override the score.
@@ -12,11 +13,29 @@ export interface MergeRequestRow {
   mined_discussions_at: string | null;
 }
 
-export function upsertProject(db: DatabaseSync, project: { id: number; pathWithNamespace: string; name: string }): void {
-  db.prepare(
-    `INSERT INTO projects (id, path_with_namespace, name) VALUES (?, ?, ?)
-     ON CONFLICT(id) DO UPDATE SET path_with_namespace = excluded.path_with_namespace, name = excluded.name`,
-  ).run(project.id, project.pathWithNamespace, project.name);
+/** Returns the Ethos project id (projects.id) — use it for every DB call; `project.id` is the
+ * forge's id, only for API calls. Same forge id on two hosts = two projects. */
+export function upsertProject(db: DatabaseSync, project: { host: string; id: number | string; pathWithNamespace: string; name: string }): number {
+  const row = db
+    .prepare(
+      `INSERT INTO projects (forge_host, forge_project_id, path_with_namespace, name) VALUES (?, ?, ?, ?)
+       ON CONFLICT(forge_host, forge_project_id) DO UPDATE SET path_with_namespace = excluded.path_with_namespace, name = excluded.name
+       RETURNING id`,
+    )
+    .get(bareHost(project.host), String(project.id), project.pathWithNamespace, project.name) as unknown as { id: number };
+  return row.id;
+}
+
+export function findProjectId(db: DatabaseSync, host: string, forgeProjectId: number | string): number | undefined {
+  const row = db.prepare(`SELECT id FROM projects WHERE forge_host = ? AND forge_project_id = ?`).get(bareHost(host), String(forgeProjectId)) as
+    | { id: number }
+    | undefined;
+  return row?.id;
+}
+
+/** Pre-Ethos rows have no host; they all came from one GitLab, so claim them for it. Idempotent. */
+export function stampLegacyProjectHost(db: DatabaseSync, host: string): number {
+  return Number(db.prepare(`UPDATE projects SET forge_host = ? WHERE forge_host IS NULL`).run(bareHost(host)).changes);
 }
 
 export function upsertAuthor(db: DatabaseSync, username: string): void {

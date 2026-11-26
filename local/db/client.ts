@@ -30,6 +30,15 @@ export function openDb(dbPath: string = DEFAULT_DB_PATH): DatabaseSync {
  * framework and this DB is a local cache, not something to over-engineer for).
  */
 function migrate(db: DatabaseSync): void {
+  const projectCols = db.prepare("PRAGMA table_info(projects)").all() as { name: string }[];
+  if (!projectCols.some((c) => c.name === "forge_host")) {
+    db.exec("ALTER TABLE projects ADD COLUMN forge_host TEXT");
+    db.exec("ALTER TABLE projects ADD COLUMN forge_project_id TEXT");
+    // Pre-Ethos: id was the GitLab project id.
+    db.exec("UPDATE projects SET forge_project_id = CAST(id AS TEXT)");
+  }
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_forge ON projects (forge_host, forge_project_id)");
+
   const insightsCols = db.prepare("PRAGMA table_info(insights)").all() as { name: string }[];
   if (!insightsCols.some((c) => c.name === "project_id")) {
     db.exec("ALTER TABLE insights ADD COLUMN project_id INTEGER REFERENCES projects (id)");

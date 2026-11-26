@@ -108,7 +108,7 @@ export async function startDashboard(opts: DashboardOptions = {}): Promise<void>
     return listInsights(db, author, project ? Number(project) : undefined);
   });
 
-  app.get("/api/projects", async () => db.prepare("SELECT id, path_with_namespace, name FROM projects ORDER BY path_with_namespace").all());
+  app.get("/api/projects", async () => db.prepare("SELECT id, path_with_namespace, name, forge_host FROM projects ORDER BY path_with_namespace, forge_host").all());
 
   app.get("/api/comment-volume", async () => commentVolumeByAuthor(db));
 

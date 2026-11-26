@@ -38,7 +38,7 @@ export async function runBackfill(opts: BackfillOptions): Promise<void> {
 
   const me = await client.getCurrentUser();
   const project = await client.getProject(opts.projectId);
-  upsertProject(db, project);
+  const dbProjectId = upsertProject(db, { ...project, host: opts.gitlabHost });
 
   const projectFiles = resolveProjectFiles(opts.gitlabHost, project.pathWithNamespace);
   const conventionsPath = opts.conventionsPath ?? projectFiles.conventions ?? DEFAULT_CONVENTIONS_PATH;
@@ -64,7 +64,7 @@ export async function runBackfill(opts: BackfillOptions): Promise<void> {
 
   for (const mr of mrs) {
     const row = upsertMergeRequest(db, {
-      projectId: opts.projectId,
+      projectId: dbProjectId,
       mrIid: mr.iid,
       authorUsername: mr.authorUsername,
       sha: mr.sha,

@@ -5,7 +5,7 @@ import { deleteCorrection, insertCorrection, updateCorrection, upsertScore } fro
 function seed() {
   const db = openDb(":memory:");
   db.exec(`
-    INSERT INTO projects (id, path_with_namespace, name) VALUES (1, 'g/p', 'p');
+    INSERT INTO projects (id, path_with_namespace, name, forge_host, forge_project_id) VALUES (1, 'g/p', 'p', 'gl.test', '1');
     INSERT INTO merge_requests (id, project_id, mr_iid, author_username, sha, title, source) VALUES (1, 1, 7, 'dev', 'abc', 't', 'live');
   `);
   // conventions 60 (w30), security 100 (w10), tests unavailable (w60) → total 70.

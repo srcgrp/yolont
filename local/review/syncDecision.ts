@@ -28,10 +28,11 @@ export async function syncFindingDecision(
 ): Promise<{ synced: boolean; error?: string }> {
   const row = db
     .prepare(
-      `SELECT fd.id AS fd_id, fd.discussion_id, fd.decision_note_id, mr.project_id, mr.mr_iid, fv.vote, fv.note,
+      `SELECT fd.id AS fd_id, fd.discussion_id, fd.decision_note_id, p.forge_project_id, mr.mr_iid, fv.vote, fv.note,
               (SELECT GROUP_CONCAT(ft.tag) FROM finding_tags ft WHERE ft.finding_id = f.id) AS tags_concat
        FROM findings f
        JOIN merge_requests mr ON mr.id = f.merge_request_id
+       JOIN projects p ON p.id = mr.project_id
        JOIN finding_discussions fd ON fd.merge_request_id = f.merge_request_id AND fd.file IS f.file AND fd.line IS f.line AND fd.issue = f.issue
        LEFT JOIN finding_votes fv ON fv.finding_id = f.id
        WHERE f.id = ?`,
@@ -41,7 +42,7 @@ export async function syncFindingDecision(
         fd_id: number;
         discussion_id: string;
         decision_note_id: number | null;
-        project_id: number;
+        forge_project_id: string;
         mr_iid: number;
         vote: Vote;
         note: string | null;
@@ -54,15 +55,15 @@ export async function syncFindingDecision(
   try {
     let noteId = row.decision_note_id;
     if (body) {
-      noteId = await client.upsertDiscussionReply(row.project_id, row.mr_iid, row.discussion_id, body, noteId);
+      noteId = await client.upsertDiscussionReply(Number(row.forge_project_id), row.mr_iid, row.discussion_id, body, noteId);
     } else if (noteId != null) {
-      await client.deleteDiscussionReply(row.project_id, row.mr_iid, row.discussion_id, noteId);
+      await client.deleteDiscussionReply(Number(row.forge_project_id), row.mr_iid, row.discussion_id, noteId);
       noteId = null;
     }
     // Saved before resolving, so a resolve failure + Retry edits this note instead of posting a second one.
     db.prepare(`UPDATE finding_discussions SET decision_note_id = ? WHERE id = ?`).run(noteId, row.fd_id);
-    if (row.vote === "down") await client.resolveDiscussion(row.project_id, row.mr_iid, row.discussion_id, true);
-    else if (prevVote === "down") await client.resolveDiscussion(row.project_id, row.mr_iid, row.discussion_id, false);
+    if (row.vote === "down") await client.resolveDiscussion(Number(row.forge_project_id), row.mr_iid, row.discussion_id, true);
+    else if (prevVote === "down") await client.resolveDiscussion(Number(row.forge_project_id), row.mr_iid, row.discussion_id, false);
 
     db.prepare(`UPDATE finding_discussions SET decision_sync_error = NULL WHERE id = ?`).run(row.fd_id);
     return { synced: true };

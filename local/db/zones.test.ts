@@ -14,7 +14,7 @@ const providers = { id: "root-providers", level: "red" as const, paths: ["src/pr
 function seed() {
   const db = openDb(":memory:");
   db.exec(`
-    INSERT INTO projects (id, path_with_namespace, name) VALUES (1, 'g/p', 'p');
+    INSERT INTO projects (id, path_with_namespace, name, forge_host, forge_project_id) VALUES (1, 'g/p', 'p', 'gl.test', '1');
     INSERT INTO merge_requests (id, project_id, mr_iid, author_username, sha, title, source) VALUES (1, 1, 7, 'dev', 'abc', 't', 'live');
     INSERT INTO findings (id, merge_request_id, category, severity, issue, file, line) VALUES (1, 1, 'correctness', 'major', 'fetch blocks first paint', 'src/boot.ts', 3);
   `);
@@ -97,7 +97,7 @@ INSERT INTO finding_tags (finding_id, tag) VALUES (1, 'security');`);
     old.close();
 
     const db = openDb(path);
-    db.exec(`INSERT INTO projects (id, path_with_namespace, name) VALUES (1, 'g/p', 'p');
+    db.exec(`INSERT INTO projects (id, path_with_namespace, name, forge_host, forge_project_id) VALUES (1, 'g/p', 'p', 'gl.test', '1');
       INSERT INTO merge_requests (id, project_id, mr_iid, author_username, sha, title, source) VALUES (1, 1, 7, 'dev', 'abc', 't', 'live');
       INSERT INTO findings (id, merge_request_id, severity, issue) VALUES (1, 1, 'minor', 'x');`);
     addFindingTag(db, 1, "danger-zone");

@@ -27,7 +27,11 @@ export const SESSIONS_PATH = join(DATA_DIR, "sessions.json");
 
 /** ~/.config/ethos/projects/<host>/<group>/<project> — `host` is a URL or bare host. */
 export function userProjectDir(host: string, pathWithNamespace: string): string {
-  const bare = /^[a-z]+:\/\//i.test(host) ? new URL(host).host : host;
   // ':' (from a port) is illegal in Windows paths.
-  return join(CONFIG_DIR, "projects", bare.toLowerCase().replace(/:/g, "_"), ...pathWithNamespace.toLowerCase().split("/"));
+  return join(CONFIG_DIR, "projects", bareHost(host).replace(/:/g, "_"), ...pathWithNamespace.toLowerCase().split("/"));
+}
+
+/** "https://Git.Example.com:8443/gitlab" -> "git.example.com:8443"; a bare host passes through lowercased. */
+export function bareHost(hostOrUrl: string): string {
+  return (/^[a-z]+:\/\//i.test(hostOrUrl) ? new URL(hostOrUrl).host : hostOrUrl).toLowerCase();
 }
