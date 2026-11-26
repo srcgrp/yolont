@@ -25,9 +25,12 @@ npx tsx cli.ts <command>
 
 (`cli.ts` loads the repo-root `.env` itself; variables already set in the shell win.)
 
-Data lives in `local/data/pr-score.db` (SQLite via Node's built-in `node:sqlite`, not the
-`better-sqlite3` npm package — that native binding segfaulted in this environment; the
+Data lives in `~/.local/share/ethos/ethos.db` (`%LOCALAPPDATA%\ethos` on Windows,
+`ETHOS_DATA_DIR` overrides) — SQLite via Node's built-in `node:sqlite`, not the
+`better-sqlite3` npm package (that native binding segfaulted in this environment; the
 built-in module has no separate native binary to mismatch). Delete the file to start over.
+Nothing is written to the install dir; on first run, pre-Ethos data from `local/data/`,
+`conventions/<slug>.md` and `zones/<slug>.*` is copied (not moved) to the user dirs.
 
 This file accumulates real per-author scores, corrections, and comments tied to real
 GitLab usernames once you run it against a live project — it's gitignored (never
@@ -54,7 +57,7 @@ about colleagues.
   If terminated mid-review (Ctrl-C, crash) after the score's computed but before you
   finish the agree/correct/post prompts, rerunning `review` on the same project/MR/sha
   resumes from the cached score instead of re-fetching the diff and re-running the LLM.
-  Cache lives at `local/data/review-sessions.json`, capped at the 3 most recent
+  Cache lives at `~/.local/share/ethos/sessions.json`, capped at the 3 most recent
   in-progress sessions (oldest evicted) — a crash-recovery aid, not a review history (the
   `scores` table is that). Cleared automatically once a review finishes cleanly.
 
@@ -65,9 +68,8 @@ about colleagues.
   convention or a correction. Skip the prompt with `--focus "..."` (or `--focus ""` to
   force-skip non-interactively).
 
-  If a project has no `conventions/<slug>.md` of its own (auto-match on
-  `path_with_namespace` missed), it asks you to pick one from the files in
-  `../conventions/` instead of silently falling back to `default.md`.
+  If a project has no conventions of its own (see below), it asks you to pick one of the
+  built-in files in `../conventions/` instead of silently falling back to `default.md`.
 
   On posting, each finding with a `file`/`line` also goes up as its own inline GitLab
   discussion thread (separate from the aggregate score comment) — the contributor can
@@ -104,22 +106,25 @@ about colleagues.
   threads are mirrored as one reply per thread, edited in place; 👎 resolves the thread.
   Posting is on by default for open MRs, opt-in for merged ones.
 
-## Per-repo conventions and memory
+## Per-project config and memory
 
-`review` and `backfill` never have a local checkout of the target project (they read
-diffs via the GitLab API), so per-repo conventions can't live in the target repo the way
-`src/index.ts`'s CI path does — they live here instead, in `../conventions/`:
+Each project's conventions, zones and rubric are looked up in this order, first hit wins:
+
+1. `<checkout>/.ethos/` — only when you run Ethos from inside a checkout whose `origin` is
+   that same project. This is the team-shared, committed copy, and what CI reads.
+2. `~/.config/ethos/projects/<host>/<group>/<project>/` (`ETHOS_CONFIG_DIR` overrides).
+3. Built-ins in the install dir: `.pr-reviewer/rubric.yml`; for conventions, a picker over
+   `../conventions/*.md`. No zones = no zone section.
 
 ```
-conventions/
-  default.md                # fallback, used when a project has no file of its own
-  frontend-app.md   # matches project "frontend/app" (slugified path_with_namespace)
+.ethos/  or  ~/.config/ethos/projects/git.example.com/frontend/app/
+  conventions.md
+  zones.yaml
+  zones.graph.json   # written by `cli.ts zones graph`
+  rubric.yml         # optional per-project weights/threshold
 ```
 
-`resolveConventionsPath()` (`conventions/resolve.ts`) picks the file automatically from
-the target project's `path_with_namespace` — add a new `conventions/<group-slug>-<repo-slug>.md`
-for each repo you review and it's picked up with no code change. Override with
-`--conventions <path>` on either command if you need to force a specific file for one run.
+Override with `--conventions <path>` on either command to force a file for one run.
 
 Memory (the `insights` table) is scoped the same way: an insight distilled with
 `distill --project <id>` only surfaces in `review` runs against that project — a

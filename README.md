@@ -10,7 +10,7 @@ unless you explicitly turn on gating (see below).
 
 ## How it works
 
-1. Loads `.pr-reviewer/rubric.yml` from the repo being reviewed (weights must sum to 100).
+1. Loads `.ethos/rubric.yml` (legacy: `.pr-reviewer/rubric.yml`) from the repo being reviewed (weights must sum to 100).
 2. Takes the MR diff from `git diff` (not the GitLab diff API, which truncates independently).
 3. Runs `gitleaks` against the diff — a hit blocks the LLM call unconditionally and fails
    the job, regardless of the `gate` setting below.
@@ -79,7 +79,7 @@ This repo dogfoods itself via `.gitlab-ci.yml` at the root — use that as a sec
 
 ### 4. Add your rubric
 
-Copy `.pr-reviewer/rubric.yml` and `CONVENTIONS.md` into the repo being reviewed and adjust:
+Copy `.pr-reviewer/rubric.yml` and `CONVENTIONS.md` into the repo being reviewed as `.ethos/rubric.yml` and `.ethos/conventions.md`, and adjust:
 
 - `threshold` — the score that counts as "passing."
 - `gate` — `false` (default) posts the score without affecting pipeline status

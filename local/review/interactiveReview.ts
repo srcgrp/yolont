@@ -1,6 +1,6 @@
 import { confirm, intro, isCancel, log, multiline, multiselect, outro, select, spinner, text } from "@clack/prompts";
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import pc from "picocolors";
 import { renderComment } from "../../src/comment/render.js";
 import { scanDiffForSecrets } from "../../src/checks/secrets.js";
@@ -13,12 +13,12 @@ import { computeFinalScore, volumeFactor } from "../../src/scoring/engine.js";
 import { DEFAULT_CATEGORY_DESCRIPTIONS, resolveCategory, type LlmOutcome } from "../../src/scoring/resolve.js";
 import type { ScoredCategory } from "../../src/scoring/types.js";
 import { keepKnownVerdicts, loadZoneGraph, loadZones, matchZones, type ZoneReport } from "../../src/zones/zones.js";
-import { listConventionFiles, resolveConventionsPath, zonesGraphPathFor, zonesPathFor } from "../conventions/resolve.js";
+import { listConventionFiles, resolveProjectFiles } from "../conventions/resolve.js";
 import { openDb } from "../db/client.js";
 import { insertCorrection, insertFindingDiscussion, upsertMergeRequest, upsertProject, upsertScore, upsertZoneHits } from "../db/repo.js";
 import { applyZoneMemory, buildAuthorHistorySummary } from "../memory/context.js";
 import { computeAuthorTrend } from "../memory/trend.js";
-import { CONVENTIONS_DIR, DEFAULT_CONVENTIONS_PATH, DEFAULT_RUBRIC_PATH } from "../paths.js";
+import { DEFAULT_CONVENTIONS_PATH } from "../paths.js";
 import { clearSession, getCachedSession, saveSession } from "./sessionCache.js";
 
 export interface ReviewOptions {
@@ -39,22 +39,24 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
 
   intro(`pr-score local review — project ${opts.projectId}, MR !${opts.mrIid}`);
 
-  const rubric = loadRubric(opts.rubricPath ?? DEFAULT_RUBRIC_PATH);
   const mr = await client.getMergeRequest(opts.projectId, opts.mrIid);
   const project = await client.getProject(opts.projectId);
   upsertProject(db, project);
-  let conventionsPath = opts.conventionsPath ?? resolveConventionsPath(project.pathWithNamespace);
-  if (!opts.conventionsPath && conventionsPath === DEFAULT_CONVENTIONS_PATH) {
-    const files = listConventionFiles();
+  const projectFiles = resolveProjectFiles(opts.gitlabHost, project.pathWithNamespace);
+  const rubricPath = opts.rubricPath ?? projectFiles.rubric;
+  const rubric = loadRubric(rubricPath);
+  let conventionsPath = opts.conventionsPath ?? projectFiles.conventions;
+  if (!conventionsPath) {
     const picked = await select({
-      message: `No conventions file matched "${project.pathWithNamespace}" — pick one to use for this review`,
-      options: files.map((f) => ({ value: f, label: f })),
-      initialValue: "default.md",
+      message: `No conventions for "${project.pathWithNamespace}" (looked in .ethos/ and ${projectFiles.dir}) — pick one for this review`,
+      options: listConventionFiles().map((f) => ({ value: f, label: basename(f) })),
+      initialValue: DEFAULT_CONVENTIONS_PATH,
     });
     if (isCancel(picked)) return cancelled(db);
-    conventionsPath = join(CONVENTIONS_DIR, picked as string);
+    conventionsPath = picked as string;
   }
   log.info(`Conventions: ${conventionsPath}`);
+  log.info(pc.dim(`Rubric: ${rubricPath}`));
 
   const s = spinner();
 
@@ -117,14 +119,14 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
     diffText = diff.text;
 
     try {
-      const zonesPath = zonesPathFor(project.pathWithNamespace);
-      const zones = loadZones(zonesPath);
+      const zonesPath = projectFiles.zones;
+      const zones = zonesPath ? loadZones(zonesPath) : null;
       if (zones) {
-        const graph = loadZoneGraph(zonesGraphPathFor(project.pathWithNamespace));
+        const graph = projectFiles.zonesGraph ? loadZoneGraph(projectFiles.zonesGraph) : null;
         if (graph) log.info(pc.dim(`Zone graph from ${graph.generated_at}${graph.sha ? ` @ ${graph.sha.slice(0, 8)}` : ""}`));
         zoneReport = { zones, hits: matchZones(zones, diff.files, graph), verdicts: [] };
       }
-      else log.info(pc.dim(`No zones file at ${zonesPath} — only danger-zone tags apply.`));
+      else log.info(pc.dim(`No zones.yaml in .ethos/ or ${projectFiles.dir} — only danger-zone tags apply.`));
     } catch (err) {
       log.warn(`${(err as Error).message} — continuing with danger-zone tags only.`);
     }

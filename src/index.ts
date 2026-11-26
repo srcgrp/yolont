@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { scanDiffForSecrets } from "./checks/secrets.js";
 import { runDeterministicChecks } from "./checks/runner.js";
@@ -37,10 +38,12 @@ async function main(): Promise<number> {
   const gitlabToken = requireEnv(env, "GITLAB_API_TOKEN");
   const gitlabHost = requireEnv(env, "CI_SERVER_URL");
   const projectWebUrl = env.CI_PROJECT_URL ?? gitlabHost;
-  const rubricPath = env.RUBRIC_PATH ?? ".pr-reviewer/rubric.yml";
-  const conventionsPath = env.CONVENTIONS_PATH ?? "CONVENTIONS.md";
-  const zonesPath = env.ZONES_PATH ?? ".pr-reviewer/zones.yml";
-  const zonesGraphPath = env.ZONES_GRAPH_PATH ?? ".pr-reviewer/zones.graph.json";
+  // .ethos/ is the current layout; the .pr-reviewer/ + CONVENTIONS.md names still work for older repos.
+  const firstExisting = (...paths: string[]) => paths.find((p) => existsSync(p)) ?? paths[0]!;
+  const rubricPath = env.RUBRIC_PATH ?? firstExisting(".ethos/rubric.yml", ".pr-reviewer/rubric.yml");
+  const conventionsPath = env.CONVENTIONS_PATH ?? firstExisting(".ethos/conventions.md", "CONVENTIONS.md");
+  const zonesPath = env.ZONES_PATH ?? firstExisting(".ethos/zones.yaml", ".pr-reviewer/zones.yml");
+  const zonesGraphPath = env.ZONES_GRAPH_PATH ?? firstExisting(".ethos/zones.graph.json", ".pr-reviewer/zones.graph.json");
 
   const gitlab = new GitlabClient({ host: gitlabHost, token: gitlabToken });
   const mr = await gitlab.getMergeRequest(projectId, mrIid);

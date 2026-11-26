@@ -1,15 +1,17 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { CONVENTIONS_DIR, DEFAULT_CONVENTIONS_PATH, ZONES_DIR } from "../paths.js";
+import { BUILTIN_CONVENTIONS_DIR, DEFAULT_CONVENTIONS_PATH, DEFAULT_RUBRIC_PATH, userProjectDir } from "../paths.js";
 
-/** All convention .md files available to pick from, for the TUI selection fallback. */
+/** Built-in convention files to pick from when a project has none of its own. */
 export function listConventionFiles(): string[] {
-  return readdirSync(CONVENTIONS_DIR)
+  return readdirSync(BUILTIN_CONVENTIONS_DIR)
     .filter((f) => f.endsWith(".md"))
-    .sort();
+    .sort()
+    .map((f) => join(BUILTIN_CONVENTIONS_DIR, f));
 }
 
-/** "frontend/app" -> "frontend-app", matching a file in conventions/. */
+/** "frontend/app" -> "frontend-app" — the pre-Ethos flat file naming. */
 export function slugifyProjectPath(pathWithNamespace: string): string {
   return pathWithNamespace
     .toLowerCase()
@@ -17,25 +19,55 @@ export function slugifyProjectPath(pathWithNamespace: string): string {
     .replace(/(^-|-$)/g, "");
 }
 
-/**
- * Each GitLab project can have its own conventions/<slug>.md here (this repo has no
- * checkout of the target project, so there's nowhere else for a per-repo file to live).
- * Falls back to conventions/default.md when the project has no file of its own yet.
- */
-export function resolveConventionsPath(pathWithNamespace: string | null | undefined): string {
-  if (pathWithNamespace) {
-    const candidate = join(CONVENTIONS_DIR, `${slugifyProjectPath(pathWithNamespace)}.md`);
-    if (existsSync(candidate)) return candidate;
+/** git@host:g/p.git | https://host/g/p(.git) -> "g/p" (lowercase), or null. */
+export function remoteProjectPath(remoteUrl: string): string | null {
+  const m = remoteUrl.trim().match(/^(?:[a-z+]+:\/\/)?(?:[^@/]+@)?[^/:]+(?::\d+)?[:/](.+?)(?:\.git)?\/?$/i);
+  return m ? m[1]!.toLowerCase() : null;
+}
+
+function git(args: string[]): string | null {
+  try {
+    return execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  } catch {
+    return null;
   }
-  return DEFAULT_CONVENTIONS_PATH;
 }
 
-/** zones/<slug>.yaml for this project; no default — a project without one just has no zones. */
-export function zonesPathFor(pathWithNamespace: string): string {
-  return join(ZONES_DIR, `${slugifyProjectPath(pathWithNamespace)}.yaml`);
+/** `<checkout>/.ethos` when cwd is a checkout of this very project (origin matches), else null.
+ * The match check matters: reviewing project A from inside a checkout of B must not use B's config. */
+export function repoEthosDir(pathWithNamespace: string, cwd = process.cwd()): string | null {
+  const top = git(["-C", cwd, "rev-parse", "--show-toplevel"]);
+  const origin = top && git(["-C", top, "remote", "get-url", "origin"]);
+  if (!top || !origin || remoteProjectPath(origin) !== pathWithNamespace.toLowerCase()) return null;
+  const dir = join(top, ".ethos");
+  return existsSync(dir) ? dir : null;
 }
 
-/** zones/<slug>.graph.json — import reachability written by `cli.ts zones graph`; optional. */
-export function zonesGraphPathFor(pathWithNamespace: string): string {
-  return join(ZONES_DIR, `${slugifyProjectPath(pathWithNamespace)}.graph.json`);
+export interface ProjectFiles {
+  /** Where this project's files are written (user config dir). */
+  dir: string;
+  conventions: string | null;
+  zones: string | null;
+  zonesGraph: string | null;
+  rubric: string;
 }
+
+/**
+ * Per-project config, first hit wins: the project's own committed `.ethos/` (team-reviewed,
+ * also what CI reads) > the user's ~/.config/ethos/projects/<host>/<path>/ > built-in rubric.
+ * conventions/zones are null when nothing exists — callers decide the fallback.
+ */
+export function resolveProjectFiles(host: string, pathWithNamespace: string, cwd?: string): ProjectFiles {
+  const dir = userProjectDir(host, pathWithNamespace);
+  const dirs = [repoEthosDir(pathWithNamespace, cwd), dir].filter((d): d is string => !!d);
+  const find = (name: string) => dirs.map((d) => join(d, name)).find((p) => existsSync(p)) ?? null;
+  return {
+    dir,
+    conventions: find("conventions.md"),
+    zones: find("zones.yaml"),
+    zonesGraph: find("zones.graph.json"),
+    rubric: find("rubric.yml") ?? DEFAULT_RUBRIC_PATH,
+  };
+}
+
+export { DEFAULT_CONVENTIONS_PATH };

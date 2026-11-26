@@ -1,15 +1,33 @@
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
-/** Anchored to the repo root via import.meta.url rather than cwd — this CLI is meant to
- * be runnable from anywhere, not just from inside a checkout of the scanned project. */
-export const REPO_ROOT = join(__dirname, "..");
-export const DEFAULT_RUBRIC_PATH = join(REPO_ROOT, ".pr-reviewer", "rubric.yml");
-/** Per-project convention files live here (see local/conventions/resolve.ts); this is
- * the fallback used when a project has no file of its own. */
-export const CONVENTIONS_DIR = join(REPO_ROOT, "conventions");
-export const DEFAULT_CONVENTIONS_PATH = join(CONVENTIONS_DIR, "default.md");
-/** Per-project performance zones, zones/<slug>.yaml — same slug as conventions (see PERF_ZONES.md). */
-export const ZONES_DIR = join(REPO_ROOT, "zones");
+/** Where Ethos is installed. Read-only at runtime: only built-in defaults live here, never
+ * user state — an npm install may not be writable, and an upgrade replaces it. */
+export const INSTALL_ROOT = join(__dirname, "..");
+export const DEFAULT_RUBRIC_PATH = join(INSTALL_ROOT, ".pr-reviewer", "rubric.yml");
+/** Built-in convention files, offered as starting points when a project has none. */
+export const BUILTIN_CONVENTIONS_DIR = join(INSTALL_ROOT, "conventions");
+export const DEFAULT_CONVENTIONS_PATH = join(BUILTIN_CONVENTIONS_DIR, "default.md");
+
+const env = process.env;
+const win = process.platform === "win32";
+
+/** User config (no secrets in files here except the credentials fallback). ETHOS_CONFIG_DIR overrides. */
+export const CONFIG_DIR =
+  env.ETHOS_CONFIG_DIR ?? (win ? join(env.APPDATA ?? join(homedir(), "AppData", "Roaming"), "ethos") : join(env.XDG_CONFIG_HOME || join(homedir(), ".config"), "ethos"));
+/** Reviews DB + resume cache. ETHOS_DATA_DIR overrides. */
+export const DATA_DIR =
+  env.ETHOS_DATA_DIR ?? (win ? join(env.LOCALAPPDATA ?? join(homedir(), "AppData", "Local"), "ethos") : join(env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "ethos"));
+
+export const DB_PATH = join(DATA_DIR, "ethos.db");
+export const SESSIONS_PATH = join(DATA_DIR, "sessions.json");
+
+/** ~/.config/ethos/projects/<host>/<group>/<project> — `host` is a URL or bare host. */
+export function userProjectDir(host: string, pathWithNamespace: string): string {
+  const bare = /^[a-z]+:\/\//i.test(host) ? new URL(host).host : host;
+  // ':' (from a port) is illegal in Windows paths.
+  return join(CONFIG_DIR, "projects", bare.toLowerCase().replace(/:/g, "_"), ...pathWithNamespace.toLowerCase().split("/"));
+}

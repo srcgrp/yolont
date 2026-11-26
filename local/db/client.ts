@@ -1,11 +1,12 @@
 import { DatabaseSync } from "node:sqlite";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SCHEMA_PATH = join(__dirname, "schema.sql");
-export const DEFAULT_DB_PATH = join(__dirname, "..", "data", "pr-score.db");
+import { DB_PATH } from "../paths.js";
+export const DEFAULT_DB_PATH = DB_PATH;
 
 /**
  * node:sqlite (built into Node 22+), not better-sqlite3 — the native better-sqlite3
@@ -14,6 +15,7 @@ export const DEFAULT_DB_PATH = join(__dirname, "..", "data", "pr-score.db");
  * separate native binary to mismatch. One less native dependency either way.
  */
 export function openDb(dbPath: string = DEFAULT_DB_PATH): DatabaseSync {
+  if (dbPath !== ":memory:") mkdirSync(dirname(dbPath), { recursive: true });
   const db = new DatabaseSync(dbPath);
   db.exec("PRAGMA foreign_keys = ON;");
   db.exec(readFileSync(SCHEMA_PATH, "utf8"));

@@ -1,11 +1,9 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { dirname } from "node:path";
 import type { ScoredCategory } from "../../src/scoring/types.js";
 import type { ZoneReport } from "../../src/zones/zones.js";
+import { SESSIONS_PATH as CACHE_PATH } from "../paths.js";
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const CACHE_PATH = join(__dirname, "..", "data", "review-sessions.json");
 const MAX_SESSIONS = 3;
 
 export interface CachedReviewSession {

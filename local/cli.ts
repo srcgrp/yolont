@@ -9,7 +9,9 @@ import { runInteractiveReview } from "./review/interactiveReview.js";
 import { runSyncReplies } from "./review/syncReplies.js";
 import { startDashboard } from "./backoffice/server.js";
 import { writeFileSync } from "node:fs";
-import { zonesGraphPathFor, zonesPathFor } from "./conventions/resolve.js";
+import { mkdirSync } from "node:fs";
+import { resolveProjectFiles } from "./conventions/resolve.js";
+import { migrateLegacyState } from "./legacyMigrate.js";
 import { buildZoneGraph } from "./zones/graph.js";
 import { loadZones, renderZonesMermaid } from "../src/zones/zones.js";
 
@@ -26,6 +28,9 @@ function requireEnv(name: string): string {
 
 async function main(): Promise<void> {
   const [command, ...rest] = process.argv.slice(2);
+  // ponytail: legacy data has no host, so it's assumed to belong to CI_SERVER_URL; drop with the DB host migration.
+  const migrated = migrateLegacyState(process.env.CI_SERVER_URL);
+  if (migrated.length > 0) console.error(`[ethos] copied pre-Ethos data to the user dirs:\n${migrated.map((p) => `  ${p}`).join("\n")}`);
 
   switch (command) {
     case "backfill": {
@@ -126,19 +131,20 @@ async function main(): Promise<void> {
       if (!projectPath || (graphMode && !values.repo)) {
         throw new Error("Usage: cli.ts zones <group/project> | cli.ts zones graph <group/project> --repo <checkout>");
       }
-      const path = zonesPathFor(projectPath);
-      const zones = loadZones(path);
-      if (!zones) throw new Error(`No zones file at ${path}`);
+      const files = resolveProjectFiles(requireEnv("CI_SERVER_URL"), projectPath);
+      const zones = files.zones ? loadZones(files.zones) : null;
+      if (!zones) throw new Error(`No zones.yaml in .ethos/ or ${files.dir}`);
       if (!graphMode) {
         console.log(renderZonesMermaid(zones));
         return;
       }
       console.log(`[zones] building import graph of ${values.repo} (can take a while on big repos)…`);
       const graph = await buildZoneGraph(values.repo!, zones);
-      const out = zonesGraphPathFor(projectPath);
+      mkdirSync(files.dir, { recursive: true });
+      const out = join(files.dir, "zones.graph.json");
       writeFileSync(out, `${JSON.stringify(graph, null, 2)}\n`);
       for (const [id, files] of Object.entries(graph.reachable)) console.log(`  ${id}: ${files.length} file(s) reachable via import`);
-      console.log(`[zones] wrote ${out}${graph.sha ? ` (@ ${graph.sha.slice(0, 8)})` : ""} — for CI, copy it to the target repo as .pr-reviewer/zones.graph.json`);
+      console.log(`[zones] wrote ${out}${graph.sha ? ` (@ ${graph.sha.slice(0, 8)})` : ""} — for CI, commit it to the target repo as .ethos/zones.graph.json`);
       return;
     }
 
@@ -146,13 +152,13 @@ async function main(): Promise<void> {
       console.log(
         [
           "pr-score local — usage:",
-          "  cli.ts backfill <project-id> [--max-mrs 1000] [--with-llm] [--zones]   (--zones: match MRs to zones/<slug>.yaml, no LLM)",
+          "  cli.ts backfill <project-id> [--max-mrs 1000] [--with-llm] [--zones]   (--zones: match MRs to the project's zones.yaml, no LLM)",
           "  cli.ts review <project-id> <mr-iid> [--pipeline-id N] [--focus \"...\"]",
           "  cli.ts sync-replies <project-id> <mr-iid>",
           "  cli.ts distill [--author <username>] [--project <project-id>]",
           "  cli.ts dashboard [--port 4173]",
           "  cli.ts zones <group/project>   (print the project's zone map as Mermaid)",
-          "  cli.ts zones graph <group/project> --repo <checkout>   (write zones/<slug>.graph.json: files red zones import)",
+          "  cli.ts zones graph <group/project> --repo <checkout>   (write zones.graph.json: files red zones import)",
           "",
           "Requires CI_SERVER_URL and GITLAB_API_TOKEN — read from the repo-root .env",
           "automatically (shell env overrides).",

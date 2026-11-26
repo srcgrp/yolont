@@ -19,10 +19,10 @@
 #
 # Optional overrides:
 #   PR_SCORE_IMAGE     - defaults below; override to pin a specific tag
-#   RUBRIC_PATH         - defaults to .pr-reviewer/rubric.yml in the target repo
-#   CONVENTIONS_PATH    - defaults to CONVENTIONS.md in the target repo
-#   ZONES_PATH          - defaults to .pr-reviewer/zones.yml in the target repo (optional; see PERF_ZONES.md)
-#   ZONES_GRAPH_PATH    - defaults to .pr-reviewer/zones.graph.json (optional; output of `cli.ts zones graph`)
+#   RUBRIC_PATH         - defaults to .ethos/rubric.yml (else .pr-reviewer/rubric.yml) in the target repo
+#   CONVENTIONS_PATH    - defaults to .ethos/conventions.md (else CONVENTIONS.md) in the target repo
+#   ZONES_PATH          - defaults to .ethos/zones.yaml (else .pr-reviewer/zones.yml) (optional; see PERF_ZONES.md)
+#   ZONES_GRAPH_PATH    - defaults to .ethos/zones.graph.json (else .pr-reviewer/...) (optional; output of `cli.ts zones graph`)
 
 variables:
   PR_SCORE_IMAGE: "${CI_REGISTRY}/<group>/ethos/pr-score:latest"

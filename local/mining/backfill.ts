@@ -9,10 +9,10 @@ import { loadRubric } from "../../src/rubric/loader.js";
 import { computeFinalScore, volumeFactor } from "../../src/scoring/engine.js";
 import { DEFAULT_CATEGORY_DESCRIPTIONS, resolveCategory, type LlmOutcome } from "../../src/scoring/resolve.js";
 import { keepKnownVerdicts, loadZoneGraph, loadZones, matchZones, type Zone, type ZoneGraph, type ZoneReport } from "../../src/zones/zones.js";
-import { resolveConventionsPath, zonesGraphPathFor, zonesPathFor } from "../conventions/resolve.js";
+import { resolveProjectFiles } from "../conventions/resolve.js";
 import { openDb } from "../db/client.js";
 import { hasLiveScore, insertHumanComment, markDiscussionsMined, upsertMergeRequest, upsertProject, upsertScore, upsertZoneHits } from "../db/repo.js";
-import { DEFAULT_RUBRIC_PATH } from "../paths.js";
+import { DEFAULT_CONVENTIONS_PATH } from "../paths.js";
 
 export interface BackfillOptions {
   projectId: number;
@@ -40,15 +40,16 @@ export async function runBackfill(opts: BackfillOptions): Promise<void> {
   const project = await client.getProject(opts.projectId);
   upsertProject(db, project);
 
-  const conventionsPath = opts.conventionsPath ?? resolveConventionsPath(project.pathWithNamespace);
-  opts = { ...opts, conventionsPath };
+  const projectFiles = resolveProjectFiles(opts.gitlabHost, project.pathWithNamespace);
+  const conventionsPath = opts.conventionsPath ?? projectFiles.conventions ?? DEFAULT_CONVENTIONS_PATH;
+  opts = { ...opts, conventionsPath, rubricPath: opts.rubricPath ?? projectFiles.rubric };
 
   // --zones requires the file; --with-llm picks zones up whenever the project has one.
-  const zonesPath = zonesPathFor(project.pathWithNamespace);
-  const zones = opts.zones || opts.withLlm ? loadZones(zonesPath) : null;
-  if (opts.zones && !zones) throw new Error(`--zones: no zones file at ${zonesPath}`);
+  const zonesPath = projectFiles.zones;
+  const zones = (opts.zones || opts.withLlm) && zonesPath ? loadZones(zonesPath) : null;
+  if (opts.zones && !zones) throw new Error(`--zones: no zones.yaml in .ethos/ or ${projectFiles.dir}`);
   // ponytail: today's graph applied to old MRs — files imported by red code now may not have been then. Fine for a heatmap.
-  const graph = zones ? loadZoneGraph(zonesGraphPathFor(project.pathWithNamespace)) : null;
+  const graph = zones && projectFiles.zonesGraph ? loadZoneGraph(projectFiles.zonesGraph) : null;
 
   const maxMrs = opts.maxMrs ?? 1000;
   const maxPages = Math.max(1, Math.ceil(maxMrs / 100));
@@ -128,7 +129,7 @@ async function scoreMrForBackfill(
 ): Promise<{ scored: boolean; zoneMatched: boolean }> {
   let zoneReport: ZoneReport | undefined;
   try {
-    const rubric = loadRubric(opts.rubricPath ?? DEFAULT_RUBRIC_PATH);
+    const rubric = loadRubric(opts.rubricPath!);
     const diffText = await client.getMrDiffText(opts.projectId, mr.iid);
     const diff = truncateDiff(diffText, rubric.max_diff_bytes);
 
@@ -160,7 +161,7 @@ async function scoreMrForBackfill(
       llmOutcome = { status: "ok", categories: new Map() };
     } else {
       const provider = createLlmProvider(process.env);
-      const conventions = await readFile(opts.conventionsPath ?? resolveConventionsPath(null), "utf8").catch(
+      const conventions = await readFile(opts.conventionsPath ?? DEFAULT_CONVENTIONS_PATH, "utf8").catch(
         () => "(no CONVENTIONS.md found)",
       );
       const categorySpecs: ReviewCategorySpec[] = llmCategories.map((c) => ({
