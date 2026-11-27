@@ -11,6 +11,8 @@ export const DEFAULT_RUBRIC_PATH = join(INSTALL_ROOT, ".pr-reviewer", "rubric.ym
 /** Built-in convention files, offered as starting points when a project has none. */
 export const BUILTIN_CONVENTIONS_DIR = join(INSTALL_ROOT, "conventions");
 export const DEFAULT_CONVENTIONS_PATH = join(BUILTIN_CONVENTIONS_DIR, "default.md");
+/** Built-in zone templates per stack (react-spa, nextjs, node-api, generic). */
+export const ZONE_TEMPLATES_DIR = join(INSTALL_ROOT, "templates", "zones");
 
 const env = process.env;
 const win = process.platform === "win32";

@@ -1,0 +1,32 @@
+# Ethos zone template: Node.js API (Express, Fastify, Koa, NestJS).
+zones:
+  - id: startup
+    level: red
+    paths: ["server.*", "app.*", "index.*", "main.*", "src/server.*", "src/app.*", "src/index.*", "src/main.*", "src/bootstrap/**"]
+    why: "Runs at boot; a slow or failing start takes the service down"
+    watch_for: ["blocking work at import time", "unhandled promise at boot", "changed port or env handling"]
+  - id: middleware
+    level: red
+    paths: ["middleware/**", "middlewares/**", "src/middleware/**", "src/middlewares/**", "src/guards/**", "src/interceptors/**"]
+    why: "Runs on every request"
+    watch_for: ["I/O per request", "auth check bypass", "error swallowed before the handler"]
+  - id: migrations
+    level: red
+    paths: ["migrations/**", "src/migrations/**", "db/migrations/**", "src/db/migrations/**", "prisma/schema.prisma", "prisma/migrations/**"]
+    why: "Runs against production data and is hard to undo"
+    watch_for: ["locking a large table", "no rollback path", "data loss"]
+  - id: handlers
+    level: amber
+    paths: ["routes/**", "controllers/**", "src/routes/**", "src/controllers/**", "src/handlers/**", "src/api/**", "src/modules/**"]
+    why: "Request handlers on hot paths"
+    watch_for: ["no input validation", "unbounded query or loop", "missing auth check"]
+  - id: data-access
+    level: amber
+    paths: ["models/**", "src/models/**", "src/db/**", "src/repositories/**", "src/repository/**", "src/entities/**"]
+    why: "Queries shared by many endpoints"
+    watch_for: ["N+1 queries", "missing index for a new filter", "no pagination"]
+  - id: background-jobs
+    level: green
+    paths: ["jobs/**", "workers/**", "src/jobs/**", "src/workers/**", "src/queues/**"]
+    why: "Off the request path"
+    watch_for: ["job not idempotent on retry", "no timeout"]

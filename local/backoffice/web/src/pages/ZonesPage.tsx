@@ -75,7 +75,7 @@ export function ZonesPage({ onSelectReview }: { onSelectReview: (mergeRequestId:
 
   return (
     <div>
-      <h2>Performance zones</h2>
+      <h2>Zones</h2>
       <select value={project} onChange={(e) => setProject(e.target.value)} style={{ marginBottom: 16 }}>
         {projects.map((p) => (
           <option key={p.id} value={p.id}>

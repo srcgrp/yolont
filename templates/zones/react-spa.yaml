@@ -1,0 +1,32 @@
+# Ethos zone template: React single-page app.
+zones:
+  - id: bootstrap
+    level: red
+    paths: ["index.html", "src/main.tsx", "src/main.jsx", "src/index.tsx", "src/index.jsx", "src/App.tsx", "src/App.jsx"]
+    why: "Runs before first paint; everything here is on the critical path"
+    watch_for: ["heavy import", "blocking fetch/await at mount", "new global CSS or polyfill"]
+  - id: root-providers
+    level: red
+    paths: ["src/providers/**", "src/context/**", "src/contexts/**"]
+    why: "Wraps every render; a new context value re-renders the whole tree"
+    watch_for: ["unmemoized context value", "fetch at mount", "new provider in the root"]
+  - id: app-shell
+    level: red
+    paths: ["src/layout/**", "src/layouts/**", "src/components/layout/**", "src/components/Layout/**"]
+    why: "App shell shown on every page and in the first viewport"
+    watch_for: ["layout shift", "large image or font", "heavy component in the header"]
+  - id: shared-state
+    level: amber
+    paths: ["src/hooks/**", "src/store/**", "src/stores/**", "src/state/**", "src/redux/**"]
+    why: "Shared hooks and stores; used by many components, so a slow one is slow everywhere"
+    watch_for: ["missing memoization", "subscribing to the whole store", "effects without cleanup"]
+  - id: shared-components
+    level: amber
+    paths: ["src/components/**", "src/ui/**"]
+    why: "Reused across pages; a regression spreads"
+    watch_for: ["re-render on every parent render", "large list without virtualization"]
+  - id: routes
+    level: green
+    paths: ["src/pages/**", "src/routes/**", "src/views/**", "src/features/**"]
+    why: "Per-page code, usually lazy-loaded; only costs when visited"
+    watch_for: ["route no longer lazy", "page code imported from the root"]

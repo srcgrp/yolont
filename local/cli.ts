@@ -109,8 +109,8 @@ async function main(): Promise<void> {
     case "setup": {
       const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { step: { type: "string", multiple: true } } });
       const steps = values.step as Step[] | undefined;
-      const bad = steps?.find((s) => !["forge", "llm", "conventions", "weights"].includes(s));
-      if (bad) throw new Error(`Unknown step '${bad}' — one of: forge, llm, conventions, weights`);
+      const bad = steps?.find((s) => !["forge", "llm", "conventions", "zones", "weights"].includes(s));
+      if (bad) throw new Error(`Unknown step '${bad}' — one of: forge, llm, conventions, zones, weights`);
       if (!process.stdin.isTTY) throw new Error("setup is interactive — run it in a terminal.");
       await runSetup({ address: positionals[0], steps, all: !steps });
       return;
@@ -205,6 +205,11 @@ async function main(): Promise<void> {
 
     case "zones": {
       const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { repo: { type: "string" }, host: { type: "string" } } });
+      if (positionals[0] === "generate" || positionals[0] === "edit") {
+        if (!process.stdin.isTTY) throw new Error("zones generate|edit is interactive — run it in a terminal.");
+        await runSetup({ address: positionals[1], steps: ["zones"], zones: positionals[0], repo: values.repo && resolve(values.repo) });
+        return;
+      }
       const graphMode = positionals[0] === "graph";
       const projectPath = graphMode ? positionals[1] : positionals[0];
       if (!projectPath || (graphMode && !values.repo)) {
@@ -233,12 +238,13 @@ async function main(): Promise<void> {
           "Ethos — usage (npx tsx cli.ts …):",
           "  cli.ts   (no args)   guided: set up whatever is missing, then pick an open MR/PR to review",
           "  cli.ts conventions generate|edit [<git address | MR/PR URL>] [--repo <checkout>]   (LLM drafts from the repo; you approve/edit; max 100 lines)",
-          "  cli.ts setup [<git address | MR/PR URL>] [--step forge|llm|conventions|weights]   (re-run setup; every step shows the saved value first)",
+          "  cli.ts setup [<git address | MR/PR URL>] [--step forge|llm|conventions|zones|weights]   (re-run setup; every step shows the saved value first)",
           "  cli.ts review <MR/PR URL> [--pipeline-id N] [--focus \"...\"]   (or <project-id> <mr-iid> on the default host)",
           "  cli.ts sync-replies <MR/PR URL>   (or <project-id> <mr-iid>)",
           "  cli.ts backfill <project-id | group/project> [--host h] [--max-mrs 1000] [--with-llm] [--zones]   (--zones: match MRs to the project's zones.yaml, no LLM)",
           "  cli.ts distill [--author <username>] [--project <project-id>] [--host h]",
           "  cli.ts dashboard [--port 4173]",
+          "  cli.ts zones generate|edit [<git address | MR/PR URL>] [--repo <checkout>]   (draft zones from the stack's template; edit / skip)",
           "  cli.ts zones <group/project> [--host h]   (print the project's zone map as Mermaid)",
           "  cli.ts zones graph <group/project> --repo <checkout> [--host h]   (write zones.graph.json: files red zones import)",
           "  cli.ts config [show | import-env [path] | set-secret <name> | delete-secret <name>]",

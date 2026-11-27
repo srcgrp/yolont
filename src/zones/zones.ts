@@ -4,8 +4,8 @@ import { z } from "zod";
 import type { ZoneVerdict } from "../llm/schema.js";
 
 /**
- * Performance zones (see PERF_ZONES.md): parts of a project rated by *when the code runs*
- * — red = first load / every render, green = after interaction. Matching changed files to
+ * Zones (see PERF_ZONES.md): parts of a project rated by how costly a mistake there is —
+ * red = runs on every start/request/render or is hard to undo, green = rarely runs. Matching changed files to
  * zones is done here in code; the LLM only gives a verdict on the zones that matched.
  */
 
@@ -62,18 +62,22 @@ export function loadZones(path: string): Zone[] | null {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw new ZonesError(`Could not read zones file at '${path}': ${(err as Error).message}`);
   }
+  return parseZones(raw, `Zones file at '${path}'`);
+}
 
+/** Validates zones YAML from a string (editor output, generated drafts). Throws ZonesError. */
+export function parseZones(raw: string, label = "Zones file"): Zone[] {
   let parsed: unknown;
   try {
     parsed = yaml.load(raw);
   } catch (err) {
-    throw new ZonesError(`Zones file at '${path}' is not valid YAML: ${(err as Error).message}`);
+    throw new ZonesError(`${label} is not valid YAML: ${(err as Error).message}`);
   }
 
   const result = ZonesFileSchema.safeParse(parsed);
   if (!result.success) {
     const messages = result.error.issues.map((issue) => `- ${issue.path.join(".")}: ${issue.message}`);
-    throw new ZonesError(`Zones file at '${path}' is invalid:\n${messages.join("\n")}`);
+    throw new ZonesError(`${label} is invalid:\n${messages.join("\n")}`);
   }
   return result.data.zones;
 }

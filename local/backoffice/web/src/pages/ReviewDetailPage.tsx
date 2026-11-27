@@ -71,7 +71,7 @@ export function ReviewDetailPage({ mergeRequestId, onBack }: { mergeRequestId: n
 
       {detail.zoneHits.length > 0 && (
         <>
-          <h3 style={{ marginTop: 24 }}>Performance zones ({detail.zoneHits.length})</h3>
+          <h3 style={{ marginTop: 24 }}>Zones ({detail.zoneHits.length})</h3>
           <ZoneHitsCard hits={detail.zoneHits} onChanged={load} />
         </>
       )}

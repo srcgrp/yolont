@@ -15,7 +15,7 @@ import { DEFAULT_RUBRIC_PATH, userProjectDir } from "../paths.js";
  * Setup core shared by the TUI wizard and (Phase 5) the panel checklist: what's missing,
  * and the save/test operations behind each step. No prompts here.
  */
-export type Step = "forge" | "llm" | "conventions" | "weights";
+export type Step = "forge" | "llm" | "conventions" | "zones" | "weights";
 
 export interface ProjectCtx {
   host?: string;
@@ -25,6 +25,8 @@ export interface ProjectCtx {
 /** Per-project answers that aren't files themselves — so a "keep defaults" isn't re-asked every run. */
 export interface SetupState {
   weights?: "default" | "custom";
+  /** Zones are optional: "skip" means don't ask again. */
+  zones?: "skip";
 }
 
 const statePath = (host: string, path: string) => join(userProjectDir(host, path), "setup.yaml");
@@ -52,6 +54,7 @@ export function missingSteps(ctx: ProjectCtx, env: NodeJS.ProcessEnv = process.e
   if (!profileUsable && !LLM_ENV_KEYS.some((k) => env[k])) missing.push("llm");
 
   if (ctx.host && ctx.projectPath && !resolveProjectFiles(ctx.host, ctx.projectPath).conventions) missing.push("conventions");
+  if (ctx.host && ctx.projectPath && !resolveProjectFiles(ctx.host, ctx.projectPath).zones && readSetupState(ctx.host, ctx.projectPath).zones !== "skip") missing.push("zones");
   if (ctx.host && ctx.projectPath && resolveProjectFiles(ctx.host, ctx.projectPath).rubric === DEFAULT_RUBRIC_PATH && !readSetupState(ctx.host, ctx.projectPath).weights) {
     missing.push("weights");
   }

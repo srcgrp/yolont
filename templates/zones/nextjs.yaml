@@ -1,0 +1,32 @@
+# Ethos zone template: Next.js (app/ or pages/ router).
+zones:
+  - id: root-layout
+    level: red
+    paths: ["app/layout.*", "src/app/layout.*", "pages/_app.*", "src/pages/_app.*", "pages/_document.*", "src/pages/_document.*"]
+    why: "Wraps every page and runs on every request or navigation"
+    watch_for: ["client component at the root", "blocking data fetch", "heavy import in the layout"]
+  - id: middleware
+    level: red
+    paths: ["middleware.*", "src/middleware.*"]
+    why: "Runs on every matched request, at the edge"
+    watch_for: ["network call per request", "Node-only API in edge code", "too broad a matcher"]
+  - id: next-config
+    level: red
+    paths: ["next.config.*"]
+    why: "Changes how the whole app builds and is served"
+    watch_for: ["disabled optimizations", "changed headers or redirects", "new experimental flag"]
+  - id: api-routes
+    level: amber
+    paths: ["app/api/**", "src/app/api/**", "pages/api/**", "src/pages/api/**"]
+    why: "Server endpoints on the request path"
+    watch_for: ["no input validation", "N+1 queries", "missing auth check"]
+  - id: shared
+    level: amber
+    paths: ["components/**", "src/components/**", "lib/**", "src/lib/**", "hooks/**", "src/hooks/**"]
+    why: "Used by many pages; a regression spreads"
+    watch_for: ["'use client' pulling server code into the bundle", "missing memoization"]
+  - id: pages
+    level: green
+    paths: ["app/**/page.*", "src/app/**/page.*", "pages/**", "src/pages/**"]
+    why: "Per-route code; only costs on that route"
+    watch_for: ["static page turned dynamic", "large client bundle on one route"]

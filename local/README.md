@@ -26,8 +26,9 @@ The quickest start is the guided setup. Run it inside a checkout, or anywhere, a
 ```bash
 npx tsx cli.ts                 # asks only for what's missing, then lists open MRs/PRs to review
 npx tsx cli.ts setup           # walk every step (each shows the saved value: keep / change)
-npx tsx cli.ts setup --step llm   # one step: forge | llm | conventions | weights
+npx tsx cli.ts setup --step llm   # one step: forge | llm | conventions | zones | weights
 npx tsx cli.ts conventions generate [--repo <checkout>]   # or: conventions edit
+npx tsx cli.ts zones generate [--repo <checkout>]         # or: zones edit
 ```
 
 The steps:
@@ -39,6 +40,7 @@ The steps:
   - **Write or paste** it in `$EDITOR`.
 
   The draft shows its line count (`N/100`). Save refuses anything over 100 lines. The file goes to `~/.config/ethos/projects/<host>/<path>/conventions.md`. Commit it as `.ethos/conventions.md` to share it; a repo file always wins.
+- **Zones** (optional): parts of the project where a mistake costs more (red = runs on every start/request/render or is hard to undo, amber = widely shared, green = rarely runs). Ethos drafts them from a stack template (`react-spa`, `nextjs`, `node-api`, plus `generic` for every stack), keeping only globs that match real files. You see each zone with its file count, then save, edit in `$EDITOR` (validated before saving), or skip. A skip is remembered. Nothing is sent anywhere.
 - **Weights:** keep the defaults, a preset (Conventions-first, Balanced, Security-first) or custom. Custom shows the running total, and a total other than 100 can be scaled to 100. The result is saved as the project's own `rubric.yml` in `~/.config/ethos/projects/<host>/<path>/`.
 
 Git host, token and LLM settings live in `~/.config/ethos/config.yaml` (no secrets) plus

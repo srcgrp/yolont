@@ -26,6 +26,8 @@ import {
   type CrawlSource,
 } from "../conventions/generate.js";
 import { remoteProjectPath } from "../conventions/resolve.js";
+import { currentZones, draftZones, renderZonesYaml, saveZones, skipZones } from "../zones/generate.js";
+import { ZonesError } from "../../src/zones/zones.js";
 import { DEFAULT_RUBRIC_PATH } from "../paths.js";
 import { runInteractiveReview } from "../review/interactiveReview.js";
 import { currentWeights, missingSteps, normalizeWeights, presetFits, saveWeights, testForge, testLlmProfile, tokenHelpUrl, WEIGHT_PRESETS, type Step } from "./state.js";
@@ -64,6 +66,8 @@ export interface SetupOptions {
   repo?: string;
   /** `conventions generate|edit`: skip keep/change and go straight to it. */
   conventions?: "generate" | "edit";
+  /** `zones generate|edit`: same, for zones. */
+  zones?: "generate" | "edit";
 }
 
 /**
@@ -94,6 +98,7 @@ export async function runSetup(opts: SetupOptions): Promise<void> {
     const missingNow = missingSteps({ host: address.host, projectPath: address.projectPath });
     if (wants("llm", missingNow)) await llmStep(forceAll || !!opts.steps?.includes("llm"));
     if (wants("conventions", missingNow)) await conventionsStep(forge, address, forceAll || !!opts.steps?.includes("conventions"), opts);
+    if (wants("zones", missingNow)) await zonesStep(forge, address, forceAll || !!opts.steps?.includes("zones"), opts);
     if (wants("weights", missingNow)) await weightsStep(address.host, address.projectPath, forceAll || !!opts.steps?.includes("weights"));
 
     if (!opts.review) {
@@ -319,9 +324,9 @@ const gitOut = (args: string[]) => {
 };
 
 /** VISUAL/EDITOR may carry args ("code -w"), hence the shell. Returns the edited text. */
-function editInEditor(initial: string): string {
+function editInEditor(initial: string, name = "conventions.md"): string {
   const dir = mkdtempSync(join(tmpdir(), "ethos-edit-"));
-  const file = join(dir, "conventions.md");
+  const file = join(dir, name);
   try {
     writeFileSync(file, initial);
     const editor = process.env.VISUAL || process.env.EDITOR || "vi";
@@ -339,6 +344,48 @@ function llmOrNull() {
   } catch {
     return null;
   }
+}
+
+interface ProjectLook {
+  source: CrawlSource | null;
+  files: string[];
+  /** Local checkout dir, when the crawl is from one. */
+  local: string | null;
+  stack: string[];
+}
+const looks = new Map<string, Promise<ProjectLook>>();
+
+/** File list + stack from --repo, the cwd checkout (origin must match), else the forge's default branch. Once per run. */
+function lookAtProject(forge: ForgeClient, address: GitAddress, opts: SetupOptions): Promise<ProjectLook> {
+  const key = `${address.host}/${address.projectPath}/${opts.repo ?? ""}`;
+  if (!looks.has(key)) looks.set(key, doLook(forge, address, opts));
+  return looks.get(key)!;
+}
+
+async function doLook(forge: ForgeClient, { projectPath }: GitAddress, opts: SetupOptions): Promise<ProjectLook> {
+  const top = opts.repo ?? gitOut(["rev-parse", "--show-toplevel"]);
+  const topOrigin = top ? gitOut(["-C", top, "remote", "get-url", "origin"]) : null;
+  const matches = !!topOrigin && remoteProjectPath(topOrigin) === projectPath.toLowerCase();
+  const local = top && (opts.repo || matches) ? top : null;
+  if (opts.repo && !matches) log.warn(`${opts.repo} doesn't look like a checkout of ${projectPath} (origin: ${topOrigin ?? "none"}). What's drafted from it may not fit.`);
+
+  const s = spinner();
+  s.start("Looking at the project");
+  let source: CrawlSource | null = local ? localSource(local) : null;
+  let files: string[] = [];
+  try {
+    if (!source) {
+      const p = await forge.getProject(projectPath);
+      source = forgeSource(forge, p.id, p.defaultBranch);
+    }
+    files = await source.files();
+  } catch (err) {
+    s.stop(pc.yellow(`Couldn't list the project's files: ${(err as Error).message}`));
+    return { source: null, files: [], local, stack: [] };
+  }
+  const stack = await detectStack(files, source.read).catch(() => []);
+  s.stop(`${files.length} files · stack: ${stack.join(", ") || "not detected"}`);
+  return { source, files, local, stack };
 }
 
 async function conventionsStep(forge: ForgeClient, address: GitAddress, change: boolean, opts: SetupOptions): Promise<void> {
@@ -365,34 +412,11 @@ async function conventionsStep(forge: ForgeClient, address: GitAddress, change: 
     if (keep === "edit") return approve(host, projectPath, editInEditor(text0), "", null);
   }
 
-  // Local checkout: --repo, else cwd when its origin is this project.
-  const top = opts.repo ?? gitOut(["rev-parse", "--show-toplevel"]);
-  const topOrigin = top ? gitOut(["-C", top, "remote", "get-url", "origin"]) : null;
-  const local = top && (opts.repo || (topOrigin && remoteProjectPath(topOrigin) === projectPath.toLowerCase())) ? top : null;
-  if (opts.repo && (!topOrigin || remoteProjectPath(topOrigin) !== projectPath.toLowerCase())) {
-    log.warn(`${opts.repo} doesn't look like a checkout of ${projectPath} (origin: ${topOrigin ?? "none"}). Its conventions may not fit.`);
-  }
-
+  const { source, files, local, stack } = await lookAtProject(forge, address, opts);
   const llm = llmOrNull();
-  const s = spinner();
-  s.start("Looking at the project");
-  let source: CrawlSource | null = local ? localSource(local) : null;
-  let files: string[] = [];
-  try {
-    if (!source) {
-      const p = await forge.getProject(projectPath);
-      source = forgeSource(forge, p.id, p.defaultBranch);
-    }
-    files = await source.files();
-  } catch (err) {
-    log.warn(`Couldn't list the project's files: ${(err as Error).message}`);
-    source = null;
-  }
-  const stack = source ? await detectStack(files, source.read).catch(() => []) : [];
   const suggestion = suggestConventions(stack, cur.path ?? undefined);
   // No checkout: the repo may still have a committed .ethos/conventions.md (what CI reads).
   const repoFile = !local && source && files.includes(".ethos/conventions.md") ? await source.read(".ethos/conventions.md").catch(() => null) : null;
-  s.stop(stack.length ? `Stack: ${stack.join(", ")}` : "Stack not detected");
 
   for (;;) {
     const how = await ask(
@@ -477,6 +501,88 @@ async function approve(host: string, path: string, text0: string, summary: strin
       const out = saveConventions(host, path, draft);
       log.success(`Saved ${out}. Commit it as .ethos/conventions.md to share it with the team and CI.`);
       return;
+    }
+  }
+}
+
+// ---- step 3: zones ----
+
+const LEVEL_COLOR = { red: pc.red, amber: pc.yellow, green: pc.green } as const;
+
+async function zonesStep(forge: ForgeClient, address: GitAddress, change: boolean, opts: SetupOptions): Promise<void> {
+  const { host, projectPath } = address;
+  const cur = currentZones(host, projectPath);
+  if (cur.fromRepo) {
+    log.info(`Zones come from the repo's ${cur.path} — edit them there (it's what CI uses too).`);
+    return;
+  }
+  if (cur.path && (opts.zones === "edit" || !opts.zones)) {
+    const raw0 = readFileSync(cur.path, "utf8");
+    if (opts.zones === "edit") return saveZonesLoop(host, projectPath, editInEditor(raw0, "zones.yaml"), cur.graph);
+    const keep = await ask(
+      select({
+        message: `Zones: ${cur.path}`,
+        options: [
+          { value: "keep", label: "Keep" },
+          { value: "edit", label: "Edit in $EDITOR" },
+          { value: "new", label: "Replace with a new draft" },
+        ],
+      }),
+    );
+    if (keep === "keep") return;
+    if (keep === "edit") return saveZonesLoop(host, projectPath, editInEditor(raw0, "zones.yaml"), cur.graph);
+  }
+
+  const { source, files, local, stack } = await lookAtProject(forge, address, opts);
+  const repoFile = !local && source && files.includes(".ethos/zones.yaml") ? await source.read(".ethos/zones.yaml").catch(() => null) : null;
+  const draft = draftZones(files, stack);
+  const draftYaml = renderZonesYaml(draft.zones, draft.templates);
+  if (draft.zones.length) {
+    note(
+      draft.zones.map((z) => `${LEVEL_COLOR[z.level](z.level.padEnd(5))} ${z.id.padEnd(20)} ${String(draft.matched[z.id]).padStart(4)} files  ${pc.dim(z.paths.slice(0, 3).join(" ") + (z.paths.length > 3 ? " …" : ""))}`).join("\n"),
+      `Zones drafted from ${draft.templates.join(" + ")}`,
+    );
+  } else if (source) log.info("No template zone matches this repo's files.");
+
+  const how = await ask(
+    select({
+      message: "Zones mark where a mistake costs more, so reviews call it out. Optional.",
+      options: [
+        ...(repoFile ? [{ value: "repo", label: "Use the repo's .ethos/zones.yaml", hint: "what CI uses" }] : []),
+        ...(draft.zones.length ? [{ value: "save", label: "Save this draft" }, { value: "edit", label: "Edit the draft in $EDITOR first" }] : [{ value: "edit", label: "Write zones in $EDITOR" }]),
+        { value: "skip", label: "No zones for this project", hint: "won't ask again" },
+      ],
+    }),
+  );
+  if (how === "skip") {
+    skipZones(host, projectPath);
+    log.info("No zones. Add them later with `cli.ts zones generate`.");
+    return;
+  }
+  const raw = how === "repo" ? repoFile! : how === "save" ? draftYaml : editInEditor(draft.zones.length ? draftYaml : renderZonesYaml([]), "zones.yaml");
+  await saveZonesLoop(host, projectPath, raw, cur.graph);
+  if (local && stack.some((t) => t === "node" || t === "typescript")) {
+    log.info(`For import-aware matching (files a red zone pulls in): cli.ts zones graph ${projectPath} --repo ${local}`);
+  }
+}
+
+/** Validation errors loop back to the editor; nothing invalid is ever written. */
+async function saveZonesLoop(host: string, path: string, raw: string, graph: string | null): Promise<void> {
+  for (;;) {
+    try {
+      const out = saveZones(host, path, raw);
+      if (!out) {
+        log.info("No zones defined, so none saved (won't ask again). Add them later with `cli.ts zones generate`.");
+        return;
+      }
+      log.success(`Saved ${out}. Commit it as .ethos/zones.yaml to share it with the team and CI.`);
+      if (graph) log.warn(`${graph} was built for the old zones — rebuild it with \`cli.ts zones graph\`.`);
+      return;
+    } catch (err) {
+      if (!(err instanceof ZonesError)) throw err;
+      log.error(err.message);
+      if (!(await ask(confirm({ message: "Edit again? (No = discard)", initialValue: true })))) return;
+      raw = editInEditor(raw, "zones.yaml");
     }
   }
 }

@@ -18,7 +18,7 @@ export interface ReviewInput {
    * logic in the payment client, ignore unrelated lint churn." Optional, one-off, not
    * persisted as a convention or memory; unset for the unattended CI path. */
   reviewerFocus?: string;
-  /** Performance zones the diff's files matched (matched in code, see src/zones). Empty/unset = no zone section. */
+  /** Zones the diff's files matched (matched in code, see src/zones). Empty/unset = no zone section. */
   zones?: ZoneHit[];
 }
 
@@ -176,9 +176,9 @@ function buildZonesPromptSection(hits: ZoneHit[]): string {
         .join("\n"),
     )
     .join("\n");
-  return `Performance zones this diff touches (rated by when the code runs — red = first load/every render, green = after interaction):
+  return `Sensitive zones this diff touches (red = runs on every start, request or render, or is hard to undo; amber = widely shared; green = rarely runs):
 ${zones}
 
-For each zone above, add one zone_verdicts entry: impact none/low/high and one sentence naming the concrete runtime effect (e.g. "adds a fetch at mount, likely LCP impact"). Judge runtime cost only — this is independent of code quality, and must not change category findings or scores.
+For each zone above, add one zone_verdicts entry: impact none/low/high and one sentence naming the concrete effect, judged against that zone's own reason and watch-for list (e.g. "adds a blocking fetch at mount", "migration rewrites a large table without a batch"). This is independent of code quality, and must not change category findings or scores.
 `;
 }

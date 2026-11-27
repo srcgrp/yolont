@@ -1,0 +1,27 @@
+# Ethos zone template: generic (applied to every stack, after the stack's own template).
+zones:
+  - id: entrypoints
+    level: red
+    paths: ["main.*", "index.*", "app.*", "server.*", "src/main.*", "src/index.*", "src/app.*", "src/server.*", "cmd/**", "main.go", "manage.py", "wsgi.py", "asgi.py", "**/wsgi.py", "**/asgi.py", "src/main.rs", "src/lib.rs"]
+    why: "Process entry point: runs on every start; a mistake here takes everything down"
+    watch_for: ["new work at startup", "changed defaults or flags", "unhandled errors during boot"]
+  - id: migrations
+    level: red
+    paths: ["migrations/**", "**/migrations/**", "db/migrate/**", "alembic/**", "prisma/schema.prisma", "prisma/migrations/**"]
+    why: "Runs against production data and is hard to undo"
+    watch_for: ["locking or rewriting a large table", "no down/rollback path", "data loss on column drop or rename"]
+  - id: config
+    level: amber
+    paths: ["config/**", "src/config/**", "settings.py", "**/settings.py", "**/settings/**", ".env.example", "*.config.js", "*.config.ts", "*.config.mjs"]
+    why: "Read at startup by every code path; a wrong default affects all environments"
+    watch_for: ["changed defaults", "new required setting without a fallback", "secrets committed"]
+  - id: public-api
+    level: amber
+    paths: ["api/**", "proto/**", "**/*.proto", "openapi.yaml", "openapi.yml", "openapi.json", "**/openapi.yaml", "**/openapi.yml", "graphql/**", "**/*.graphql"]
+    why: "Contract with other services or clients; a change can break consumers"
+    watch_for: ["removed or renamed fields", "changed types", "no versioning for a breaking change"]
+  - id: build-deploy
+    level: amber
+    paths: [".github/workflows/**", ".gitlab-ci.yml", "Dockerfile", "**/Dockerfile", "docker-compose.yml", "docker-compose.yaml", "Makefile", "helm/**", "k8s/**", "deploy/**", "terraform/**"]
+    why: "Builds and ships every change; a mistake blocks releases or breaks production"
+    watch_for: ["removed checks or tests from CI", "changed base image", "secrets in plain text"]

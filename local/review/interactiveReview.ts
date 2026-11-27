@@ -523,7 +523,7 @@ const LEVEL_COLOR = { red: pc.red, amber: pc.yellow, green: pc.green } as const;
 
 function printZoneSummary(report: ZoneReport): void {
   if (report.hits.length === 0) return;
-  console.log(pc.bold("Performance zones touched:"));
+  console.log(pc.bold("Zones touched:"));
   for (const { zone, files, viaImport } of report.hits) {
     const verdict = report.verdicts.find((v) => v.zone_id === zone.id);
     console.log(`  ${LEVEL_COLOR[zone.level](pc.bold(`[${zone.level}]`))} ${zone.id}${verdict ? ` — impact ${verdict.impact}: ${stripStrayTags(verdict.verdict)}` : ""}`);

@@ -4,6 +4,7 @@ import { saveConfig } from "../config/config.js";
 import { setSecret } from "../config/secrets.js";
 import { resolveProjectFiles } from "../conventions/resolve.js";
 import { saveConventions } from "../conventions/generate.js";
+import { skipZones } from "../zones/generate.js";
 import { currentWeights, missingSteps, normalizeWeights, presetFits, saveWeights, WEIGHT_PRESETS } from "./state.js";
 
 describe("normalizeWeights", () => {
@@ -30,15 +31,16 @@ describe("missingSteps + saveWeights", () => {
   const env = {};
   it("reports everything missing on a fresh machine", () => {
     expect(missingSteps({}, env)).toEqual(["forge", "llm"]);
-    expect(missingSteps({ host: "github.com", projectPath: "o/r" }, env)).toEqual(["forge", "llm", "conventions", "weights"]);
+    expect(missingSteps({ host: "github.com", projectPath: "o/r" }, env)).toEqual(["forge", "llm", "conventions", "zones", "weights"]);
   });
 
   it("clears steps as they're saved", () => {
     setSecret("forge:github.com", "ghp");
     saveConfig({ forges: [], llmProfiles: [{ name: "ol", provider: "ollama", model: "m" }], defaultLlmProfile: "ol" });
-    expect(missingSteps({ host: "github.com", projectPath: "o/r" }, env)).toEqual(["conventions", "weights"]);
+    expect(missingSteps({ host: "github.com", projectPath: "o/r" }, env)).toEqual(["conventions", "zones", "weights"]);
 
     saveConventions("github.com", "o/r", "# c\n");
+    skipZones("github.com", "o/r");
     saveWeights("github.com", "o/r", null); // keep defaults — remembered
     expect(missingSteps({ host: "github.com", projectPath: "o/r" }, env)).toEqual([]);
   });

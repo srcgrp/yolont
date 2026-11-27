@@ -50,7 +50,7 @@ describe("zones in the review pipeline", () => {
 
   it("adds the zone prompt section and schema field only when zones matched", () => {
     const base = { diff: "", truncated: false, conventions: "", categories: [], authorHistorySummary: "" };
-    expect(buildReviewPrompt(base)).not.toContain("Performance zones");
+    expect(buildReviewPrompt(base)).not.toContain("zones this diff touches");
     expect(buildReviewJsonSchema(["x"])).not.toHaveProperty("properties.zone_verdicts");
 
     const hits = matchZones(zones, ["src/App.tsx"]);
@@ -98,7 +98,7 @@ describe("renderComment zones section", () => {
       record: { projectId: 1, mrIid: 1, sha: "abc", scoredAt: "", finalScore: 80, categoryScores: {}, topFindings: [] },
       zones: { zones, hits, verdicts: [{ zone_id: "root-providers", impact: "high", verdict: "adds <fetch> at mount" }] },
     });
-    expect(out).toContain("### Performance zones");
+    expect(out).toContain("### Zones");
     expect(out).toContain("```mermaid");
     expect(out).toContain("- 🔴 **root-providers** (red) — impact **high**: adds &lt;fetch&gt; at mount");
     expect(out).toContain("<sub>`src/App.tsx`</sub>");
