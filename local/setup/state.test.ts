@@ -1,0 +1,54 @@
+import { describe, expect, it } from "vitest";
+import { loadRubric } from "../../src/rubric/loader.js";
+import { saveConfig } from "../config/config.js";
+import { setSecret } from "../config/secrets.js";
+import { resolveProjectFiles } from "../conventions/resolve.js";
+import { currentWeights, missingSteps, normalizeWeights, presetFits, saveWeights, WEIGHT_PRESETS } from "./state.js";
+
+describe("normalizeWeights", () => {
+  it("always lands on exactly 100", () => {
+    const w = normalizeWeights({ a: 1, b: 1, c: 1 });
+    expect(Object.values(w).reduce((s, v) => s + v, 0)).toBe(100);
+    expect(normalizeWeights({ a: 30, b: 30, c: 20, d: 12, e: 8 })).toEqual({ a: 30, b: 30, c: 20, d: 12, e: 8 });
+    expect(normalizeWeights({ a: 50, b: 100 })).toEqual({ a: 33, b: 67 });
+    expect(Object.values(normalizeWeights({ a: 0, b: 0, c: 0 })).reduce((s, v) => s + v, 0)).toBe(100);
+  });
+});
+
+describe("weight presets", () => {
+  it("all sum to 100 and fit the built-in rubric", () => {
+    const names = Object.keys(currentWeights("h.test", "g/p").weights);
+    for (const p of Object.values(WEIGHT_PRESETS)) {
+      expect(Object.values(p.weights).reduce((s, v) => s + v, 0)).toBe(100);
+      expect(presetFits(p.weights, names)).toBe(true);
+    }
+  });
+});
+
+describe("missingSteps + saveWeights", () => {
+  const env = {};
+  it("reports everything missing on a fresh machine", () => {
+    expect(missingSteps({}, env)).toEqual(["forge", "llm"]);
+    expect(missingSteps({ host: "github.com", projectPath: "o/r" }, env)).toEqual(["forge", "llm", "weights"]);
+  });
+
+  it("clears steps as they're saved", () => {
+    setSecret("forge:github.com", "ghp");
+    saveConfig({ forges: [], llmProfiles: [{ name: "ol", provider: "ollama", model: "m" }], defaultLlmProfile: "ol" });
+    expect(missingSteps({ host: "github.com", projectPath: "o/r" }, env)).toEqual(["weights"]);
+
+    saveWeights("github.com", "o/r", null); // keep defaults — remembered
+    expect(missingSteps({ host: "github.com", projectPath: "o/r" }, env)).toEqual([]);
+  });
+
+  it("writes a project rubric the loader accepts, picked up by resolveProjectFiles", () => {
+    const out = saveWeights("github.com", "o/custom", WEIGHT_PRESETS.security!.weights)!;
+    expect(resolveProjectFiles("github.com", "o/custom").rubric).toBe(out);
+    expect(loadRubric(out).categories.find((c) => c.name === "security")?.weight).toBe(35);
+    expect(currentWeights("github.com", "o/custom").fromRepo).toBe(false);
+  });
+
+  it("refuses weights that don't sum to 100", () => {
+    expect(() => saveWeights("github.com", "o/bad", { security: 99 })).toThrow();
+  });
+});

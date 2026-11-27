@@ -48,6 +48,9 @@ export function saveConfig(config: EthosConfig, path = CONFIG_PATH): void {
   writeFileSync(path, `# Ethos config — no secrets here (see \`ethos config show\` for where they live).\n${yaml.dump(ConfigSchema.parse(config))}`);
 }
 
+/** Any of these in the shell selects an LLM provider directly (createLlmProvider), bypassing profiles. */
+export const LLM_ENV_KEYS = ["ANTHROPIC_API_KEY", "OPENCODE_ZEN_API_KEY", "OPENCODE_ZEN_GO_API_KEY", "OMNI_API_KEY", "OLLAMA_URL"] as const;
+
 export const forgeUrl = (f: ForgeConfig) => f.url ?? `https://${f.host}`;
 
 /**
@@ -74,8 +77,7 @@ export function applyConfigToEnv(config: EthosConfig, env: NodeJS.ProcessEnv = p
   const profile = config.llmProfiles.find((p) => p.name === config.defaultLlmProfile) ?? config.llmProfiles[0];
   // createLlmProvider picks the first provider whose key is set, so only fill one — and
   // only if the shell hasn't already chosen one, or we'd silently override that choice.
-  const llmKeys = ["ANTHROPIC_API_KEY", "OPENCODE_ZEN_API_KEY", "OPENCODE_ZEN_GO_API_KEY", "OMNI_API_KEY", "OLLAMA_URL"];
-  if (profile && !llmKeys.some((k) => env[k])) {
+  if (profile && !LLM_ENV_KEYS.some((k) => env[k])) {
     const key = getSecret(`llm:${profile.name}`);
     if (profile.provider === "anthropic") {
       put("ANTHROPIC_API_KEY", key);
@@ -94,5 +96,17 @@ export function applyConfigToEnv(config: EthosConfig, env: NodeJS.ProcessEnv = p
   put("JEV_MODEL", config.jev?.model);
   put("JEV_NOISE_THRESHOLD", config.jev?.threshold?.toString());
   if (config.jev?.disabled) put("JEV_DISABLED", "1");
+  lastFilled.set(env, filled);
   return filled;
+}
+
+const lastFilled = new WeakMap<NodeJS.ProcessEnv, string[]>();
+
+/** Env vars the last applyConfigToEnv filled — anything else set was set by the user's shell. */
+export const configFilledKeys = (env: NodeJS.ProcessEnv = process.env): string[] => lastFilled.get(env) ?? [];
+
+/** After the wizard changes config: drop what the last apply filled (never shell-set vars), then apply again. */
+export function reapplyConfigToEnv(env: NodeJS.ProcessEnv = process.env): string[] {
+  for (const k of lastFilled.get(env) ?? []) delete env[k];
+  return applyConfigToEnv(loadConfig(), env);
 }

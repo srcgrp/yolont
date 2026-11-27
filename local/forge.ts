@@ -15,6 +15,11 @@ function envToken(type: ForgeType, host: string, env: NodeJS.ProcessEnv): string
   return host === "github.com" ? env.GITHUB_TOKEN || env.GH_TOKEN || undefined : undefined;
 }
 
+/** Saved secret first, then the env token bound to this host (if any). */
+export function forgeToken(host: string, type: ForgeType, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  return getSecret(`forge:${host}`) ?? envToken(type, host, env);
+}
+
 /** A client for `host`. `typeHint` (from a parsed URL) lets a new host work without prior setup; its type is then saved. */
 export function forgeFor(hostOrUrl: string, typeHint?: ForgeType, env: NodeJS.ProcessEnv = process.env): ForgeClient {
   const host = bareHost(hostOrUrl);
@@ -24,7 +29,7 @@ export function forgeFor(hostOrUrl: string, typeHint?: ForgeType, env: NodeJS.Pr
   const type = saved?.type ?? typeHint ?? (host === "github.com" ? "github" : host === ciHost ? "gitlab" : undefined);
   if (!type) throw new Error(`Unknown git host ${host} — pass a full MR/PR URL so its type can be detected.`);
 
-  const token = getSecret(`forge:${host}`) ?? envToken(type, host, env);
+  const token = forgeToken(host, type, env);
   if (!token) throw new Error(`No token for ${host}. Save one with \`cli.ts config set-secret forge:${host}\`${host === "github.com" ? " (or set GITHUB_TOKEN)" : ""}.`);
 
   if (!saved) {

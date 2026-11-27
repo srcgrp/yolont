@@ -14,6 +14,8 @@ import { parseEnv } from "node:util";
 import { password } from "@clack/prompts";
 import { resolveProjectFiles } from "./conventions/resolve.js";
 import { defaultForgeHost, forgeFor, parseChange } from "./forge.js";
+import { runSetup } from "./setup/wizard.js";
+import type { Step } from "./setup/state.js";
 import type { ForgeClient, ProjectRef } from "../src/forge/types.js";
 import { applyConfigToEnv, CONFIG_PATH, forgeUrl, loadConfig, saveConfig } from "./config/config.js";
 import { importEnv } from "./config/importEnv.js";
@@ -100,7 +102,20 @@ async function main(): Promise<void> {
     if (stamped > 0) console.error(`[ethos] ${stamped} pre-Ethos project(s) assigned to ${process.env.CI_SERVER_URL}.`);
   }
 
+  // Bare `ethos` in a terminal: ask for whatever setup is missing, then pick a PR to review.
+  if (!command && process.stdin.isTTY) return runSetup({ review: true });
+
   switch (command) {
+    case "setup": {
+      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { step: { type: "string", multiple: true } } });
+      const steps = values.step as Step[] | undefined;
+      const bad = steps?.find((s) => !["forge", "llm", "weights"].includes(s));
+      if (bad) throw new Error(`Unknown step '${bad}' — one of: forge, llm, weights`);
+      if (!process.stdin.isTTY) throw new Error("setup is interactive — run it in a terminal.");
+      await runSetup({ address: positionals[0], steps, all: !steps });
+      return;
+    }
+
     case "backfill": {
       const { values, positionals } = parseArgs({
         args: rest,
@@ -130,6 +145,11 @@ async function main(): Promise<void> {
           focus: { type: "string" },
         },
       });
+      // No target: same as bare `ethos` — setup check, then the open-PR picker.
+      if (positionals.length === 0) {
+        if (!process.stdin.isTTY) throw new Error('Usage: cli.ts review <MR/PR URL> | <project-id> <mr-iid> [--pipeline-id N] [--focus "..."]');
+        return runSetup({ review: true });
+      }
       await runInteractiveReview({
         ...changeArgs(positionals, 'cli.ts review <MR/PR URL> | <project-id> <mr-iid> [--pipeline-id N] [--focus "..."]'),
         pipelineId: values["pipeline-id"] ? Number(values["pipeline-id"]) : undefined,
@@ -202,6 +222,8 @@ async function main(): Promise<void> {
       console.log(
         [
           "Ethos — usage (npx tsx cli.ts …):",
+          "  cli.ts   (no args)   guided: set up whatever is missing, then pick an open MR/PR to review",
+          "  cli.ts setup [<git address | MR/PR URL>] [--step forge|llm|weights]   (re-run setup; every step shows the saved value first)",
           "  cli.ts review <MR/PR URL> [--pipeline-id N] [--focus \"...\"]   (or <project-id> <mr-iid> on the default host)",
           "  cli.ts sync-replies <MR/PR URL>   (or <project-id> <mr-iid>)",
           "  cli.ts backfill <project-id | group/project> [--host h] [--max-mrs 1000] [--with-llm] [--zones]   (--zones: match MRs to the project's zones.yaml, no LLM)",
@@ -214,7 +236,7 @@ async function main(): Promise<void> {
           `Git host, token and LLM come from ${CONFIG_PATH} + the OS keychain (shell env overrides).`,
         ].join("\n"),
       );
-      process.exitCode = command ? 1 : 0;
+      process.exitCode = command && command !== "help" && command !== "--help" ? 1 : 0;
   }
 }
 

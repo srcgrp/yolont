@@ -21,6 +21,19 @@ Run everything from inside `local/`:
 npx tsx cli.ts <command>
 ```
 
+The quickest start is the guided setup. Run it inside a checkout, or anywhere, and paste an address:
+
+```bash
+npx tsx cli.ts                 # asks only for what's missing, then lists open MRs/PRs to review
+npx tsx cli.ts setup           # walk every step (each shows the saved value: keep / change)
+npx tsx cli.ts setup --step llm   # one step: forge | llm | weights
+```
+
+The steps:
+- **Forge:** git address or MR/PR URL (defaults to `origin`). Ethos detects GitLab or GitHub, then asks for a token (with a link to create one) and checks it against the project.
+- **LLM:** a provider (Anthropic, OpenCode Zen, OpenRouter, OpenAI, any OpenAI-compatible gateway, Ollama), a model and a key. A real test review call checks it before anything is saved.
+- **Weights:** keep the defaults, a preset (Conventions-first, Balanced, Security-first) or custom. Custom shows the running total, and a total other than 100 can be scaled to 100. The result is saved as the project's own `rubric.yml` in `~/.config/ethos/projects/<host>/<path>/`.
+
 Git host, token and LLM settings live in `~/.config/ethos/config.yaml` (no secrets) plus
 the OS keychain (macOS Keychain / Windows Credential Manager / Linux Secret Service).
 Without a keychain (headless Linux, WSL) secrets go to `~/.config/ethos/credentials.json`

@@ -17,7 +17,8 @@ export class AnthropicProvider implements LLMProvider {
     const schema = buildReviewJsonSchema(input.categories.map((c) => c.name), input.zones?.map((h) => h.zone.id), !!input.reviewerFocus) as Anthropic.Tool.InputSchema;
     const response = await this.client.messages.create({
       model: this.model,
-      max_tokens: 4096,
+      // Thinking is always on for current models (Opus 5.5, Sonnet 5.5) and counts toward this cap.
+      max_tokens: 16000,
       tools: [
         {
           name: REVIEW_TOOL_NAME,
@@ -25,8 +26,10 @@ export class AnthropicProvider implements LLMProvider {
           input_schema: schema,
         },
       ],
-      tool_choice: { type: "tool", name: REVIEW_TOOL_NAME },
-      messages: [{ role: "user", content: buildReviewPrompt(input) }],
+      // Forced tool_choice ("tool"/"any") is a 400 on Opus 5.5 / Sonnet 5.5 / Fable 5.1 — use auto + an explicit
+      // instruction. A reply without the tool call still fails loudly below (LlmParseError → retried).
+      tool_choice: { type: "auto" },
+      messages: [{ role: "user", content: `${buildReviewPrompt(input)}\n\nSubmit your review by calling the ${REVIEW_TOOL_NAME} tool exactly once.` }],
     });
 
     const toolUse = response.content.find((block) => block.type === "tool_use");

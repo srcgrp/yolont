@@ -43,6 +43,21 @@ export function createLlmProvider(env: LlmEnv): LLMProvider {
   return withToneSanitizer(createRawLlmProvider(env));
 }
 
+/** A saved LLM profile (see local/config). openai-compatible covers OpenCode Zen, OpenRouter, OpenAI, any /v1 gateway. */
+export interface LlmProfileSpec {
+  provider: "anthropic" | "openai-compatible" | "ollama";
+  model: string;
+  baseUrl?: string;
+}
+
+export function createProviderFromProfile(profile: LlmProfileSpec, apiKey: string | undefined): LLMProvider {
+  if (profile.provider === "ollama") return withToneSanitizer(new OllamaProvider({ baseUrl: profile.baseUrl ?? "http://localhost:11434", model: profile.model }));
+  if (!apiKey) throw new Error(`No API key for this ${profile.provider} profile.`);
+  if (profile.provider === "anthropic") return withToneSanitizer(new AnthropicProvider({ apiKey, model: profile.model }));
+  if (!profile.baseUrl) throw new Error("An openai-compatible profile needs a base URL (the gateway's /v1 URL).");
+  return withToneSanitizer(new OpenCodeZenProvider({ apiKey, model: profile.model, baseUrl: profile.baseUrl }));
+}
+
 function createRawLlmProvider(env: LlmEnv): LLMProvider {
   if (env.ANTHROPIC_API_KEY) {
     return new AnthropicProvider({ apiKey: env.ANTHROPIC_API_KEY, model: env.ANTHROPIC_MODEL });

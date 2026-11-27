@@ -1,0 +1,373 @@
+import { execFileSync } from "node:child_process";
+import { intro, isCancel, log, note, outro, password, select, spinner, text } from "@clack/prompts";
+import pc from "picocolors";
+import { changeLabel, createForge, parseGitAddress, probeForgeType, type ForgeClient, type ForgeType, type GitAddress } from "../../src/forge/index.js";
+import { configFilledKeys, forgeUrl, LLM_ENV_KEYS, loadConfig, reapplyConfigToEnv, saveConfig, type LlmProfile } from "../config/config.js";
+import { getSecret, maskSecret, secretBackend, setSecret } from "../config/secrets.js";
+import { forgeToken } from "../forge.js";
+import { DEFAULT_RUBRIC_PATH } from "../paths.js";
+import { runInteractiveReview } from "../review/interactiveReview.js";
+import { currentWeights, missingSteps, normalizeWeights, presetFits, saveWeights, testForge, testLlmProfile, tokenHelpUrl, WEIGHT_PRESETS, type Step } from "./state.js";
+
+class Cancelled extends Error {}
+
+/** Unwraps a clack answer; Ctrl-C anywhere ends the wizard cleanly. */
+async function ask<T>(prompt: Promise<T | symbol>): Promise<T> {
+  const v = await prompt;
+  if (isCancel(v)) throw new Cancelled();
+  return v as T;
+}
+
+const sum = (w: Record<string, number>) => Object.values(w).reduce((a, b) => a + b, 0);
+
+function originAddress(): string | undefined {
+  try {
+    return execFileSync("git", ["remote", "get-url", "origin"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const gitlabBases = () => loadConfig().forges.filter((f) => f.type === "gitlab" && f.url).map(forgeUrl);
+
+export interface SetupOptions {
+  /** MR/PR URL or git address; defaults to this checkout's origin. */
+  address?: string;
+  /** Only these steps, each shown as keep/change (`setup --step`). Default: whatever is missing. */
+  steps?: Step[];
+  /** `setup` with no --step: walk every step as keep/change. */
+  all?: boolean;
+  /** Finish with the review picker (bare `ethos`). */
+  review?: boolean;
+}
+
+/**
+ * `ethos` / `ethos setup`. Bare `ethos` asks only for what's missing, then picks a PR to
+ * review, so a configured machine goes straight to the picker. Every step shows the saved
+ * value first, so re-running is cheap.
+ */
+export async function runSetup(opts: SetupOptions): Promise<void> {
+  intro(opts.review ? "Ethos" : "Ethos setup");
+  try {
+    const forceAll = !!opts.all;
+    const wants = (s: Step, missing: Step[]) => forceAll || opts.steps?.includes(s) || (!opts.steps && missing.includes(s));
+
+    // LLM profiles are global: `setup --step llm` needs no project, so don't make it touch the forge.
+    const needsProject = opts.review || forceAll || !opts.steps || opts.steps.includes("forge") || opts.steps.includes("weights");
+    if (!needsProject) {
+      await llmStep(true);
+      outro("Setup saved.");
+      return;
+    }
+
+    const raw = opts.address ?? originAddress();
+    let address = parseAddress(raw);
+    const missing = missingSteps({ host: address?.host, projectPath: address?.projectPath });
+    const { forge, address: addr } = await forgeStep(address, raw, wants("forge", missing) || !address);
+    address = addr;
+
+    const missingNow = missingSteps({ host: address.host, projectPath: address.projectPath });
+    if (wants("llm", missingNow)) await llmStep(forceAll || !!opts.steps?.includes("llm"));
+    if (wants("weights", missingNow)) await weightsStep(address.host, address.projectPath, forceAll || !!opts.steps?.includes("weights"));
+
+    if (!opts.review) {
+      outro("Setup saved.");
+      return;
+    }
+    const mrIid = address.ref?.number ?? (await pickChange(forge, address.projectPath));
+    if (mrIid === null) {
+      outro("Nothing to review.");
+      return;
+    }
+    await runInteractiveReview({ forge, project: address.projectPath, mrIid });
+  } catch (err) {
+    if (err instanceof Cancelled) {
+      outro("Cancelled.");
+      return;
+    }
+    throw err;
+  }
+}
+
+function parseAddress(s: string | undefined): GitAddress | null {
+  if (!s?.trim()) return null;
+  // "github.com/owner/repo" pasted without a scheme
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(s.trim()) || s.includes("@") ? s : `https://${s.trim()}`;
+  return parseGitAddress(withScheme, gitlabBases());
+}
+
+// ---- step 1: forge ----
+
+async function forgeStep(detected: GitAddress | null, raw: string | undefined, change: boolean): Promise<{ forge: ForgeClient; address: GitAddress }> {
+  let address = detected;
+  let last = raw ?? "";
+  for (;;) {
+    if (!address || change) {
+      const input = await ask(
+        text({
+          message: "Git address or MR/PR URL",
+          placeholder: "https://github.com/owner/repo/pull/12  ·  git@gitlab.com:group/project.git",
+          initialValue: last,
+          validate: (v) => (parseAddress(v ?? "") ? undefined : "Not a git address or MR/PR URL"),
+        }),
+      );
+      last = input;
+      address = parseAddress(input)!;
+    }
+    const config = loadConfig();
+    const saved = config.forges.find((f) => f.host === address!.host);
+
+    let type: ForgeType | null = saved?.type ?? address.ref?.type ?? null;
+    if (!type) {
+      const s = spinner();
+      s.start(`Detecting what runs on ${address.host}`);
+      type = await probeForgeType(address.host);
+      s.stop(type ? `${address.host} is ${type === "github" ? "GitHub" : "GitLab"}` : `Couldn't tell what ${address.host} is`);
+      type ??= await ask(select<ForgeType>({ message: `Is ${address.host} GitLab or GitHub?`, options: [{ value: "gitlab", label: "GitLab" }, { value: "github", label: "GitHub" }] }));
+    }
+
+    let token = forgeToken(address.host, type);
+    let isNew = false;
+    if (token && change) {
+      const keep = await ask(select({ message: `Token for ${address.host}`, options: [{ value: true, label: `Keep ${maskSecret(token)}` }, { value: false, label: "Enter a new one" }] }));
+      if (!keep) token = undefined;
+    }
+    if (!token) {
+      note(`${tokenHelpUrl(type, address.host, saved ? forgeUrl(saved) : undefined)}\n${type === "github" ? "Scope: repo (or fine-grained: Pull requests + Issues read/write, Contents + Actions read)" : "Scope: api"}`, "Create a token");
+      token = (await ask(password({ message: `Token for ${address.host}`, validate: (v) => (v?.trim() ? undefined : "Required") }))).trim();
+      isNew = true;
+    }
+
+    const forge = createForge({ type, host: address.host, url: saved ? forgeUrl(saved) : undefined, token });
+    const s = spinner();
+    s.start(`Checking access to ${address.projectPath}`);
+    try {
+      const ok = await testForge(forge, address.projectPath);
+      s.stop(`Signed in as ${pc.bold(ok.username)} · ${ok.pathWithNamespace}`);
+    } catch (err) {
+      s.stop(pc.red(`Check failed: ${(err as Error).message}`));
+      const next = await ask(
+        select({
+          message: "What now?",
+          options: [
+            { value: "retry", label: "Enter a different address or token" },
+            { value: "save", label: "Save anyway (e.g. VPN is down right now)" },
+          ],
+        }),
+      );
+      if (next === "retry") {
+        change = true;
+        continue;
+      }
+    }
+
+    if (isNew) setSecret(`forge:${address.host}`, token);
+    if (!saved) config.forges.push({ host: address.host, type });
+    config.defaultForge ??= address.host;
+    saveConfig(config);
+    if (isNew) log.success(`Token saved to ${secretBackend()}.`);
+    return { forge, address };
+  }
+}
+
+// ---- step 4: LLM profile ----
+
+interface ProviderPreset {
+  label: string;
+  provider: LlmProfile["provider"];
+  name: string;
+  baseUrl?: string;
+  model?: string;
+  hint?: string;
+}
+
+// Models aren't guessed for gateways whose catalog we don't track — the user types the id.
+const PROVIDER_PRESETS: ProviderPreset[] = [
+  { label: "Anthropic (Claude API)", provider: "anthropic", name: "anthropic", model: "claude-opus-5-5", hint: "or claude-sonnet-5-5 — cheaper" },
+  { label: "OpenCode Zen", provider: "openai-compatible", name: "opencode-zen", baseUrl: "https://opencode.ai/zen/v1", model: "deepseek-v4-flash-free", hint: "has a free tier" },
+  { label: "OpenRouter", provider: "openai-compatible", name: "openrouter", baseUrl: "https://openrouter.ai/api/v1" },
+  { label: "OpenAI", provider: "openai-compatible", name: "openai", baseUrl: "https://api.openai.com/v1" },
+  { label: "Other OpenAI-compatible gateway", provider: "openai-compatible", name: "gateway" },
+  { label: "Ollama (local, offline)", provider: "ollama", name: "ollama", baseUrl: "http://localhost:11434", model: "qwen2.5-coder", hint: "no key" },
+];
+
+async function llmStep(change: boolean): Promise<void> {
+  const config = loadConfig();
+  const shellKey = LLM_ENV_KEYS.find((k) => process.env[k] && !configFilledKeys().includes(k));
+  if (shellKey) log.warn(`${shellKey} is set in your shell — it overrides the saved LLM profile.`);
+
+  if (config.llmProfiles.length > 0) {
+    const choice = await ask(
+      select({
+        message: "LLM for reviews",
+        initialValue: config.defaultLlmProfile ?? config.llmProfiles[0]!.name,
+        options: [
+          ...config.llmProfiles.map((p) => ({
+            value: p.name,
+            label: `${p.name} · ${p.model}`,
+            hint: `${p.provider}${p.name === config.defaultLlmProfile ? " · current" : ""}${p.provider !== "ollama" && !getSecret(`llm:${p.name}`) ? " · no key!" : ""}`,
+          })),
+          { value: "__add", label: "Add a new one" },
+        ],
+      }),
+    );
+    if (choice !== "__add") {
+      const profile = config.llmProfiles.find((p) => p.name === choice)!;
+      if (profile.provider !== "ollama" && !getSecret(`llm:${choice}`)) {
+        const key = (await ask(password({ message: `API key for '${choice}' (none saved)`, validate: (v) => (v?.trim() ? undefined : "Required") }))).trim();
+        await testOrConfirm(profile, key);
+        setSecret(`llm:${choice}`, key);
+      }
+      config.defaultLlmProfile = choice;
+      saveConfig(config);
+      reapplyConfigToEnv();
+      if (change) log.success(`Using '${choice}'.`);
+      return;
+    }
+  }
+
+  const preset = await ask(select({ message: "LLM provider", options: PROVIDER_PRESETS.map((p, i) => ({ value: i, label: p.label, hint: p.hint })) })).then((i) => PROVIDER_PRESETS[i]!);
+  let baseUrl = preset.baseUrl;
+  let model = preset.model;
+  let key: string | undefined;
+  for (;;) {
+    if (preset.provider !== "anthropic" && (!preset.baseUrl || preset.provider === "ollama")) {
+      baseUrl = await ask(text({ message: "Base URL", placeholder: "https://gateway.example.com/v1", initialValue: baseUrl ?? "", validate: (v) => (/^https?:\/\/\S+$/.test(v ?? "") ? undefined : "An http(s) URL") }));
+    }
+    model = await ask(text({ message: "Model id", initialValue: model ?? "", validate: (v) => (v?.trim() ? undefined : "Required") }));
+    if (preset.provider !== "ollama") {
+      key = (await ask(password({ message: `API key for ${preset.label}`, validate: (v) => (v?.trim() ? undefined : "Required") }))).trim();
+    }
+
+    const s = spinner();
+    s.start(`Test call to ${model}`);
+    try {
+      await testLlmProfile({ provider: preset.provider, model, baseUrl }, key);
+      s.stop(`${model} answered in the review format.`);
+      break;
+    } catch (err) {
+      s.stop(pc.red(`Test failed: ${(err as Error).message}`));
+      const next = await ask(select({ message: "What now?", options: [{ value: "retry", label: "Change model / URL / key" }, { value: "save", label: "Save anyway" }] }));
+      if (next === "save") break;
+    }
+  }
+
+  const fresh = loadConfig();
+  const taken = new Set(fresh.llmProfiles.map((p) => p.name));
+  const name = await ask(
+    text({
+      message: "Name this profile",
+      initialValue: taken.has(preset.name) ? `${preset.name}-${model.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}` : preset.name,
+      validate: (v) => (/^[a-z0-9][a-z0-9._-]*$/i.test(v ?? "") ? undefined : "Letters, digits, . _ -"),
+    }),
+  );
+  fresh.llmProfiles = [...fresh.llmProfiles.filter((p) => p.name !== name), { name, provider: preset.provider, model, ...(baseUrl && { baseUrl }) }];
+  fresh.defaultLlmProfile = name;
+  saveConfig(fresh);
+  if (key) setSecret(`llm:${name}`, key);
+  reapplyConfigToEnv();
+  log.success(`Profile '${name}' saved and set as default${key ? ` (key in ${secretBackend()})` : ""}.`);
+}
+
+/** Test a saved profile's new key; on failure the user can still save it. */
+async function testOrConfirm(profile: Pick<LlmProfile, "provider" | "model" | "baseUrl">, key: string): Promise<void> {
+  const s = spinner();
+  s.start(`Test call to ${profile.model}`);
+  try {
+    await testLlmProfile(profile, key);
+    s.stop(`${profile.model} answered in the review format.`);
+  } catch (err) {
+    s.stop(pc.red(`Test failed: ${(err as Error).message}`));
+    if (!(await ask(select({ message: "Save the key anyway?", options: [{ value: true, label: "Yes" }, { value: false, label: "No, cancel" }] })))) throw new Cancelled();
+  }
+}
+
+// ---- step 5: weights ----
+
+async function weightsStep(host: string, path: string, change: boolean): Promise<void> {
+  const cur = currentWeights(host, path);
+  const names = Object.keys(cur.weights);
+  if (cur.fromRepo) {
+    log.info(`Weights come from the repo's ${cur.rubricPath} — change them there (it's what CI uses too).`);
+    return;
+  }
+  note(names.map((n) => `${n.padEnd(18)} ${String(cur.weights[n]).padStart(3)}`).join("\n") + `\n${"total".padEnd(18)} ${String(sum(cur.weights)).padStart(3)}`, "Category weights");
+
+  const presets = Object.entries(WEIGHT_PRESETS).filter(([, p]) => presetFits(p.weights, names));
+  const choice = await ask(
+    select({
+      message: "Weights for this project",
+      options: [
+        { value: "__keep", label: change ? "Keep these" : "Use these" },
+        ...presets.map(([id, p]) => ({ value: id, label: p.label, hint: names.map((n) => p.weights[n]).join("/") })),
+        { value: "__custom", label: "Custom" },
+      ],
+    }),
+  );
+
+  if (choice === "__keep") {
+    // Built-in rubric: remember the answer so it isn't asked again. Own rubric.yml: nothing to change.
+    if (cur.rubricPath === DEFAULT_RUBRIC_PATH) saveWeights(host, path, null);
+    log.success(cur.rubricPath === DEFAULT_RUBRIC_PATH ? "Using the built-in weights for this project." : "Weights unchanged.");
+    return;
+  }
+  const weights = choice === "__custom" ? await customWeights(cur.weights) : { ...WEIGHT_PRESETS[choice]!.weights };
+  const out = saveWeights(host, path, weights);
+  log.success(`Saved ${out}`);
+}
+
+async function customWeights(start: Record<string, number>): Promise<Record<string, number>> {
+  for (;;) {
+    const w: Record<string, number> = {};
+    for (const [name, value] of Object.entries(start)) {
+      const others = sum(w);
+      const v = await ask(
+        text({
+          message: `${name}  ${pc.dim(`(so far ${others}, ${100 - others} left)`)}`,
+          initialValue: String(value),
+          validate: (s) => (/^\d+$/.test(s ?? "") && Number(s) <= 100 ? undefined : "Whole number 0–100"),
+        }),
+      );
+      w[name] = Number(v);
+    }
+    const total = sum(w);
+    if (total === 100) return w;
+    const scaled = normalizeWeights(w);
+    const next = await ask(
+      select({
+        message: `Total is ${total}, not 100`,
+        options: [
+          { value: "normalize", label: "Scale to 100", hint: Object.entries(scaled).map(([k, v]) => `${k} ${v}`).join(", ") },
+          { value: "again", label: "Enter again" },
+        ],
+      }),
+    );
+    if (next === "normalize") return scaled;
+    start = w;
+  }
+}
+
+// ---- step 6: review picker ----
+
+async function pickChange(forge: ForgeClient, projectPath: string): Promise<number | null> {
+  const s = spinner();
+  s.start("Loading open changes");
+  const open = await forge.listProjectMergeRequests(projectPath, { state: "opened", maxPages: 1 }).catch((err: Error) => {
+    s.stop(pc.red(`Could not list: ${err.message}`));
+    return null;
+  });
+  if (open) s.stop(`${open.length} open`);
+  const choice = await ask(
+    select({
+      message: "Review which?",
+      options: [
+        ...(open ?? []).slice(0, 30).map((m) => ({ value: m.iid, label: `${changeLabel(forge.type, m.iid)} ${m.title}`, hint: m.authorUsername })),
+        { value: -1, label: "Enter a number" },
+        { value: 0, label: "Exit" },
+      ],
+    }),
+  );
+  if (choice === 0) return null;
+  if (choice > 0) return choice;
+  return Number(await ask(text({ message: "MR/PR number", validate: (v) => (/^\d+$/.test(v ?? "") ? undefined : "A number") })));
+}

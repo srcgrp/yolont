@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { applyConfigToEnv, loadConfig, saveConfig, type EthosConfig } from "./config.js";
+import { applyConfigToEnv, loadConfig, reapplyConfigToEnv, saveConfig, type EthosConfig } from "./config.js";
 import { importEnv } from "./importEnv.js";
 
 const empty = (): EthosConfig => loadConfig("/nonexistent/config.yaml");
@@ -73,6 +73,19 @@ describe("secrets file fallback", () => {
 
     vi.stubEnv("ETHOS_PASSPHRASE", "wrong");
     expect(() => s.getSecret("forge:h")).toThrow(/wrong ETHOS_PASSPHRASE/);
+    (await import("node:fs")).rmSync(s.CREDENTIALS_PATH); // later tests read secrets without a passphrase
     vi.unstubAllEnvs();
+  });
+});
+
+describe("reapplyConfigToEnv", () => {
+  it("replaces only what config filled, never shell-set vars", async () => {
+    const env: NodeJS.ProcessEnv = { JEV_MODEL: "from-shell" };
+    applyConfigToEnv({ forges: [], llmProfiles: [{ name: "a", provider: "ollama", model: "m1" }], defaultLlmProfile: "a", jev: { model: "cfg" } }, env);
+    expect(env.OLLAMA_MODEL).toBe("m1");
+    const filled = reapplyConfigToEnv(env); // reloads the (empty) on-disk config
+    expect(env.JEV_MODEL).toBe("from-shell");
+    expect(env.OLLAMA_MODEL).toBeUndefined();
+    expect(filled).not.toContain("JEV_MODEL");
   });
 });

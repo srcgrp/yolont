@@ -1,15 +1,7 @@
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-
-// Own config dir: the shared test sandbox gets an encrypted credentials.json from config.test.ts.
-// Set before the imports below, which read it at module load.
-process.env.ETHOS_CONFIG_DIR = mkdtempSync(join(tmpdir(), "ethos-forge-test-"));
-process.env.ETHOS_NO_KEYCHAIN = "1"; // never touch the real keychain from tests
-const { loadConfig } = await import("./config/config.js");
-const { setSecret } = await import("./config/secrets.js");
-const { forgeFor } = await import("./forge.js");
+import { loadConfig } from "./config/config.js";
+import { setSecret } from "./config/secrets.js";
+import { forgeFor } from "./forge.js";
 
 describe("forgeFor token binding", () => {
   const env = { CI_SERVER_URL: "https://git.corp.test", GITLAB_API_TOKEN: "glpat-corp", GITHUB_TOKEN: "ghp-x" };

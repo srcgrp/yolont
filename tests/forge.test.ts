@@ -133,3 +133,40 @@ describe("GitHubForge", () => {
     expect(normalizeConclusion("in_progress", null)).toBe("in_progress");
   });
 });
+
+import { parseGitAddress, probeForgeType } from "../src/forge/index.js";
+
+describe("parseGitAddress", () => {
+  it("handles remotes in every shape git prints", () => {
+    expect(parseGitAddress("git@gitlab.com:group/sub/proj.git")).toEqual({ host: "gitlab.com", projectPath: "group/sub/proj" });
+    expect(parseGitAddress("ssh://git@git.corp.io:2222/g/p.git")).toEqual({ host: "git.corp.io", projectPath: "g/p" });
+    expect(parseGitAddress("https://github.com/Owner/Repo.git")).toEqual({ host: "github.com", projectPath: "Owner/Repo" });
+    expect(parseGitAddress("https://git.corp.io:8443/g/p/-/tree/main")).toEqual({ host: "git.corp.io:8443", projectPath: "g/p" });
+    expect(parseGitAddress("https://host/gitlab/g/p", ["https://host/gitlab"])?.projectPath).toBe("g/p");
+  });
+
+  it("keeps the change ref for MR/PR URLs", () => {
+    expect(parseGitAddress("https://github.com/o/r/pull/9")?.ref?.number).toBe(9);
+  });
+
+  it("rejects junk", () => {
+    expect(parseGitAddress("hello")).toBeNull();
+    expect(parseGitAddress("https://github.com/onlyowner")).toBeNull();
+  });
+});
+
+describe("probeForgeType", () => {
+  const json = (status: number) => new Response("{}", { status, headers: { "content-type": "application/json" } });
+  it("detects GitLab by /api/v4/version, even when it says 401", async () => {
+    const f = (async (u: string) => (u.endsWith("/api/v4/version") ? json(401) : json(404))) as unknown as typeof fetch;
+    expect(await probeForgeType("git.corp.io", f)).toBe("gitlab");
+  });
+  it("detects GitHub Enterprise by /api/v3/meta", async () => {
+    const f = (async (u: string) => (u.endsWith("/api/v3/meta") ? json(200) : new Response("<html>", { status: 404 }))) as unknown as typeof fetch;
+    expect(await probeForgeType("ghe.corp.io", f)).toBe("github");
+  });
+  it("returns null when unreachable", async () => {
+    const f = (async () => Promise.reject(new Error("ENOTFOUND"))) as unknown as typeof fetch;
+    expect(await probeForgeType("nowhere.test", f)).toBeNull();
+  });
+});
