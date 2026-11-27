@@ -2,7 +2,7 @@ import fastifyStatic from "@fastify/static";
 import Fastify from "fastify";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { GitlabClient } from "../../src/gitlab/client.js";
+import type { ForgeClient } from "../../src/forge/types.js";
 import { openDb } from "../db/client.js";
 import {
   addFindingTag,
@@ -54,14 +54,13 @@ const WEB_DIST = join(__dirname, "web", "dist");
 
 export interface DashboardOptions {
   port?: number;
-  /** Enables posting vote/tag decisions back to GitLab finding threads. */
-  gitlab?: { host: string; token: string };
+  /** Client for a finding's forge host — enables posting vote/tag decisions back to its thread. */
+  forgeFor?: (host: string) => ForgeClient;
 }
 
 export async function startDashboard(opts: DashboardOptions = {}): Promise<void> {
   const db = openDb();
   const app = Fastify({ logger: false });
-  const gitlab = opts.gitlab ? new GitlabClient(opts.gitlab) : null;
 
   const currentVote = (findingId: number): Vote =>
     (db.prepare(`SELECT vote FROM finding_votes WHERE finding_id = ?`).get(findingId) as { vote: Vote } | undefined)?.vote ?? null;
@@ -69,9 +68,9 @@ export async function startDashboard(opts: DashboardOptions = {}): Promise<void>
   /** DB change is already committed; `?sync=1` mirrors it to the finding's GitLab thread. */
   async function maybeSync(findingId: number, prevVote: Vote, sync: string | undefined) {
     if (sync !== "1") return { ok: true, synced: false };
-    if (!gitlab) return { ok: true, synced: false, error: "GitLab not configured — set CI_SERVER_URL and GITLAB_API_TOKEN" };
-    const result = await syncFindingDecision(db, gitlab, findingId, prevVote);
-    if (result.error) console.error(`[dashboard] GitLab sync failed for finding ${findingId}: ${result.error}`);
+    if (!opts.forgeFor) return { ok: true, synced: false, error: "No git host configured" };
+    const result = await syncFindingDecision(db, opts.forgeFor, findingId, prevVote);
+    if (result.error) console.error(`[dashboard] forge sync failed for finding ${findingId}: ${result.error}`);
     return { ok: true, ...result };
   }
 

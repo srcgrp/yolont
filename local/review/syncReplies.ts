@@ -1,12 +1,11 @@
-import { GitlabClient } from "../../src/gitlab/client.js";
+import { changeLabel, type ForgeClient, type ProjectRef } from "../../src/forge/types.js";
 import { openDb } from "../db/client.js";
 import { findProjectId, getMergeRequestByProjectAndIid, insertFindingResponse, listFindingDiscussionsForMr } from "../db/repo.js";
 
 export interface SyncRepliesOptions {
-  projectId: number;
+  forge: ForgeClient;
+  project: ProjectRef;
   mrIid: number;
-  gitlabHost: string;
-  gitlabToken: string;
 }
 
 /**
@@ -16,12 +15,14 @@ export interface SyncRepliesOptions {
  */
 export async function runSyncReplies(opts: SyncRepliesOptions): Promise<void> {
   const db = openDb();
-  const client = new GitlabClient({ host: opts.gitlabHost, token: opts.gitlabToken });
+  const client = opts.forge;
+  // A path ("owner/repo") from a URL must become the numeric id the DB is keyed by.
+  const forgeId = typeof opts.project === "number" || /^\d+$/.test(opts.project) ? opts.project : (await client.getProject(opts.project)).id;
 
-  const dbProjectId = findProjectId(db, opts.gitlabHost, opts.projectId);
+  const dbProjectId = findProjectId(db, client.host, forgeId);
   const mrRow = dbProjectId === undefined ? undefined : getMergeRequestByProjectAndIid(db, dbProjectId, opts.mrIid);
   if (!mrRow) {
-    throw new Error(`No tracked findings for project ${opts.projectId} MR !${opts.mrIid} — run 'review' and post to GitLab first.`);
+    throw new Error(`No tracked findings for ${client.host} project ${opts.project} ${changeLabel(client.type, opts.mrIid)} — run 'review' and post it first.`);
   }
 
   const trackedDiscussions = listFindingDiscussionsForMr(db, mrRow.id);
@@ -32,7 +33,7 @@ export async function runSyncReplies(opts: SyncRepliesOptions): Promise<void> {
   }
 
   const me = await client.getCurrentUser();
-  const threads = await client.listMrDiscussionThreads(opts.projectId, opts.mrIid);
+  const threads = await client.listMrDiscussionThreads(forgeId, opts.mrIid);
   const threadsById = new Map(threads.map((t) => [t.discussionId, t.notes]));
 
   let newReplies = 0;

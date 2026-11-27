@@ -1,4 +1,4 @@
-import { PR_SCORE_MARKER } from "../gitlab/client.js";
+import { PR_SCORE_MARKER, type ForgeType } from "../forge/types.js";
 import type { HistoryTrend } from "../history/summarize.js";
 import type { AuthorHistoryRecord } from "../history/types.js";
 import type { Finding, ScoredCategory } from "../scoring/types.js";
@@ -13,6 +13,8 @@ export interface RenderInput {
   omittedFiles?: string[];
   categories: ScoredCategory[];
   projectWebUrl: string;
+  /** File-link shape: GitLab `/-/blob/`, GitHub `/blob/`. Default gitlab. */
+  forge?: ForgeType;
   sha: string;
   trend: HistoryTrend;
   record: AuthorHistoryRecord;
@@ -73,7 +75,7 @@ export function renderComment(input: RenderInput): string {
   if (allFindings.length > 0) {
     lines.push("### Top findings");
     for (const f of allFindings) {
-      const location = f.file ? ` (${linkToFile(input.projectWebUrl, input.sha, f.file, f.line)})` : "";
+      const location = f.file ? ` (${linkToFile(input.projectWebUrl, input.forge ?? "gitlab", input.sha, f.file, f.line)})` : "";
       const issue = escapeHtml(f.issue);
       const suggestion = f.suggestion ? ` — _${escapeHtml(f.suggestion)}_` : "";
       lines.push(`- **[${f.severity}/${f.category}]** ${issue}${location}${suggestion}`);
@@ -169,8 +171,8 @@ export function renderSecretsScanFailedComment(errorMessage: string): string {
   );
 }
 
-function linkToFile(projectWebUrl: string, sha: string, file: string, line?: number): string {
-  const url = `${projectWebUrl.replace(/\/$/, "")}/-/blob/${sha}/${encodeURI(file)}`;
+function linkToFile(projectWebUrl: string, forge: ForgeType, sha: string, file: string, line?: number): string {
+  const url = `${projectWebUrl.replace(/\/$/, "")}/${forge === "github" ? "blob" : "-/blob"}/${sha}/${encodeURI(file)}`;
   const label = escapeHtml(file);
   return line ? `[${label}:${line}](${url}#L${line})` : `[${label}](${url})`;
 }

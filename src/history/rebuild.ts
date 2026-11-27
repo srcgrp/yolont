@@ -1,5 +1,5 @@
 import { JSON_DATA_END, JSON_DATA_START } from "../comment/render.js";
-import type { GitlabClient } from "../gitlab/client.js";
+import type { ForgeClient } from "../forge/types.js";
 import { HISTORY_CAP, type AuthorHistory, type AuthorHistoryRecord } from "./types.js";
 
 // Matches the exact markers render.ts wraps the JSON payload in — deliberately not a bare
@@ -29,7 +29,7 @@ export function extractEmbeddedRecord(noteBody: string): AuthorHistoryRecord | n
  * every run.
  */
 export async function rebuildAuthorHistoryFromGitlab(
-  client: GitlabClient,
+  client: ForgeClient,
   author: string,
   mrScanLimit = 20,
 ): Promise<AuthorHistory> {

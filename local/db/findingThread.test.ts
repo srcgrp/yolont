@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { openDb } from "./client.js";
-import type { GitlabClient } from "../../src/gitlab/client.js";
+import type { ForgeClient } from "../../src/forge/types.js";
 import { syncFindingDecision } from "../review/syncDecision.js";
 import { addFindingTag, deleteFindingVote, getFindingThread, removeFindingTag, upsertFindingVote } from "./repo.js";
 
@@ -62,7 +62,7 @@ describe("GitLab decision sync", () => {
       deleteDiscussionReply: async (_p: number, _m: number, _d: string, noteId: number) => void calls.push(`delete ${noteId}`),
       resolveDiscussion: async (_p: number, _m: number, _d: string, resolved: boolean) => void calls.push(`resolve ${resolved}`),
     };
-    return { calls, client: client as unknown as GitlabClient };
+    return { calls, client: client as unknown as ForgeClient };
   }
 
   it("posts once, edits in place, resolves on 👎, reopens and deletes on undo", async () => {
@@ -70,13 +70,13 @@ describe("GitLab decision sync", () => {
     const { calls, client } = fakeClient();
 
     upsertFindingVote(db, 1, { vote: "down", note: "fair", adjustScore: false });
-    expect(await syncFindingDecision(db, client, 1, null)).toEqual({ synced: true });
+    expect(await syncFindingDecision(db, (host) => (expect(host).toBe("gl.test"), client), 1, null)).toEqual({ synced: true });
     addFindingTag(db, 1, "security");
-    await syncFindingDecision(db, client, 1, "down");
+    await syncFindingDecision(db, () => client, 1, "down");
     deleteFindingVote(db, 1);
-    await syncFindingDecision(db, client, 1, "down");
+    await syncFindingDecision(db, () => client, 1, "down");
     removeFindingTag(db, 1, "security");
-    await syncFindingDecision(db, client, 1, null);
+    await syncFindingDecision(db, () => client, 1, null);
 
     expect(calls).toEqual([
       "add: ↩️ **Finding withdrawn — the contributor was right.** fair",
@@ -93,11 +93,11 @@ describe("GitLab decision sync", () => {
     const db = seed();
     db.exec(`INSERT INTO findings (id, merge_request_id, severity, issue) VALUES (2, 1, 'minor', 'no thread')`);
     const { client } = fakeClient();
-    expect(await syncFindingDecision(db, client, 2, null)).toEqual({ synced: false });
+    expect(await syncFindingDecision(db, () => client, 2, null)).toEqual({ synced: false });
 
     addFindingTag(db, 1, "style");
-    const failing = { upsertDiscussionReply: async () => Promise.reject(new Error("403 Forbidden")) } as unknown as GitlabClient;
-    expect(await syncFindingDecision(db, failing, 1, null)).toEqual({ synced: false, error: "403 Forbidden" });
+    const failing = { upsertDiscussionReply: async () => Promise.reject(new Error("403 Forbidden")) } as unknown as ForgeClient;
+    expect(await syncFindingDecision(db, () => failing, 1, null)).toEqual({ synced: false, error: "403 Forbidden" });
     const row = db.prepare(`SELECT decision_sync_error FROM finding_discussions WHERE id = 1`).get() as { decision_sync_error: string };
     expect(row.decision_sync_error).toBe("403 Forbidden");
   });
@@ -114,11 +114,11 @@ describe("GitLab decision sync", () => {
         }
         return (client as unknown as { resolveDiscussion: (...a: typeof args) => Promise<void> }).resolveDiscussion(...args);
       },
-    }) as GitlabClient;
+    }) as ForgeClient;
 
     upsertFindingVote(db, 1, { vote: "down", note: "fair", adjustScore: false });
-    expect((await syncFindingDecision(db, flaky, 1, null)).error).toBe("cannot resolve");
-    expect(await syncFindingDecision(db, flaky, 1, "down")).toEqual({ synced: true });
+    expect((await syncFindingDecision(db, () => flaky, 1, null)).error).toBe("cannot resolve");
+    expect(await syncFindingDecision(db, () => flaky, 1, "down")).toEqual({ synced: true });
     expect(calls.filter((c) => c.startsWith("add")).length).toBe(1);
     expect(calls.at(-2)).toMatch(/^edit 500:/);
   });

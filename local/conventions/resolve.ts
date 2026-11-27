@@ -43,6 +43,12 @@ export function repoEthosDir(pathWithNamespace: string, cwd = process.cwd()): st
   return existsSync(dir) ? dir : null;
 }
 
+/** cwd is a checkout of this project (origin matches) with `sha` checked out at HEAD. */
+export function isCheckoutOf(pathWithNamespace: string, sha: string, cwd = process.cwd()): boolean {
+  const origin = git(["-C", cwd, "remote", "get-url", "origin"]);
+  return !!origin && remoteProjectPath(origin) === pathWithNamespace.toLowerCase() && git(["-C", cwd, "rev-parse", "HEAD"]) === sha;
+}
+
 export interface ProjectFiles {
   /** Where this project's files are written (user config dir). */
   dir: string;

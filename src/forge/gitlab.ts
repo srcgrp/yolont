@@ -1,56 +1,7 @@
 import { Gitlab } from "@gitbeaker/rest";
 
-// Stable contract, not branding: existing MR comments are found (and updated, and mined for
-// author history) by this exact string. Renaming it would orphan every past comment.
-export const PR_SCORE_MARKER = "<!-- pr-score:v1 -->";
-
-/** Added to an MR once a score is posted, so the GitLab MR list can filter reviewed vs not. */
-export const PR_SCORE_LABEL = "llm-reviewed";
-
-export interface MrMetadata {
-  projectId: number;
-  iid: number;
-  title: string;
-  description: string;
-  authorUsername: string;
-  draft: boolean;
-  labels: string[];
-  targetBranch: string;
-  sourceBranch: string;
-  sha: string;
-  webUrl: string;
-  diffRefs: { baseSha: string; startSha: string; headSha: string };
-}
-
-export interface JobSummary {
-  name: string;
-  status: string;
-  coverage: number | null;
-}
-
-export interface PastMrNote {
-  mrIid: number;
-  body: string;
-  createdAt: string;
-}
-
-export interface ProjectMrSummary {
-  iid: number;
-  authorUsername: string;
-  sha: string;
-  title: string;
-  mergedAt: string | null;
-}
-
-export interface DiscussionComment {
-  id: number;
-  authorUsername: string;
-  body: string;
-  system: boolean;
-  createdAt: string;
-  file?: string;
-  line?: number;
-}
+import type { DiscussionComment, FindingPosition, ForgeClient, ForgeProject, JobSummary, MrMetadata, PastMrNote, ProjectMrSummary, ProjectRef } from "./types.js";
+import { PR_SCORE_LABEL, PR_SCORE_MARKER } from "./types.js";
 
 interface DiscussionNotePosition {
   new_path?: string;
@@ -59,14 +10,18 @@ interface DiscussionNotePosition {
   old_line?: string;
 }
 
-export class GitlabClient {
+export class GitLabForge implements ForgeClient {
+  readonly type = "gitlab" as const;
+  readonly host: string;
   private api: Gitlab;
 
-  constructor(opts: { host: string; token: string }) {
-    this.api = new Gitlab({ host: opts.host, token: opts.token });
+  /** `url`: the instance base URL ("https://gitlab.com", "https://host/gitlab"). */
+  constructor(opts: { url: string; token: string }) {
+    this.host = new URL(opts.url).host.toLowerCase();
+    this.api = new Gitlab({ host: opts.url, token: opts.token });
   }
 
-  async getMergeRequest(projectId: number, mrIid: number): Promise<MrMetadata> {
+  async getMergeRequest(projectId: ProjectRef, mrIid: number): Promise<MrMetadata> {
     const mr = await this.api.MergeRequests.show(projectId, mrIid);
     return {
       projectId,
@@ -88,7 +43,7 @@ export class GitlabClient {
     };
   }
 
-  async upsertPrScoreNote(projectId: number, mrIid: number, body: string): Promise<void> {
+  async upsertPrScoreNote(projectId: ProjectRef, mrIid: number, body: string): Promise<void> {
     const notes = await this.api.MergeRequestNotes.all(projectId, mrIid);
     const existing = notes.find((n) => typeof n.body === "string" && n.body.includes(PR_SCORE_MARKER));
     if (existing) {
@@ -100,7 +55,7 @@ export class GitlabClient {
 
   /** Best-effort: `add_labels` keeps existing labels, and GitLab creates the project label on
    * first use. A token without label rights shouldn't fail an otherwise-posted review. */
-  async markReviewed(projectId: number, mrIid: number): Promise<boolean> {
+  async markReviewed(projectId: ProjectRef, mrIid: number): Promise<boolean> {
     try {
       await this.api.MergeRequests.edit(projectId, mrIid, { addLabels: PR_SCORE_LABEL });
       return true;
@@ -111,7 +66,7 @@ export class GitlabClient {
   }
 
   /** All notes on an MR that carry our marker, oldest first — used for history rebuild. */
-  async listPrScoreNotes(projectId: number, mrIid: number): Promise<PastMrNote[]> {
+  async listPrScoreNotes(projectId: ProjectRef, mrIid: number): Promise<PastMrNote[]> {
     const notes = await this.api.MergeRequestNotes.all(projectId, mrIid);
     return notes
       .filter((n) => typeof n.body === "string" && n.body.includes(PR_SCORE_MARKER))
@@ -119,7 +74,7 @@ export class GitlabClient {
   }
 
   /** Past MRs by this author across all projects the token can see, newest first. */
-  async listAuthorMergeRequests(authorUsername: string, limit = 20): Promise<{ projectId: number; iid: number }[]> {
+  async listAuthorMergeRequests(authorUsername: string, limit = 20): Promise<{ projectId: ProjectRef; iid: number }[]> {
     const mrs = await this.api.MergeRequests.all({
       authorUsername,
       scope: "all",
@@ -133,7 +88,7 @@ export class GitlabClient {
 
   /** Best-effort like getTestReportSummary: a bad/inaccessible pipeline ID degrades to "no
    * job data" (job:<name> categories excluded, per pipelineResults.ts), not a crash. */
-  async listPipelineJobs(projectId: number, pipelineId: number): Promise<JobSummary[]> {
+  async listPipelineJobs(projectId: ProjectRef, pipelineId: number): Promise<JobSummary[]> {
     try {
       const jobs = await this.api.Jobs.all(projectId, { pipelineId });
       return jobs.map((j) => ({
@@ -158,7 +113,7 @@ export class GitlabClient {
    * good enough for the diff-size count, gitleaks, and the LLM prompt, none of which
    * need real git plumbing, just the patch text.
    */
-  async getMrDiffText(projectId: number, mrIid: number): Promise<string> {
+  async getMrDiffText(projectId: ProjectRef, mrIid: number): Promise<string> {
     const diffs = await this.api.MergeRequests.allDiffs(projectId, mrIid);
     return diffs
       .map((d) => {
@@ -170,7 +125,7 @@ export class GitlabClient {
 
   /** All MRs in a project (not scoped to one author) — used by the local backfill/mining tool. */
   async listProjectMergeRequests(
-    projectId: number,
+    projectId: ProjectRef,
     opts: { state?: "merged" | "opened" | "closed" | "all"; maxPages?: number } = {},
   ): Promise<ProjectMrSummary[]> {
     const mrs = await this.api.MergeRequests.all({
@@ -197,7 +152,7 @@ export class GitlabClient {
    * bot's own notes (see getCurrentUser) since a bot's Ethos comment is itself a
    * non-system note and would otherwise be mined as "human" signal.
    */
-  async listMrDiscussions(projectId: number, mrIid: number): Promise<DiscussionComment[]> {
+  async listMrDiscussions(projectId: ProjectRef, mrIid: number): Promise<DiscussionComment[]> {
     const discussions = await this.api.MergeRequestDiscussions.all(projectId, mrIid);
     const comments: DiscussionComment[] = [];
     for (const discussion of discussions) {
@@ -229,10 +184,10 @@ export class GitlabClient {
    * resolveDiffPosition in src/git.ts, which is what callers should use to compute this).
    */
   async postFindingDiscussion(
-    projectId: number,
+    projectId: ProjectRef,
     mrIid: number,
     body: string,
-    position?: { baseSha: string; startSha: string; headSha: string; filePath: string; line: number; oldLine?: number },
+    position?: FindingPosition,
   ): Promise<{ discussionId: string; noteId: number }> {
     const discussion = await this.api.MergeRequestDiscussions.create(projectId, mrIid, body, {
       position: position
@@ -253,7 +208,7 @@ export class GitlabClient {
   /** Replies on a discussion thread, or edits our earlier reply in place when `noteId` is
    * given. Falls back to a fresh reply if that note is gone (e.g. deleted by hand in GitLab).
    * Returns the note id to keep for the next edit. */
-  async upsertDiscussionReply(projectId: number, mrIid: number, discussionId: string, body: string, noteId?: number | null): Promise<number> {
+  async upsertDiscussionReply(projectId: ProjectRef, mrIid: number, discussionId: string, body: string, noteId?: number | null): Promise<number> {
     if (noteId != null) {
       try {
         await this.api.MergeRequestDiscussions.editNote(projectId, mrIid, discussionId, noteId, { body });
@@ -266,7 +221,7 @@ export class GitlabClient {
     return note.id;
   }
 
-  async deleteDiscussionReply(projectId: number, mrIid: number, discussionId: string, noteId: number): Promise<void> {
+  async deleteDiscussionReply(projectId: ProjectRef, mrIid: number, discussionId: string, noteId: number): Promise<void> {
     try {
       await this.api.MergeRequestDiscussions.removeNote(projectId, mrIid, discussionId, noteId);
     } catch (err) {
@@ -274,13 +229,13 @@ export class GitlabClient {
     }
   }
 
-  async resolveDiscussion(projectId: number, mrIid: number, discussionId: string, resolved: boolean): Promise<void> {
+  async resolveDiscussion(projectId: ProjectRef, mrIid: number, discussionId: string, resolved: boolean): Promise<void> {
     await this.api.MergeRequestDiscussions.resolve(projectId, mrIid, discussionId, resolved);
   }
 
   /** Like listMrDiscussions, but keeps notes grouped by their discussion thread — used by
    * the local sync-replies command to find replies on a specific tracked finding thread. */
-  async listMrDiscussionThreads(projectId: number, mrIid: number): Promise<{ discussionId: string; notes: DiscussionComment[] }[]> {
+  async listMrDiscussionThreads(projectId: ProjectRef, mrIid: number): Promise<{ discussionId: string; notes: DiscussionComment[] }[]> {
     const discussions = await this.api.MergeRequestDiscussions.all(projectId, mrIid);
     return discussions.map((discussion) => ({
       discussionId: String(discussion.id),
@@ -307,13 +262,13 @@ export class GitlabClient {
     return { username: user.username, id: user.id };
   }
 
-  async getProject(projectId: number): Promise<{ id: number; pathWithNamespace: string; name: string }> {
+  async getProject(projectId: ProjectRef): Promise<ForgeProject> {
     const project = await this.api.Projects.show(projectId);
-    return { id: project.id, pathWithNamespace: project.path_with_namespace, name: project.name };
+    return { id: project.id, pathWithNamespace: project.path_with_namespace, name: project.name, webUrl: project.web_url };
   }
 
   /** Best-effort: returns null if the pipeline has no test report (not all repos publish one). */
-  async getTestReportSummary(projectId: number, pipelineId: number): Promise<{ total: number; success: number } | null> {
+  async getTestReportSummary(projectId: ProjectRef, pipelineId: number): Promise<{ total: number; success: number } | null> {
     try {
       const report = await this.api.Pipelines.showTestReportSummary(projectId, pipelineId);
       const total = report.total?.count ?? 0;

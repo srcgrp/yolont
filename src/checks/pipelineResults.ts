@@ -1,4 +1,4 @@
-import type { JobSummary } from "../gitlab/client.js";
+import type { JobSummary } from "../forge/types.js";
 
 export interface DetPartial {
   score: number;
@@ -8,7 +8,7 @@ export interface DetPartial {
 
 export function scoreFromTestReport(summary: { total: number; success: number } | null): DetPartial {
   if (!summary) {
-    return { score: 50, available: false, note: "No GitLab test report found on this pipeline — category excluded from scoring." };
+    return { score: 50, available: false, note: "No test report found on this pipeline — category excluded from scoring." };
   }
   const score = Math.round((summary.success / summary.total) * 100);
   return { score, available: true, note: `${summary.success}/${summary.total} tests passed.` };

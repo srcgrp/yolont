@@ -55,7 +55,10 @@ about colleagues.
   calls/time; the diff comes from the GitLab API, not a local checkout, so this works
   against any project you have API access to, cloned or not).
 
-- **`review <project-id> <mr-iid> [--pipeline-id N] [--focus "..."]`** — scores one MR interactively:
+- **`review <MR/PR URL> [--pipeline-id N] [--focus "..."]`** — scores one GitLab MR or GitHub PR interactively
+  (`review <project-id> <mr-iid>` still works on the default host). The host comes from the URL; its token
+  from `config set-secret forge:<host>` (or `GITHUB_TOKEN` for GitHub). Local `git diff` is used only when cwd is
+  a checkout of that project with the PR head checked out, else the forge API. Then it
   fetches the diff, runs the same deterministic checks + LLM review as CI, prints the
   result, then asks whether you agree (if not: which category, the corrected score, and
   *why* — the reason is what makes the correction reusable) and whether to post the score

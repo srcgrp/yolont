@@ -1,4 +1,4 @@
-import type { MrMetadata } from "./client.js";
+import type { MrMetadata } from "./types.js";
 
 const BOT_AUTHOR_PATTERN = /(^dependabot|\[bot\]$|-bot$)/i;
 const SKIP_LABEL = "skip-review";

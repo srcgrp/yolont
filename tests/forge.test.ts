@@ -1,0 +1,135 @@
+import { describe, expect, it } from "vitest";
+import { GitHubForge, normalizeConclusion } from "../src/forge/github.js";
+import { parseChangeUrl, PR_SCORE_MARKER } from "../src/forge/index.js";
+
+interface Call {
+  method: string;
+  url: string;
+  headers: Record<string, string>;
+  body?: unknown;
+}
+
+/** Routes "METHOD url-substring" → response; records every call. First match wins. */
+function stubFetch(routes: [string, (call: Call) => { status?: number; json?: unknown; text?: string; link?: string }][]) {
+  const calls: Call[] = [];
+  const fn = (async (input: string, init: RequestInit) => {
+    const call: Call = { method: init.method ?? "GET", url: input, headers: init.headers as Record<string, string>, body: init.body ? JSON.parse(init.body as string) : undefined };
+    calls.push(call);
+    const route = routes.find(([k]) => {
+      const [m, frag] = k.split(" ");
+      return m === call.method && call.url.includes(frag!);
+    });
+    if (!route) throw new Error(`unrouted ${call.method} ${call.url}`);
+    const r = route[1](call);
+    return new Response(r.text ?? JSON.stringify(r.json ?? null), { status: r.status ?? 200, headers: r.link ? { link: r.link } : {} });
+  }) as unknown as typeof fetch;
+  return { fn, calls };
+}
+
+describe("parseChangeUrl", () => {
+  it("parses GitHub PR URLs, ignoring tabs, query and fragment", () => {
+    expect(parseChangeUrl("https://github.com/Acme/Widget/pull/42/files?w=1#diff")).toEqual({ type: "github", host: "github.com", projectPath: "Acme/Widget", number: 42 });
+    expect(parseChangeUrl("https://ghe.corp.io/a/b/pull/7")?.host).toBe("ghe.corp.io");
+  });
+
+  it("parses GitLab MR URLs with subgroups and a port", () => {
+    expect(parseChangeUrl("https://git.example.com:8443/g/sub/proj/-/merge_requests/12/diffs")).toEqual({ type: "gitlab", host: "git.example.com:8443", projectPath: "g/sub/proj", number: 12 });
+  });
+
+  it("strips a configured GitLab sub-path", () => {
+    expect(parseChangeUrl("https://host/gitlab/g/p/-/merge_requests/3", ["https://host/gitlab"])?.projectPath).toBe("g/p");
+    expect(parseChangeUrl("https://host/gitlab/g/p/-/merge_requests/3")?.projectPath).toBe("gitlab/g/p");
+  });
+
+  it("rejects non-change URLs", () => {
+    expect(parseChangeUrl("https://github.com/a/b")).toBeNull();
+    expect(parseChangeUrl("not a url")).toBeNull();
+  });
+});
+
+describe("GitHubForge", () => {
+  it("follows Link pagination when finding the summary comment, and edits it", async () => {
+    const { fn, calls } = stubFetch([
+      ["GET page=2", () => ({ json: [{ id: 99, body: `old ${PR_SCORE_MARKER}`, user: null, created_at: "" }] })],
+      ["GET /issues/5/comments", () => ({ json: [{ id: 1, body: "hi", user: null, created_at: "" }], link: '<https://api.github.com/repos/o/r/issues/5/comments?per_page=100&page=2>; rel="next"' })],
+      ["PATCH /issues/comments/99", () => ({ json: {} })],
+    ]);
+    await new GitHubForge({ token: "t", fetch: fn }).upsertPrScoreNote("o/r", 5, "new");
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      "GET https://api.github.com/repos/o/r/issues/5/comments?per_page=100",
+      "GET https://api.github.com/repos/o/r/issues/5/comments?per_page=100&page=2",
+      "PATCH https://api.github.com/repos/o/r/issues/comments/99",
+    ]);
+    expect(calls[0]!.headers.Authorization).toBe("Bearer t");
+  });
+
+  it("fetches the diff with the diff media type, on GHE's API base", async () => {
+    const { fn, calls } = stubFetch([["GET /pulls/3", () => ({ text: "diff --git a/x b/x" })]]);
+    expect(await new GitHubForge({ host: "ghe.corp.io", token: "t", fetch: fn }).getMrDiffText("o/r", 3)).toBe("diff --git a/x b/x");
+    expect(calls[0]!.url).toBe("https://ghe.corp.io/api/v3/repos/o/r/pulls/3");
+    expect(calls[0]!.headers.Accept).toBe("application/vnd.github.diff");
+  });
+
+  it("resolves a numeric repo id once, then posts a RIGHT-side review comment", async () => {
+    const { fn, calls } = stubFetch([
+      ["GET /repositories/123", () => ({ json: { id: 123, full_name: "o/r", name: "r", html_url: "" } })],
+      ["POST /pulls/8/comments", () => ({ json: { id: 555, node_id: "N", body: "", user: null, created_at: "" } })],
+    ]);
+    const gh = new GitHubForge({ token: "t", fetch: fn });
+    const pos = { baseSha: "b", startSha: "b", headSha: "h", filePath: "src/a.ts", line: 10, oldLine: 9 };
+    expect(await gh.postFindingDiscussion(123, 8, "body", pos)).toEqual({ discussionId: "555", noteId: 555 });
+    await gh.postFindingDiscussion(123, 8, "body", pos);
+    expect(calls.filter((c) => c.url.includes("/repositories/")).length).toBe(1);
+    expect(calls[1]!.body).toEqual({ body: "body", commit_id: "h", path: "src/a.ts", line: 10, side: "RIGHT" });
+  });
+
+  it("replies on the thread root, and falls back to a new reply when the old one is gone", async () => {
+    const { fn, calls } = stubFetch([
+      ["PATCH /pulls/comments/77", () => ({ status: 404, text: "gone" })],
+      ["POST /pulls/8/comments/555/replies", () => ({ json: { id: 78 } })],
+    ]);
+    expect(await new GitHubForge({ token: "t", fetch: fn }).upsertDiscussionReply("o/r", 8, "555", "ok", 77)).toBe(78);
+    expect(calls[1]!.body).toEqual({ body: "ok" });
+  });
+
+  it("resolves a thread via GraphQL by matching the root comment's node id", async () => {
+    const { fn, calls } = stubFetch([
+      ["GET /pulls/comments/555", () => ({ json: { id: 555, node_id: "ROOT" } })],
+      [
+        "POST /graphql",
+        (c) =>
+          (c.body as { query: string }).query.startsWith("query")
+            ? { json: { data: { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ id: "T1", comments: { nodes: [{ id: "OTHER" }] } }, { id: "T2", comments: { nodes: [{ id: "ROOT" }] } }] } } } } } }
+            : { json: { data: {} } },
+      ],
+    ]);
+    await new GitHubForge({ token: "t", fetch: fn }).resolveDiscussion("o/r", 8, "555", true);
+    const mutation = calls.at(-1)!.body as { query: string; variables: { id: string } };
+    expect(mutation.query).toContain("resolveReviewThread");
+    expect(mutation.variables.id).toBe("T2");
+  });
+
+  it("groups review comments into threads by root", async () => {
+    const { fn } = stubFetch([
+      [
+        "GET /pulls/8/comments",
+        () => ({
+          json: [
+            { id: 1, body: "root", user: { login: "bot" }, created_at: "", path: "a", line: 3 },
+            { id: 2, body: "reply", user: { login: "dev" }, created_at: "", path: "a", line: 3, in_reply_to_id: 1 },
+          ],
+        }),
+      ],
+    ]);
+    const threads = await new GitHubForge({ token: "t", fetch: fn }).listMrDiscussionThreads("o/r", 8);
+    expect(threads).toHaveLength(1);
+    expect(threads[0]!.discussionId).toBe("1");
+    expect(threads[0]!.notes.map((n) => n.authorUsername)).toEqual(["bot", "dev"]);
+  });
+
+  it("maps check conclusions onto scoreFromJob's vocabulary", () => {
+    expect(normalizeConclusion("completed", "success")).toBe("success");
+    expect(normalizeConclusion("completed", "timed_out")).toBe("failed");
+    expect(normalizeConclusion("in_progress", null)).toBe("in_progress");
+  });
+});

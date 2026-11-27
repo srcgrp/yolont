@@ -13,6 +13,8 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { parseEnv } from "node:util";
 import { password } from "@clack/prompts";
 import { resolveProjectFiles } from "./conventions/resolve.js";
+import { defaultForgeHost, forgeFor, parseChange } from "./forge.js";
+import type { ForgeClient, ProjectRef } from "../src/forge/types.js";
 import { applyConfigToEnv, CONFIG_PATH, forgeUrl, loadConfig, saveConfig } from "./config/config.js";
 import { importEnv } from "./config/importEnv.js";
 import { CREDENTIALS_PATH, deleteSecret, getSecret, maskSecret, secretBackend, setSecret } from "./config/secrets.js";
@@ -26,10 +28,20 @@ const ROOT_ENV = join(dirname(fileURLToPath(import.meta.url)), "..", ".env");
 const usingLegacyEnv = existsSync(ROOT_ENV) && !existsSync(CONFIG_PATH);
 if (usingLegacyEnv) process.loadEnvFile(ROOT_ENV);
 
-function requireEnv(name: string): string {
-  const value = process.env[name];
-  if (!value) throw new Error(`Missing ${name} — set it in the shell, or save it once with \`cli.ts config import-env\` / \`config set-secret\`.`);
-  return value;
+/** `<MR/PR URL>` or legacy `<project-id> <mr-iid>` (on the default forge). */
+function changeArgs(positionals: string[], usage: string): { forge: ForgeClient; project: ProjectRef; mrIid: number } {
+  const ref = positionals[0] ? parseChange(positionals[0]) : null;
+  if (ref) return { forge: forgeFor(ref.host, ref.type), project: ref.projectPath, mrIid: ref.number };
+  const project = Number(positionals[0]);
+  const mrIid = Number(positionals[1]);
+  if (!project || !mrIid) throw new Error(`Usage: ${usage}`);
+  return { forge: forgeFor(defaultForgeHost()), project, mrIid };
+}
+
+/** `<project-id | group/project>` on `--host` (default forge). */
+function projectArg(arg: string | undefined, host: string | undefined, usage: string): { forge: ForgeClient; project: ProjectRef } {
+  if (!arg) throw new Error(`Usage: ${usage}`);
+  return { forge: forgeFor(host ?? defaultForgeHost()), project: /^\d+$/.test(arg) ? Number(arg) : arg };
 }
 
 /** `ethos config …` — inspect and fill ~/.config/ethos. The setup wizard (Phase 2) builds on this. */
@@ -94,18 +106,14 @@ async function main(): Promise<void> {
         args: rest,
         allowPositionals: true,
         options: {
+          host: { type: "string" },
           "max-mrs": { type: "string", default: "1000" },
           "with-llm": { type: "boolean", default: false },
           zones: { type: "boolean", default: false },
         },
       });
-      const projectId = Number(positionals[0]);
-      if (!projectId) throw new Error("Usage: cli.ts backfill <project-id> [--max-mrs 1000] [--with-llm] [--zones]");
-
       await runBackfill({
-        projectId,
-        gitlabHost: requireEnv("CI_SERVER_URL"),
-        gitlabToken: requireEnv("GITLAB_API_TOKEN"),
+        ...projectArg(positionals[0], values.host, "cli.ts backfill <project-id | group/project> [--host h] [--max-mrs 1000] [--with-llm] [--zones]"),
         maxMrs: Number(values["max-mrs"]),
         withLlm: Boolean(values["with-llm"]),
         zones: Boolean(values.zones),
@@ -122,16 +130,8 @@ async function main(): Promise<void> {
           focus: { type: "string" },
         },
       });
-      const projectId = Number(positionals[0]);
-      const mrIid = Number(positionals[1]);
-      if (!projectId || !mrIid) throw new Error("Usage: cli.ts review <project-id> <mr-iid> [--pipeline-id N] [--focus \"...\"]");
-
       await runInteractiveReview({
-        projectId,
-        mrIid,
-        gitlabHost: requireEnv("CI_SERVER_URL"),
-        gitlabToken: requireEnv("GITLAB_API_TOKEN"),
-        gitlabProjectUrl: process.env.CI_PROJECT_URL,
+        ...changeArgs(positionals, 'cli.ts review <MR/PR URL> | <project-id> <mr-iid> [--pipeline-id N] [--focus "..."]'),
         pipelineId: values["pipeline-id"] ? Number(values["pipeline-id"]) : undefined,
         reviewerFocus: values.focus,
       });
@@ -140,16 +140,7 @@ async function main(): Promise<void> {
 
     case "sync-replies": {
       const { positionals } = parseArgs({ args: rest, allowPositionals: true, options: {} });
-      const projectId = Number(positionals[0]);
-      const mrIid = Number(positionals[1]);
-      if (!projectId || !mrIid) throw new Error("Usage: cli.ts sync-replies <project-id> <mr-iid>");
-
-      await runSyncReplies({
-        projectId,
-        mrIid,
-        gitlabHost: requireEnv("CI_SERVER_URL"),
-        gitlabToken: requireEnv("GITLAB_API_TOKEN"),
-      });
+      await runSyncReplies(changeArgs(positionals, "cli.ts sync-replies <MR/PR URL> | <project-id> <mr-iid>"));
       return;
     }
 
@@ -159,11 +150,12 @@ async function main(): Promise<void> {
         options: {
           author: { type: "string" },
           project: { type: "string" },
+          host: { type: "string" },
         },
       });
       const db = openDb();
-      // --project is the GitLab project id (as everywhere on the CLI); memory is keyed by Ethos's own id.
-      const projectId = values.project ? findProjectId(db, requireEnv("CI_SERVER_URL"), values.project) : undefined;
+      // --project is the forge's project id (as everywhere on the CLI); memory is keyed by Ethos's own id.
+      const projectId = values.project ? findProjectId(db, values.host ?? defaultForgeHost(), values.project) : undefined;
       if (values.project && projectId === undefined) throw new Error(`Project ${values.project} isn't in the DB yet — review or backfill it first.`);
       await runDistill(db, { author: values.author, projectId });
       db.close();
@@ -177,20 +169,19 @@ async function main(): Promise<void> {
           port: { type: "string", default: "4173" },
         },
       });
-      const { CI_SERVER_URL: host, GITLAB_API_TOKEN: token } = process.env;
-      // Optional: without GitLab creds the dashboard still works, just can't post decisions back.
-      await startDashboard({ port: Number(values.port), gitlab: host && token ? { host, token } : undefined });
+      // Clients are made per finding's host on demand; a host without a token fails that sync only.
+      await startDashboard({ port: Number(values.port), forgeFor: (host) => forgeFor(host) });
       return;
     }
 
     case "zones": {
-      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { repo: { type: "string" } } });
+      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { repo: { type: "string" }, host: { type: "string" } } });
       const graphMode = positionals[0] === "graph";
       const projectPath = graphMode ? positionals[1] : positionals[0];
       if (!projectPath || (graphMode && !values.repo)) {
         throw new Error("Usage: cli.ts zones <group/project> | cli.ts zones graph <group/project> --repo <checkout>");
       }
-      const files = resolveProjectFiles(requireEnv("CI_SERVER_URL"), projectPath);
+      const files = resolveProjectFiles(values.host ?? defaultForgeHost(), projectPath);
       const zones = files.zones ? loadZones(files.zones) : null;
       if (!zones) throw new Error(`No zones.yaml in .ethos/ or ${files.dir}`);
       if (!graphMode) {
@@ -211,13 +202,13 @@ async function main(): Promise<void> {
       console.log(
         [
           "Ethos — usage (npx tsx cli.ts …):",
-          "  cli.ts backfill <project-id> [--max-mrs 1000] [--with-llm] [--zones]   (--zones: match MRs to the project's zones.yaml, no LLM)",
-          "  cli.ts review <project-id> <mr-iid> [--pipeline-id N] [--focus \"...\"]",
-          "  cli.ts sync-replies <project-id> <mr-iid>",
-          "  cli.ts distill [--author <username>] [--project <project-id>]",
+          "  cli.ts review <MR/PR URL> [--pipeline-id N] [--focus \"...\"]   (or <project-id> <mr-iid> on the default host)",
+          "  cli.ts sync-replies <MR/PR URL>   (or <project-id> <mr-iid>)",
+          "  cli.ts backfill <project-id | group/project> [--host h] [--max-mrs 1000] [--with-llm] [--zones]   (--zones: match MRs to the project's zones.yaml, no LLM)",
+          "  cli.ts distill [--author <username>] [--project <project-id>] [--host h]",
           "  cli.ts dashboard [--port 4173]",
-          "  cli.ts zones <group/project>   (print the project's zone map as Mermaid)",
-          "  cli.ts zones graph <group/project> --repo <checkout>   (write zones.graph.json: files red zones import)",
+          "  cli.ts zones <group/project> [--host h]   (print the project's zone map as Mermaid)",
+          "  cli.ts zones graph <group/project> --repo <checkout> [--host h]   (write zones.graph.json: files red zones import)",
           "  cli.ts config [show | import-env [path] | set-secret <name> | delete-secret <name>]",
           "",
           `Git host, token and LLM come from ${CONFIG_PATH} + the OS keychain (shell env overrides).`,

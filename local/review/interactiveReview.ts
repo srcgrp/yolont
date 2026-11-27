@@ -5,15 +5,15 @@ import pc from "picocolors";
 import { renderComment } from "../../src/comment/render.js";
 import { scanDiffForSecrets } from "../../src/checks/secrets.js";
 import { runDeterministicChecks } from "../../src/checks/runner.js";
-import { DiffError, getMrDiff, isInsideGitWorkTree, resolveDiffPosition, truncateDiff } from "../../src/git.js";
-import { GitlabClient, PR_SCORE_LABEL } from "../../src/gitlab/client.js";
+import { getMrDiff, resolveDiffPosition, truncateDiff, type DiffResult } from "../../src/git.js";
+import { changeLabel, PR_SCORE_LABEL, type ForgeClient, type ProjectRef } from "../../src/forge/types.js";
 import { createLlmProvider, filterNoiseWithJev, jevEnabled, LlmParseError, withRetry, type ReviewCategorySpec } from "../../src/llm/index.js";
 import { loadRubric } from "../../src/rubric/loader.js";
 import { computeFinalScore, volumeFactor } from "../../src/scoring/engine.js";
 import { DEFAULT_CATEGORY_DESCRIPTIONS, resolveCategory, type LlmOutcome } from "../../src/scoring/resolve.js";
 import type { ScoredCategory } from "../../src/scoring/types.js";
 import { keepKnownVerdicts, loadZoneGraph, loadZones, matchZones, type ZoneReport } from "../../src/zones/zones.js";
-import { listConventionFiles, resolveProjectFiles } from "../conventions/resolve.js";
+import { isCheckoutOf, listConventionFiles, resolveProjectFiles } from "../conventions/resolve.js";
 import { openDb } from "../db/client.js";
 import { insertCorrection, insertFindingDiscussion, upsertMergeRequest, upsertProject, upsertScore, upsertZoneHits } from "../db/repo.js";
 import { applyZoneMemory, buildAuthorHistorySummary } from "../memory/context.js";
@@ -22,11 +22,9 @@ import { DEFAULT_CONVENTIONS_PATH } from "../paths.js";
 import { clearSession, getCachedSession, saveSession } from "./sessionCache.js";
 
 export interface ReviewOptions {
-  projectId: number;
+  forge: ForgeClient;
+  project: ProjectRef;
   mrIid: number;
-  gitlabHost: string;
-  gitlabToken: string;
-  gitlabProjectUrl?: string;
   pipelineId?: number;
   rubricPath?: string;
   conventionsPath?: string;
@@ -35,15 +33,16 @@ export interface ReviewOptions {
 
 export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
   const db = openDb();
-  const client = new GitlabClient({ host: opts.gitlabHost, token: opts.gitlabToken });
+  const client = opts.forge;
+  const change = changeLabel(client.type, opts.mrIid);
 
-  intro(`Ethos review — project ${opts.projectId}, MR !${opts.mrIid}`);
-
-  const mr = await client.getMergeRequest(opts.projectId, opts.mrIid);
-  const project = await client.getProject(opts.projectId);
-  // DB calls use dbProjectId; opts.projectId is GitLab's id, for API calls only.
-  const dbProjectId = upsertProject(db, { ...project, host: opts.gitlabHost });
-  const projectFiles = resolveProjectFiles(opts.gitlabHost, project.pathWithNamespace);
+  const project = await client.getProject(opts.project);
+  intro(`Ethos review — ${client.host}/${project.pathWithNamespace} ${change}`);
+  // pid: the forge's numeric id, for API calls. dbProjectId: Ethos's own key, for DB calls.
+  const pid = project.id;
+  const mr = await client.getMergeRequest(pid, opts.mrIid);
+  const dbProjectId = upsertProject(db, { ...project, host: client.host });
+  const projectFiles = resolveProjectFiles(client.host, project.pathWithNamespace);
   const rubricPath = opts.rubricPath ?? projectFiles.rubric;
   const rubric = loadRubric(rubricPath);
   let conventionsPath = opts.conventionsPath ?? projectFiles.conventions;
@@ -61,7 +60,7 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
 
   const s = spinner();
 
-  const cached = getCachedSession(opts.projectId, opts.mrIid, mr.sha);
+  const cached = getCachedSession(pid, opts.mrIid, mr.sha);
   let finalScore: number;
   let pass: boolean;
   let scoredCategories: ScoredCategory[];
@@ -100,20 +99,7 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
     }
 
     s.start("Fetching diff");
-    let diff;
-    try {
-      if (await isInsideGitWorkTree()) {
-        diff = await getMrDiff(
-          { targetBranch: mr.targetBranch, baseSha: process.env.CI_MERGE_REQUEST_DIFF_BASE_SHA },
-          rubric.max_diff_bytes,
-        );
-      } else {
-        throw new DiffError("cwd is not a git checkout");
-      }
-    } catch {
-      const text_ = await client.getMrDiffText(opts.projectId, opts.mrIid);
-      diff = truncateDiff(text_, rubric.max_diff_bytes);
-    }
+    const diff = await fetchDiff(client, pid, mr, project.pathWithNamespace, rubric.max_diff_bytes);
     s.stop(
       `Diff fetched${diff.truncated ? " (truncated)" : ""}${diff.omittedFiles.length > 0 ? ` (${diff.omittedFiles.length} generated file(s) omitted)` : ""}`,
     );
@@ -150,8 +136,8 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
 
     const [jobs, testReportSummary] = opts.pipelineId
       ? await Promise.all([
-          client.listPipelineJobs(opts.projectId, opts.pipelineId),
-          client.getTestReportSummary(opts.projectId, opts.pipelineId),
+          client.listPipelineJobs(pid, opts.pipelineId),
+          client.getTestReportSummary(pid, opts.pipelineId),
         ])
       : [[], null];
 
@@ -237,7 +223,7 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
     diffOmittedFiles = diff.omittedFiles;
 
     saveSession({
-      projectId: opts.projectId,
+      projectId: pid,
       mrIid: opts.mrIid,
       sha: mr.sha,
       finalScore,
@@ -381,7 +367,7 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
 
 
   const shouldPost = await confirm({
-    message: "Post this score as a comment on the MR?",
+    message: `Post this score as a comment on ${change}?`,
     initialValue: false,
   });
   if (isCancel(shouldPost)) return cancelled(db);
@@ -389,7 +375,7 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
   if (shouldPost) {
     const trend = computeAuthorTrend(db, mr.authorUsername);
     await client.upsertPrScoreNote(
-      opts.projectId,
+      pid,
       opts.mrIid,
       renderComment({
         finalScore,
@@ -399,11 +385,12 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
         truncatedDiff: diffTruncated,
         omittedFiles: diffOmittedFiles,
         categories: scoredCategories,
-        projectWebUrl: opts.gitlabProjectUrl ?? opts.gitlabHost,
+        projectWebUrl: project.webUrl,
+        forge: client.type,
         sha: mr.sha,
         trend: { recentScores: trend.recentScores, weakestCategory: null },
         record: {
-          projectId: opts.projectId,
+          projectId: pid,
           mrIid: opts.mrIid,
           sha: mr.sha,
           scoredAt: new Date().toISOString(),
@@ -414,7 +401,7 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
         zones: zoneReport,
       }),
     );
-    log.success("Posted to GitLab.");
+    log.success(`Posted to ${client.host}.`);
 
     const findingsWithFile = scoredCategories.flatMap((c) =>
       c.findings.filter((f) => f.file && f.line != null).map((f) => ({ ...f, category: c.name })),
@@ -422,7 +409,7 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
     if (findingsWithFile.length > 0 && diffText === undefined) {
       // Cached-session resume skipped the diff fetch entirely this run, but posting still
       // needs the raw diff to work out each finding's old_line/new_line (see below).
-      diffText = await fetchDiffText(client, opts.projectId, opts.mrIid, mr.targetBranch, rubric.max_diff_bytes);
+      diffText = (await fetchDiff(client, pid, mr, project.pathWithNamespace, rubric.max_diff_bytes)).text;
     }
 
     let postedThreads = 0;
@@ -446,7 +433,7 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
         "<sub>Reply here to explain or say you've fixed it — future reviews will use it as context.</sub>",
       ].join("\n");
       try {
-        const { discussionId, noteId } = await client.postFindingDiscussion(opts.projectId, opts.mrIid, body, {
+        const { discussionId, noteId } = await client.postFindingDiscussion(pid, opts.mrIid, body, {
           ...mr.diffRefs,
           filePath: finding.file!,
           line: resolvedPosition.newLine,
@@ -473,37 +460,31 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
   }
 
   const shouldLabel = await confirm({
-    message: `Add the '${PR_SCORE_LABEL}' label to this MR on GitLab?`,
+    message: `Add the '${PR_SCORE_LABEL}' label to ${change}?`,
     initialValue: Boolean(shouldPost),
   });
   if (isCancel(shouldLabel)) return cancelled(db);
-  if (shouldLabel && (await client.markReviewed(opts.projectId, opts.mrIid))) log.success(`Labeled '${PR_SCORE_LABEL}'.`);
+  if (shouldLabel && (await client.markReviewed(pid, opts.mrIid))) log.success(`Labeled '${PR_SCORE_LABEL}'.`);
 
-  clearSession(opts.projectId, opts.mrIid, mr.sha);
+  clearSession(pid, opts.mrIid, mr.sha);
   outro("Done.");
   db.close();
 }
 
-/** Same local-git-then-GitLab-API fallback as the main review flow's diff fetch, minus the
- * spinner/logging — used only to re-derive positions for posting when a cached session
- * resumed without ever fetching the diff this run. */
-async function fetchDiffText(
-  client: GitlabClient,
-  projectId: number,
-  mrIid: number,
-  targetBranch: string,
-  maxDiffBytes: number,
-): Promise<string> {
-  try {
-    if (await isInsideGitWorkTree()) {
-      const diff = await getMrDiff({ targetBranch, baseSha: process.env.CI_MERGE_REQUEST_DIFF_BASE_SHA }, maxDiffBytes);
-      return diff.text;
+/**
+ * Local `git diff` is complete (the forge diff APIs truncate big files), but it's only the
+ * right diff when cwd is a checkout of *this* project with the MR/PR head checked out —
+ * `review <URL>` from any other directory would otherwise score an unrelated diff.
+ */
+async function fetchDiff(client: ForgeClient, pid: ProjectRef, mr: { iid: number; sha: string; targetBranch: string }, pathWithNamespace: string, maxDiffBytes: number): Promise<DiffResult> {
+  if (isCheckoutOf(pathWithNamespace, mr.sha)) {
+    try {
+      return await getMrDiff({ targetBranch: mr.targetBranch, baseSha: process.env.CI_MERGE_REQUEST_DIFF_BASE_SHA }, maxDiffBytes);
+    } catch {
+      /* fall back to the API */
     }
-    throw new DiffError("cwd is not a git checkout");
-  } catch {
-    const text_ = await client.getMrDiffText(projectId, mrIid);
-    return truncateDiff(text_, maxDiffBytes).text;
   }
+  return truncateDiff(await client.getMrDiffText(pid, mr.iid), maxDiffBytes);
 }
 
 // minimax-m3 (free-tier fallback) occasionally leaks its own JSON-delimiter

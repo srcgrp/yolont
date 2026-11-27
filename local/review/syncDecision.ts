@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import type { GitlabClient } from "../../src/gitlab/client.js";
+import type { ForgeClient } from "../../src/forge/types.js";
 
 export type Vote = "up" | "down" | null;
 
@@ -14,7 +14,7 @@ export function renderDecision(vote: Vote, note: string | null, tags: string[]):
 }
 
 /**
- * Mirrors a finding's current vote + tags into one reply on its GitLab thread, edited in
+ * Mirrors a finding's current vote + tags into one reply on its forge thread, edited in
  * place (deleted when both are cleared). A 👎 resolves the thread; moving off a 👎
  * (`prevVote`) reopens it. Findings never posted as a thread (e.g. backfill) have nothing
  * to sync — returns false. DB state is already committed by the caller, so a GitLab failure
@@ -22,13 +22,13 @@ export function renderDecision(vote: Vote, note: string | null, tags: string[]):
  */
 export async function syncFindingDecision(
   db: DatabaseSync,
-  client: GitlabClient,
+  forgeFor: (host: string) => ForgeClient,
   findingId: number,
   prevVote: Vote,
 ): Promise<{ synced: boolean; error?: string }> {
   const row = db
     .prepare(
-      `SELECT fd.id AS fd_id, fd.discussion_id, fd.decision_note_id, p.forge_project_id, mr.mr_iid, fv.vote, fv.note,
+      `SELECT fd.id AS fd_id, fd.discussion_id, fd.decision_note_id, p.forge_host, p.forge_project_id, mr.mr_iid, fv.vote, fv.note,
               (SELECT GROUP_CONCAT(ft.tag) FROM finding_tags ft WHERE ft.finding_id = f.id) AS tags_concat
        FROM findings f
        JOIN merge_requests mr ON mr.id = f.merge_request_id
@@ -42,6 +42,7 @@ export async function syncFindingDecision(
         fd_id: number;
         discussion_id: string;
         decision_note_id: number | null;
+        forge_host: string;
         forge_project_id: string;
         mr_iid: number;
         vote: Vote;
@@ -53,6 +54,8 @@ export async function syncFindingDecision(
 
   const body = renderDecision(row.vote, row.note, row.tags_concat ? row.tags_concat.split(",") : []);
   try {
+    // Inside the try: a host with no token is recorded as a sync error, not thrown at the panel.
+    const client = forgeFor(row.forge_host);
     let noteId = row.decision_note_id;
     if (body) {
       noteId = await client.upsertDiscussionReply(Number(row.forge_project_id), row.mr_iid, row.discussion_id, body, noteId);

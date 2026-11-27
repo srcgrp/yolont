@@ -3,8 +3,8 @@ import { readFile } from "node:fs/promises";
 import { scanDiffForSecrets } from "./checks/secrets.js";
 import { runDeterministicChecks } from "./checks/runner.js";
 import { DiffError, getMrDiff, isInsideGitWorkTree, truncateDiff } from "./git.js";
-import { GitlabClient } from "./gitlab/client.js";
-import { evaluateSkipRules } from "./gitlab/skipRules.js";
+import { GitLabForge } from "./forge/gitlab.js";
+import { evaluateSkipRules } from "./forge/skipRules.js";
 import { rebuildAuthorHistoryFromGitlab } from "./history/rebuild.js";
 import { MinioHistoryStore } from "./history/minioStore.js";
 import { appendHistoryRecord, computeTrend, summarizeHistoryForPrompt } from "./history/summarize.js";
@@ -45,7 +45,7 @@ async function main(): Promise<number> {
   const zonesPath = env.ZONES_PATH ?? firstExisting(".ethos/zones.yaml", ".pr-reviewer/zones.yml");
   const zonesGraphPath = env.ZONES_GRAPH_PATH ?? firstExisting(".ethos/zones.graph.json", ".pr-reviewer/zones.graph.json");
 
-  const gitlab = new GitlabClient({ host: gitlabHost, token: gitlabToken });
+  const gitlab = new GitLabForge({ url: gitlabHost, token: gitlabToken });
   const mr = await gitlab.getMergeRequest(projectId, mrIid);
 
   let rubric;

@@ -3,7 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { scanDiffForSecrets } from "../../src/checks/secrets.js";
 import { runDeterministicChecks } from "../../src/checks/runner.js";
 import { truncateDiff } from "../../src/git.js";
-import { GitlabClient, type ProjectMrSummary } from "../../src/gitlab/client.js";
+import type { ForgeClient, ProjectMrSummary, ProjectRef } from "../../src/forge/types.js";
 import { createLlmProvider, withRetry, type ReviewCategorySpec } from "../../src/llm/index.js";
 import { loadRubric } from "../../src/rubric/loader.js";
 import { computeFinalScore, volumeFactor } from "../../src/scoring/engine.js";
@@ -15,9 +15,8 @@ import { hasLiveScore, insertHumanComment, markDiscussionsMined, upsertMergeRequ
 import { DEFAULT_CONVENTIONS_PATH } from "../paths.js";
 
 export interface BackfillOptions {
-  projectId: number;
-  gitlabHost: string;
-  gitlabToken: string;
+  forge: ForgeClient;
+  project: ProjectRef;
   maxMrs?: number;
   withLlm?: boolean;
   /** Match every MR's changed files to the project's zones (one diff fetch per MR, no LLM). */
@@ -34,15 +33,16 @@ export interface BackfillOptions {
  */
 export async function runBackfill(opts: BackfillOptions): Promise<void> {
   const db = openDb();
-  const client = new GitlabClient({ host: opts.gitlabHost, token: opts.gitlabToken });
+  const client = opts.forge;
 
   const me = await client.getCurrentUser();
-  const project = await client.getProject(opts.projectId);
-  const dbProjectId = upsertProject(db, { ...project, host: opts.gitlabHost });
+  const project = await client.getProject(opts.project);
+  const dbProjectId = upsertProject(db, { ...project, host: client.host });
 
-  const projectFiles = resolveProjectFiles(opts.gitlabHost, project.pathWithNamespace);
+  const projectFiles = resolveProjectFiles(client.host, project.pathWithNamespace);
   const conventionsPath = opts.conventionsPath ?? projectFiles.conventions ?? DEFAULT_CONVENTIONS_PATH;
-  opts = { ...opts, conventionsPath, rubricPath: opts.rubricPath ?? projectFiles.rubric };
+  // project: the numeric id from here on, so API calls don't re-resolve a path.
+  opts = { ...opts, project: project.id, conventionsPath, rubricPath: opts.rubricPath ?? projectFiles.rubric };
 
   // --zones requires the file; --with-llm picks zones up whenever the project has one.
   const zonesPath = projectFiles.zones;
@@ -53,7 +53,7 @@ export async function runBackfill(opts: BackfillOptions): Promise<void> {
 
   const maxMrs = opts.maxMrs ?? 1000;
   const maxPages = Math.max(1, Math.ceil(maxMrs / 100));
-  const mrs = (await client.listProjectMergeRequests(opts.projectId, { state: "merged", maxPages })).slice(0, maxMrs);
+  const mrs = (await client.listProjectMergeRequests(opts.project, { state: "merged", maxPages })).slice(0, maxMrs);
 
   console.log(`[backfill] project ${project.pathWithNamespace}: found ${mrs.length} merged MR(s) (cap ${maxMrs}). Conventions: ${conventionsPath}`);
 
@@ -76,7 +76,7 @@ export async function runBackfill(opts: BackfillOptions): Promise<void> {
     if (row.mined_discussions_at) {
       alreadyMined++;
     } else {
-      const comments = await client.listMrDiscussions(opts.projectId, mr.iid);
+      const comments = await client.listMrDiscussions(opts.project, mr.iid);
       for (const comment of comments) {
         if (comment.authorUsername === me.username) continue; // exclude the pr-score bot's own notes
         insertHumanComment(db, {
@@ -101,7 +101,7 @@ export async function runBackfill(opts: BackfillOptions): Promise<void> {
       if (result.zoneMatched) zoneMatched++;
     } else if (zonesForMr) {
       try {
-        const files = truncateDiff(await client.getMrDiffText(opts.projectId, mr.iid), Infinity).files;
+        const files = truncateDiff(await client.getMrDiffText(opts.project, mr.iid), Infinity).files;
         upsertZoneHits(db, row.id, { zones: zonesForMr, hits: matchZones(zonesForMr, files, graph), verdicts: [] });
         zoneMatched++;
       } catch (err) {
@@ -120,7 +120,7 @@ export async function runBackfill(opts: BackfillOptions): Promise<void> {
 
 async function scoreMrForBackfill(
   db: DatabaseSync,
-  client: GitlabClient,
+  client: ForgeClient,
   opts: BackfillOptions,
   mr: ProjectMrSummary,
   mergeRequestId: number,
@@ -130,7 +130,7 @@ async function scoreMrForBackfill(
   let zoneReport: ZoneReport | undefined;
   try {
     const rubric = loadRubric(opts.rubricPath!);
-    const diffText = await client.getMrDiffText(opts.projectId, mr.iid);
+    const diffText = await client.getMrDiffText(opts.project, mr.iid);
     const diff = truncateDiff(diffText, rubric.max_diff_bytes);
 
     // Matched (and stored) before the secrets gate — file paths alone are safe to record

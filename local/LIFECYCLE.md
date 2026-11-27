@@ -12,7 +12,7 @@ view — not the LLM prompt.
 2. **Review** — this is where memory training actually starts:
 
    ```bash
-   npx tsx --env-file=../.env cli.ts review <project-id> <mr-iid>
+   npx tsx cli.ts review <MR/PR URL>
    ```
 
    Run per real MR (open or merged, doesn't auto-post unless you say yes). Prompts:
@@ -23,11 +23,11 @@ view — not the LLM prompt.
    calibrate fast without waiting for new PRs.
 
 3. **Sync replies** (optional) — if you posted the score, `review` also opened one
-   repliable GitLab discussion thread per finding. Once the contributor has replied on
+   repliable discussion thread (GitLab) / review-comment thread (GitHub) per finding. Once the contributor has replied on
    any of them:
 
    ```bash
-   npx tsx --env-file=../.env cli.ts sync-replies <project-id> <mr-iid>
+   npx tsx cli.ts sync-replies <MR/PR URL>
    ```
 
    Pulls those replies into the local DB. No-op if nothing new replied yet; safe to

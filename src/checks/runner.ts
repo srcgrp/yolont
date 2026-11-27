@@ -1,5 +1,5 @@
 import type { Category } from "../rubric/schema.js";
-import type { JobSummary } from "../gitlab/client.js";
+import type { JobSummary } from "../forge/types.js";
 import { computeDiffStats, scoreDiffSize } from "./diffSize.js";
 import { scoreFromJob, scoreFromTestReport, type DetPartial } from "./pipelineResults.js";
 
