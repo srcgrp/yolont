@@ -1,10 +1,31 @@
-import { execFileSync } from "node:child_process";
-import { intro, isCancel, log, note, outro, password, select, spinner, text } from "@clack/prompts";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { confirm, intro, isCancel, log, note, outro, password, select, spinner, text } from "@clack/prompts";
 import pc from "picocolors";
 import { changeLabel, createForge, parseGitAddress, probeForgeType, type ForgeClient, type ForgeType, type GitAddress } from "../../src/forge/index.js";
 import { configFilledKeys, forgeUrl, LLM_ENV_KEYS, loadConfig, reapplyConfigToEnv, saveConfig, type LlmProfile } from "../config/config.js";
 import { getSecret, maskSecret, secretBackend, setSecret } from "../config/secrets.js";
 import { forgeToken } from "../forge.js";
+import { createLlmProvider, type LlmEnv } from "../../src/llm/index.js";
+import {
+  CONVENTIONS_MAX_LINES,
+  currentConventions,
+  detectStack,
+  dirTree,
+  forgeSource,
+  generateConventions,
+  lineCount,
+  localSource,
+  pickFiles,
+  readSections,
+  saveConventions,
+  scrubPrompt,
+  suggestConventions,
+  type CrawlSource,
+} from "../conventions/generate.js";
+import { remoteProjectPath } from "../conventions/resolve.js";
 import { DEFAULT_RUBRIC_PATH } from "../paths.js";
 import { runInteractiveReview } from "../review/interactiveReview.js";
 import { currentWeights, missingSteps, normalizeWeights, presetFits, saveWeights, testForge, testLlmProfile, tokenHelpUrl, WEIGHT_PRESETS, type Step } from "./state.js";
@@ -39,6 +60,10 @@ export interface SetupOptions {
   all?: boolean;
   /** Finish with the review picker (bare `ethos`). */
   review?: boolean;
+  /** `conventions generate --repo <path>`: crawl this checkout instead of cwd. */
+  repo?: string;
+  /** `conventions generate|edit`: skip keep/change and go straight to it. */
+  conventions?: "generate" | "edit";
 }
 
 /**
@@ -53,7 +78,7 @@ export async function runSetup(opts: SetupOptions): Promise<void> {
     const wants = (s: Step, missing: Step[]) => forceAll || opts.steps?.includes(s) || (!opts.steps && missing.includes(s));
 
     // LLM profiles are global: `setup --step llm` needs no project, so don't make it touch the forge.
-    const needsProject = opts.review || forceAll || !opts.steps || opts.steps.includes("forge") || opts.steps.includes("weights");
+    const needsProject = opts.review || forceAll || !opts.steps || opts.steps.some((s) => s !== "llm");
     if (!needsProject) {
       await llmStep(true);
       outro("Setup saved.");
@@ -68,6 +93,7 @@ export async function runSetup(opts: SetupOptions): Promise<void> {
 
     const missingNow = missingSteps({ host: address.host, projectPath: address.projectPath });
     if (wants("llm", missingNow)) await llmStep(forceAll || !!opts.steps?.includes("llm"));
+    if (wants("conventions", missingNow)) await conventionsStep(forge, address, forceAll || !!opts.steps?.includes("conventions"), opts);
     if (wants("weights", missingNow)) await weightsStep(address.host, address.projectPath, forceAll || !!opts.steps?.includes("weights"));
 
     if (!opts.review) {
@@ -279,6 +305,179 @@ async function testOrConfirm(profile: Pick<LlmProfile, "provider" | "model" | "b
   } catch (err) {
     s.stop(pc.red(`Test failed: ${(err as Error).message}`));
     if (!(await ask(select({ message: "Save the key anyway?", options: [{ value: true, label: "Yes" }, { value: false, label: "No, cancel" }] })))) throw new Cancelled();
+  }
+}
+
+// ---- step 2: conventions ----
+
+const gitOut = (args: string[]) => {
+  try {
+    return execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  } catch {
+    return null;
+  }
+};
+
+/** VISUAL/EDITOR may carry args ("code -w"), hence the shell. Returns the edited text. */
+function editInEditor(initial: string): string {
+  const dir = mkdtempSync(join(tmpdir(), "ethos-edit-"));
+  const file = join(dir, "conventions.md");
+  try {
+    writeFileSync(file, initial);
+    const editor = process.env.VISUAL || process.env.EDITOR || "vi";
+    const r = spawnSync(`${editor} "${file}"`, { stdio: "inherit", shell: true });
+    if (r.status !== 0) log.warn(`${editor} exited with ${r.status ?? r.signal}; keeping what was saved.`);
+    return readFileSync(file, "utf8");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function llmOrNull() {
+  try {
+    return createLlmProvider(process.env as LlmEnv);
+  } catch {
+    return null;
+  }
+}
+
+async function conventionsStep(forge: ForgeClient, address: GitAddress, change: boolean, opts: SetupOptions): Promise<void> {
+  const { host, projectPath } = address;
+  const cur = currentConventions(host, projectPath);
+  if (cur.fromRepo) {
+    log.info(`Conventions come from the repo's ${cur.path} — edit them there (it's what CI uses too).`);
+    return;
+  }
+  if (cur.path && opts.conventions === "edit") return approve(host, projectPath, editInEditor(readFileSync(cur.path, "utf8")), "", null);
+  if (cur.path && !opts.conventions) {
+    const text0 = readFileSync(cur.path, "utf8");
+    const keep = await ask(
+      select({
+        message: `Conventions: ${cur.path} (${lineCount(text0)} lines)`,
+        options: [
+          { value: "keep", label: "Keep" },
+          { value: "edit", label: "Edit in $EDITOR" },
+          { value: "new", label: "Replace (generate / suggest)" },
+        ],
+      }),
+    );
+    if (keep === "keep") return;
+    if (keep === "edit") return approve(host, projectPath, editInEditor(text0), "", null);
+  }
+
+  // Local checkout: --repo, else cwd when its origin is this project.
+  const top = opts.repo ?? gitOut(["rev-parse", "--show-toplevel"]);
+  const topOrigin = top ? gitOut(["-C", top, "remote", "get-url", "origin"]) : null;
+  const local = top && (opts.repo || (topOrigin && remoteProjectPath(topOrigin) === projectPath.toLowerCase())) ? top : null;
+  if (opts.repo && (!topOrigin || remoteProjectPath(topOrigin) !== projectPath.toLowerCase())) {
+    log.warn(`${opts.repo} doesn't look like a checkout of ${projectPath} (origin: ${topOrigin ?? "none"}). Its conventions may not fit.`);
+  }
+
+  const llm = llmOrNull();
+  const s = spinner();
+  s.start("Looking at the project");
+  let source: CrawlSource | null = local ? localSource(local) : null;
+  let files: string[] = [];
+  try {
+    if (!source) {
+      const p = await forge.getProject(projectPath);
+      source = forgeSource(forge, p.id, p.defaultBranch);
+    }
+    files = await source.files();
+  } catch (err) {
+    log.warn(`Couldn't list the project's files: ${(err as Error).message}`);
+    source = null;
+  }
+  const stack = source ? await detectStack(files, source.read).catch(() => []) : [];
+  const suggestion = suggestConventions(stack, cur.path ?? undefined);
+  // No checkout: the repo may still have a committed .ethos/conventions.md (what CI reads).
+  const repoFile = !local && source && files.includes(".ethos/conventions.md") ? await source.read(".ethos/conventions.md").catch(() => null) : null;
+  s.stop(stack.length ? `Stack: ${stack.join(", ")}` : "Stack not detected");
+
+  for (;;) {
+    const how = await ask(
+      select({
+        message: "Conventions for this project",
+        options: [
+          ...(repoFile ? [{ value: "repo", label: "Use the repo's .ethos/conventions.md", hint: "what CI uses" }] : []),
+          ...(source && llm ? [{ value: "gen", label: `Generate from ${local ? "this checkout" : `${host} (no checkout needed)`}`, hint: "you see the file list first" }] : []),
+          { value: "suggest", label: `Start from ${suggestion.split("/").slice(-2).join("/")}`, hint: "closest match" },
+          { value: "editor", label: "Write / paste in $EDITOR" },
+        ],
+      }),
+    );
+    if (how === "repo") return approve(host, projectPath, repoFile!, "", null);
+    if (how === "suggest") return approve(host, projectPath, readFileSync(suggestion, "utf8"), "", null);
+    if (how === "editor") return approve(host, projectPath, "", "", null);
+    const draft = await generateFlow(source!, files, stack, `${host}/${projectPath}`, llm!);
+    if (draft) return approve(host, projectPath, draft.conventions, draft.summary, () => generateFlow(source!, files, stack, `${host}/${projectPath}`, llm!));
+  }
+}
+
+async function generateFlow(source: CrawlSource, files: string[], stack: string[], project: string, llm: NonNullable<ReturnType<typeof llmOrNull>>) {
+  const picked = pickFiles(files);
+  note(`${picked.join("\n")}\n+ directory tree (folders only)`, `Files to send from ${source.label} (${picked.length})`);
+  if (!(await ask(confirm({ message: "Send these to the LLM?", initialValue: true })))) return null;
+
+  const s = spinner();
+  s.start("Reading files and scanning for secrets");
+  let scrub: Awaited<ReturnType<typeof scrubPrompt>>;
+  try {
+    scrub = await scrubPrompt(project, stack, dirTree(files), await readSections(source, picked));
+  } catch (err) {
+    s.stop(pc.red(`Nothing sent: ${(err as Error).message}`));
+    return null;
+  }
+  s.stop(`${scrub.sent.length} files ready`);
+  if (scrub.dropped.length) log.warn(`Left out (gitleaks flagged them): ${scrub.dropped.join(", ")}`);
+  if (scrub.scannerFailed) {
+    log.warn(`gitleaks couldn't run (${scrub.scannerError}). Install it: https://github.com/gitleaks/gitleaks#installing`);
+    if (!(await ask(confirm({ message: "Send without a secrets scan?", initialValue: false })))) return null;
+  }
+
+  s.start("Generating conventions");
+  try {
+    const out = await generateConventions(llm, scrub.prompt);
+    s.stop("Draft ready");
+    return out;
+  } catch (err) {
+    s.stop(pc.red(`Generation failed: ${(err as Error).message}`));
+    return null;
+  }
+}
+
+/** Show → approve / edit / regenerate; the 100-line cap is enforced here, on save. */
+async function approve(host: string, path: string, text0: string, summary: string, regen: (() => Promise<{ conventions: string; summary: string } | null>) | null): Promise<void> {
+  let draft = text0;
+  if (!draft.trim()) draft = editInEditor("# Team Conventions\n\n");
+  if (summary) note(summary, "What Ethos understood");
+  for (;;) {
+    const n = lineCount(draft);
+    const over = n > CONVENTIONS_MAX_LINES;
+    const choice = await ask(
+      select({
+        message: `Conventions — ${over ? pc.red(`${n}/${CONVENTIONS_MAX_LINES}`) : `${n}/${CONVENTIONS_MAX_LINES}`} lines`,
+        options: [
+          ...(over ? [] : [{ value: "save", label: "Save" }]),
+          { value: "view", label: "Show it" },
+          { value: "edit", label: over ? "Edit in $EDITOR (over the limit)" : "Edit in $EDITOR" },
+          ...(regen ? [{ value: "regen", label: "Generate again" }] : []),
+        ],
+      }),
+    );
+    if (choice === "view") note(draft.trimEnd(), "conventions.md");
+    else if (choice === "edit") draft = editInEditor(draft);
+    else if (choice === "regen") {
+      const next = await regen!();
+      if (next) {
+        draft = next.conventions;
+        if (next.summary) note(next.summary, "What Ethos understood");
+      }
+    } else {
+      const out = saveConventions(host, path, draft);
+      log.success(`Saved ${out}. Commit it as .ethos/conventions.md to share it with the team and CI.`);
+      return;
+    }
   }
 }
 

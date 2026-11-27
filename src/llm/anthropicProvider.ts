@@ -43,4 +43,12 @@ export class AnthropicProvider implements LLMProvider {
     }
     return parsed.data;
   }
+
+  async complete(prompt: string): Promise<string> {
+    const response = await this.client.messages.create({ model: this.model, max_tokens: 16000, messages: [{ role: "user", content: prompt }] });
+    // Thinking blocks come first on current models; only the text is the answer.
+    const text = response.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");
+    if (!text) throw new LlmParseError(`Model returned no text (stop_reason: ${response.stop_reason})`);
+    return text;
+  }
 }

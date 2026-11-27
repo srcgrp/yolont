@@ -43,6 +43,7 @@ interface GhRepo {
   full_name: string;
   name: string;
   html_url: string;
+  default_branch: string;
 }
 
 /**
@@ -292,7 +293,24 @@ export class GitHubForge implements ForgeClient {
   async getProject(project: ProjectRef): Promise<ForgeProject> {
     const r = await this.json<GhRepo>("GET", typeof project === "number" || /^\d+$/.test(project) ? `/repositories/${project}` : `/repos/${project}`);
     this.repoNames.set(r.id, r.full_name);
-    return { id: r.id, pathWithNamespace: r.full_name, name: r.name, webUrl: r.html_url };
+    return { id: r.id, pathWithNamespace: r.full_name, name: r.name, webUrl: r.html_url, defaultBranch: r.default_branch };
+  }
+
+  async listFiles(project: ProjectRef, ref: string): Promise<string[]> {
+    // `truncated: true` past ~100k entries — a partial list is fine for sampling.
+    const t = await this.json<{ tree: { path: string; type: string }[] }>("GET", `/repos/${await this.repo(project)}/git/trees/${encodeURIComponent(ref)}?recursive=1`);
+    return t.tree.filter((e) => e.type === "blob").map((e) => e.path);
+  }
+
+  async readFile(project: ProjectRef, path: string, ref: string): Promise<string | null> {
+    const p = path.split("/").map(encodeURIComponent).join("/");
+    try {
+      const res = await this.request("GET", `/repos/${await this.repo(project)}/contents/${p}?ref=${encodeURIComponent(ref)}`, undefined, "application/vnd.github.raw");
+      return await res.text();
+    } catch (err) {
+      if (err instanceof GitHubError && err.status === 404) return null;
+      throw err;
+    }
   }
 }
 

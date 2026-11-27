@@ -63,6 +63,7 @@ export interface ForgeProject {
   name: string;
   /** Project home page, for file links in comments. */
   webUrl: string;
+  defaultBranch: string;
 }
 
 export interface FindingPosition {
@@ -98,6 +99,10 @@ export interface ForgeClient {
   listMrDiscussionThreads(project: ProjectRef, mrIid: number): Promise<{ discussionId: string; notes: DiscussionComment[] }[]>;
   getCurrentUser(): Promise<{ username: string; id: number }>;
   getProject(project: ProjectRef): Promise<ForgeProject>;
+  /** Every file path at `ref` (blobs only). May be partial on huge repos. */
+  listFiles(project: ProjectRef, ref: string): Promise<string[]>;
+  /** File content at `ref`, or null if missing. */
+  readFile(project: ProjectRef, path: string, ref: string): Promise<string | null>;
 }
 
 /** "MR !12" / "PR #12" — for user-facing text. */

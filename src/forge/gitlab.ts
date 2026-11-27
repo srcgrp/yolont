@@ -264,7 +264,23 @@ export class GitLabForge implements ForgeClient {
 
   async getProject(projectId: ProjectRef): Promise<ForgeProject> {
     const project = await this.api.Projects.show(projectId);
-    return { id: project.id, pathWithNamespace: project.path_with_namespace, name: project.name, webUrl: project.web_url };
+    return { id: project.id, pathWithNamespace: project.path_with_namespace, name: project.name, webUrl: project.web_url, defaultBranch: project.default_branch };
+  }
+
+  async listFiles(projectId: ProjectRef, ref: string): Promise<string[]> {
+    // ponytail: capped at 20 pages (2000 entries) — enough to sample from; huge monorepos get a partial tree.
+    const tree = await this.api.Repositories.allRepositoryTrees(projectId, { ref, recursive: true, perPage: 100, maxPages: 20 });
+    return (tree as { path: string; type: string }[]).filter((e) => e.type === "blob").map((e) => e.path);
+  }
+
+  async readFile(projectId: ProjectRef, path: string, ref: string): Promise<string | null> {
+    try {
+      const raw = await this.api.RepositoryFiles.showRaw(projectId, path, ref);
+      return typeof raw === "string" ? raw : await (raw as Blob).text();
+    } catch (err) {
+      if (isNotFound(err)) return null;
+      throw err;
+    }
   }
 
   /** Best-effort: returns null if the pipeline has no test report (not all repos publish one). */

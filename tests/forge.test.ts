@@ -127,6 +127,20 @@ describe("GitHubForge", () => {
     expect(threads[0]!.notes.map((n) => n.authorUsername)).toEqual(["bot", "dev"]);
   });
 
+  it("lists blobs from the recursive tree and reads raw files, encoding each path segment", async () => {
+    const { fn, calls } = stubFetch([
+      ["GET /git/trees/main", () => ({ json: { truncated: false, tree: [{ path: "src", type: "tree" }, { path: "src/a b.ts", type: "blob" }] } })],
+      ["GET /contents/src/a%20b.ts", () => ({ text: "code" })],
+      ["GET /contents/missing", () => ({ status: 404, text: "{}" })],
+    ]);
+    const gh = new GitHubForge({ token: "t", fetch: fn });
+    expect(await gh.listFiles("o/r", "main")).toEqual(["src/a b.ts"]);
+    expect(await gh.readFile("o/r", "src/a b.ts", "main")).toBe("code");
+    expect(calls[1]!.url).toBe("https://api.github.com/repos/o/r/contents/src/a%20b.ts?ref=main");
+    expect(calls[1]!.headers.Accept).toBe("application/vnd.github.raw");
+    expect(await gh.readFile("o/r", "missing", "main")).toBeNull();
+  });
+
   it("maps check conclusions onto scoreFromJob's vocabulary", () => {
     expect(normalizeConclusion("completed", "success")).toBe("success");
     expect(normalizeConclusion("completed", "timed_out")).toBe("failed");

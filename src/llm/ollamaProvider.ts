@@ -44,4 +44,16 @@ export class OllamaProvider implements LLMProvider {
     }
     return parsed.data;
   }
+
+  async complete(prompt: string): Promise<string> {
+    const res = await fetch(`${this.opts.baseUrl.replace(/\/$/, "")}/api/chat`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: this.opts.model, stream: false, messages: [{ role: "user", content: prompt }] }),
+    });
+    if (!res.ok) throw new LlmParseError(`Ollama request failed: ${res.status} ${await res.text()}`);
+    const content = ((await res.json()) as { message?: { content?: string } }).message?.content;
+    if (!content) throw new LlmParseError("Ollama response had no message content");
+    return content;
+  }
 }

@@ -54,6 +54,8 @@ export async function withRetry<T>(fn: () => Promise<T>, opts: { attempts?: numb
 export interface LLMProvider {
   /** One call covering every llm/hybrid category — keeps cost/latency to a single request per MR. */
   review(input: ReviewInput): Promise<LlmReviewResponse>;
+  /** Plain text answer to a free-form prompt (conventions generation). */
+  complete(prompt: string): Promise<string>;
 }
 
 export class LlmParseError extends Error {

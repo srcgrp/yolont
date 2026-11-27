@@ -103,5 +103,7 @@ function createRawLlmProvider(env: LlmEnv): LLMProvider {
 function withToneSanitizer(provider: LLMProvider): LLMProvider {
   return {
     review: async (input: ReviewInput): Promise<LlmReviewResponse> => sanitizeReviewResponse(await provider.review(input)),
+    // Unsanitized: tone cleanup is for review prose, not generated files.
+    complete: (prompt) => provider.complete(prompt),
   };
 }

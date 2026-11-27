@@ -22,9 +22,53 @@ export class OpenCodeZenProvider implements LLMProvider {
   constructor(private opts: { apiKey: string; model: string; baseUrl?: string; useSession?: boolean }) {}
 
   async review(input: ReviewInput): Promise<LlmReviewResponse> {
-    const baseUrl = (this.opts.baseUrl ?? "https://opencode.ai/zen/v1").replace(/\/$/, "");
     const schema = buildReviewJsonSchema(input.categories.map((c) => c.name), input.zones?.map((h) => h.zone.id), !!input.reviewerFocus);
 
+    const { toolCallArgs, content } = await this.stream({
+      model: this.opts.model,
+      stream: true,
+      messages: [{ role: "user", content: buildReviewPrompt(input) }],
+      tools: [
+        {
+          type: "function",
+          function: {
+            name: TOOL_NAME,
+            description: "Submit the structured PR review, one entry per requested category.",
+            parameters: schema,
+          },
+        },
+      ],
+      tool_choice: { type: "function", function: { name: TOOL_NAME } },
+    });
+
+    const raw = toolCallArgs || content;
+    if (!raw) {
+      throw new LlmParseError("OpenCode Zen response had neither a tool call nor message content");
+    }
+
+    let json: unknown;
+    try {
+      json = JSON.parse(raw);
+    } catch (err) {
+      throw new LlmParseError(`OpenCode Zen response was not valid JSON: ${(err as Error).message}`, raw);
+    }
+
+    const parsed = LlmReviewResponseSchema.safeParse(json);
+    if (!parsed.success) {
+      throw new LlmParseError(`Schema validation failed: ${parsed.error.message}`, raw);
+    }
+    return parsed.data;
+  }
+
+  async complete(prompt: string): Promise<string> {
+    const { content } = await this.stream({ model: this.opts.model, stream: true, messages: [{ role: "user", content: prompt }] });
+    if (!content) throw new LlmParseError("OpenCode Zen response had no message content");
+    return content;
+  }
+
+  /** POSTs a streamed chat completion; returns the concatenated tool-call args and message content (reasoning deltas ignored). */
+  private async stream(body: Record<string, unknown>): Promise<{ toolCallArgs: string; content: string }> {
+    const baseUrl = (this.opts.baseUrl ?? "https://opencode.ai/zen/v1").replace(/\/$/, "");
     if (this.opts.useSession && !this.sessionId) {
       this.sessionId = crypto.randomUUID();
     }
@@ -36,22 +80,7 @@ export class OpenCodeZenProvider implements LLMProvider {
         authorization: `Bearer ${this.opts.apiKey}`,
         ...(this.sessionId ? { "x-opencode-session": this.sessionId } : {}),
       },
-      body: JSON.stringify({
-        model: this.opts.model,
-        stream: true,
-        messages: [{ role: "user", content: buildReviewPrompt(input) }],
-        tools: [
-          {
-            type: "function",
-            function: {
-              name: TOOL_NAME,
-              description: "Submit the structured PR review, one entry per requested category.",
-              parameters: schema,
-            },
-          },
-        ],
-        tool_choice: { type: "function", function: { name: TOOL_NAME } },
-      }),
+      body: JSON.stringify(body),
     });
 
     if (!res.ok) {
@@ -81,22 +110,6 @@ export class OpenCodeZenProvider implements LLMProvider {
       }
     }
 
-    const raw = toolCallArgs || content;
-    if (!raw) {
-      throw new LlmParseError("OpenCode Zen response had neither a tool call nor message content");
-    }
-
-    let json: unknown;
-    try {
-      json = JSON.parse(raw);
-    } catch (err) {
-      throw new LlmParseError(`OpenCode Zen response was not valid JSON: ${(err as Error).message}`, raw);
-    }
-
-    const parsed = LlmReviewResponseSchema.safeParse(json);
-    if (!parsed.success) {
-      throw new LlmParseError(`Schema validation failed: ${parsed.error.message}`, raw);
-    }
-    return parsed.data;
+    return { toolCallArgs, content };
   }
 }

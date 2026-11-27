@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { openDb } from "./db/client.js";
@@ -109,10 +109,19 @@ async function main(): Promise<void> {
     case "setup": {
       const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { step: { type: "string", multiple: true } } });
       const steps = values.step as Step[] | undefined;
-      const bad = steps?.find((s) => !["forge", "llm", "weights"].includes(s));
-      if (bad) throw new Error(`Unknown step '${bad}' — one of: forge, llm, weights`);
+      const bad = steps?.find((s) => !["forge", "llm", "conventions", "weights"].includes(s));
+      if (bad) throw new Error(`Unknown step '${bad}' — one of: forge, llm, conventions, weights`);
       if (!process.stdin.isTTY) throw new Error("setup is interactive — run it in a terminal.");
       await runSetup({ address: positionals[0], steps, all: !steps });
+      return;
+    }
+
+    case "conventions": {
+      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { repo: { type: "string" } } });
+      const action = positionals[0];
+      if (action !== "generate" && action !== "edit") throw new Error("Usage: cli.ts conventions generate|edit [<git address | MR/PR URL>] [--repo <checkout>]");
+      if (!process.stdin.isTTY) throw new Error("conventions is interactive — run it in a terminal.");
+      await runSetup({ address: positionals[1], steps: ["conventions"], conventions: action, repo: values.repo && resolve(values.repo) });
       return;
     }
 
@@ -223,7 +232,8 @@ async function main(): Promise<void> {
         [
           "Ethos — usage (npx tsx cli.ts …):",
           "  cli.ts   (no args)   guided: set up whatever is missing, then pick an open MR/PR to review",
-          "  cli.ts setup [<git address | MR/PR URL>] [--step forge|llm|weights]   (re-run setup; every step shows the saved value first)",
+          "  cli.ts conventions generate|edit [<git address | MR/PR URL>] [--repo <checkout>]   (LLM drafts from the repo; you approve/edit; max 100 lines)",
+          "  cli.ts setup [<git address | MR/PR URL>] [--step forge|llm|conventions|weights]   (re-run setup; every step shows the saved value first)",
           "  cli.ts review <MR/PR URL> [--pipeline-id N] [--focus \"...\"]   (or <project-id> <mr-iid> on the default host)",
           "  cli.ts sync-replies <MR/PR URL>   (or <project-id> <mr-iid>)",
           "  cli.ts backfill <project-id | group/project> [--host h] [--max-mrs 1000] [--with-llm] [--zones]   (--zones: match MRs to the project's zones.yaml, no LLM)",

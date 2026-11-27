@@ -26,12 +26,19 @@ The quickest start is the guided setup. Run it inside a checkout, or anywhere, a
 ```bash
 npx tsx cli.ts                 # asks only for what's missing, then lists open MRs/PRs to review
 npx tsx cli.ts setup           # walk every step (each shows the saved value: keep / change)
-npx tsx cli.ts setup --step llm   # one step: forge | llm | weights
+npx tsx cli.ts setup --step llm   # one step: forge | llm | conventions | weights
+npx tsx cli.ts conventions generate [--repo <checkout>]   # or: conventions edit
 ```
 
 The steps:
 - **Forge:** git address or MR/PR URL (defaults to `origin`). Ethos detects GitLab or GitHub, then asks for a token (with a link to create one) and checks it against the project.
 - **LLM:** a provider (Anthropic, OpenCode Zen, OpenRouter, OpenAI, any OpenAI-compatible gateway, Ollama), a model and a key. A real test review call checks it before anything is saved.
+- **Conventions:** if the project has no `conventions.md`, pick one of:
+  - **Generate:** from this checkout (`git ls-files`), or from the forge API when there's no checkout. Ethos reads instruction files (AGENTS.md, CLAUDE.md, CONTRIBUTING, .cursorrules), the README, lint/format/build configs and a spread of source and test samples. It never reads `.env*`, keys, lockfiles, binaries or symlinks. You see the file list before anything is sent. gitleaks scans the exact prompt and drops any flagged file; if gitleaks can't run, you're asked (default: don't send). The LLM then shows a summary of what it understood and a draft.
+  - **Start from** the closest existing conventions file (matched on the detected stack).
+  - **Write or paste** it in `$EDITOR`.
+
+  The draft shows its line count (`N/100`). Save refuses anything over 100 lines. The file goes to `~/.config/ethos/projects/<host>/<path>/conventions.md`. Commit it as `.ethos/conventions.md` to share it; a repo file always wins.
 - **Weights:** keep the defaults, a preset (Conventions-first, Balanced, Security-first) or custom. Custom shows the running total, and a total other than 100 can be scaled to 100. The result is saved as the project's own `rubric.yml` in `~/.config/ethos/projects/<host>/<path>/`.
 
 Git host, token and LLM settings live in `~/.config/ethos/config.yaml` (no secrets) plus

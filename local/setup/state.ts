@@ -15,7 +15,7 @@ import { DEFAULT_RUBRIC_PATH, userProjectDir } from "../paths.js";
  * Setup core shared by the TUI wizard and (Phase 5) the panel checklist: what's missing,
  * and the save/test operations behind each step. No prompts here.
  */
-export type Step = "forge" | "llm" | "weights";
+export type Step = "forge" | "llm" | "conventions" | "weights";
 
 export interface ProjectCtx {
   host?: string;
@@ -51,6 +51,7 @@ export function missingSteps(ctx: ProjectCtx, env: NodeJS.ProcessEnv = process.e
   const profileUsable = profile && (profile.provider === "ollama" || !!getSecret(`llm:${profile.name}`));
   if (!profileUsable && !LLM_ENV_KEYS.some((k) => env[k])) missing.push("llm");
 
+  if (ctx.host && ctx.projectPath && !resolveProjectFiles(ctx.host, ctx.projectPath).conventions) missing.push("conventions");
   if (ctx.host && ctx.projectPath && resolveProjectFiles(ctx.host, ctx.projectPath).rubric === DEFAULT_RUBRIC_PATH && !readSetupState(ctx.host, ctx.projectPath).weights) {
     missing.push("weights");
   }
