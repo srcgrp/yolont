@@ -126,8 +126,16 @@ about colleagues.
   "Per-repo conventions and memory" below); omit it to distill across all of an author's
   corrections/replies into a global (cross-repo) insight, same as before.
 
-- **`dashboard [--port 4173]`** — starts the backoffice at `http://127.0.0.1:4173`
-  (no auth — local-only). Build the frontend once first:
+- **`panel [--port 4173]`** (alias `dashboard`) — starts the panel on `127.0.0.1` only and prints
+  `http://127.0.0.1:4173/?token=…`. Open that URL: the token changes on every start and every API
+  call needs it (old bookmarks get "access token needed"). Besides the review data, the panel has:
+  - **Settings:** git hosts (add by address, test, replace or remove a token) and LLM profiles (add, test with latency, make default, replace key, remove). Secrets can be written but are never shown again, only masked.
+  - **Projects:** a setup checklist (git host, LLM, conventions, zones, weights) plus tabs:
+    - **Conventions:** an editor with an `N/100` line count. "Generate from repo" first lists the files to send; you untick what you don't want sent. The server re-checks that list and runs gitleaks before anything leaves. "Suggest closest" is there too.
+    - **Zones:** a YAML editor, "Generate from template" and "No zones".
+    - **Scoring:** a slider per category with a stacked share bar, a pass-threshold slider and presets. A live replay of the last 20 reviews shows old vs. new score and pass/fail flips before you save.
+
+  Build the frontend once first:
 
   ```bash
   cd backoffice/web && npm install && npm run build

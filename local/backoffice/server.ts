@@ -1,5 +1,7 @@
 import fastifyStatic from "@fastify/static";
-import Fastify from "fastify";
+import Fastify, { type FastifyInstance } from "fastify";
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ForgeClient } from "../../src/forge/types.js";
@@ -34,6 +36,7 @@ import {
 } from "../db/repo.js";
 import { computeAuthorTrend } from "../memory/trend.js";
 import { syncFindingDecision, type Vote } from "../review/syncDecision.js";
+import { registerSettings } from "./settings.js";
 
 const FINDING_TAGS = [
   "technical-debt",
@@ -58,9 +61,39 @@ export interface DashboardOptions {
   forgeFor?: (host: string) => ForgeClient;
 }
 
-export async function startDashboard(opts: DashboardOptions = {}): Promise<void> {
-  const db = openDb();
+export interface PanelOptions extends DashboardOptions {
+  db: DatabaseSync;
+  /** Required on every /api request as `Authorization: Bearer <token>`. */
+  token: string;
+  port: number;
+}
+
+/**
+ * The panel app, not yet listening (tests use `inject`). Security, before any route:
+ * - only Host 127.0.0.1:<port> / localhost:<port> (blocks DNS rebinding);
+ * - every /api/* route needs the per-start token in a header (a cross-site form or <img>
+ *   can't attach one, so no CSRF). Static files carry no data and stay open.
+ */
+export async function buildPanel(opts: PanelOptions): Promise<FastifyInstance> {
+  const { db } = opts;
   const app = Fastify({ logger: false });
+  const want = Buffer.from(opts.token);
+  const hosts = new Set([`127.0.0.1:${opts.port}`, `localhost:${opts.port}`]);
+  app.addHook("onRequest", async (req, reply) => {
+    if (!hosts.has(req.headers.host ?? "")) return reply.code(403).send({ error: "Unexpected Host header" });
+    // Decide on the route that matched, not the raw URL: the router percent-decodes, so
+    // "/%61pi/reviews" reaches /api/reviews while the raw string doesn't start with "/api/".
+    const route = req.routeOptions?.url;
+    let decoded = req.url;
+    try {
+      decoded = decodeURIComponent(req.url.split("?")[0]!);
+    } catch {
+      /* malformed escapes: fall back to the raw path */
+    }
+    if (!route?.startsWith("/api/") && !decoded.toLowerCase().replace(/\/+/g, "/").startsWith("/api/")) return;
+    const got = Buffer.from((req.headers.authorization ?? "").replace(/^Bearer\s+/i, ""));
+    if (got.length !== want.length || !timingSafeEqual(got, want)) return reply.code(401).send({ error: "Open the panel with the URL printed in the terminal (it carries the access token)." });
+  });
 
   const currentVote = (findingId: number): Vote =>
     (db.prepare(`SELECT vote FROM finding_votes WHERE finding_id = ?`).get(findingId) as { vote: Vote } | undefined)?.vote ?? null;
@@ -223,6 +256,8 @@ export async function startDashboard(opts: DashboardOptions = {}): Promise<void>
     return { ok: true };
   });
 
+  registerSettings(app, { db, forgeFor: opts.forgeFor ?? ((host) => { throw new Error(`No git host client for ${host}`); }) });
+
   await app.register(fastifyStatic, { root: WEB_DIST, wildcard: false });
   app.setNotFoundHandler((req, reply) => {
     if (req.raw.url?.startsWith("/api/")) {
@@ -232,7 +267,14 @@ export async function startDashboard(opts: DashboardOptions = {}): Promise<void>
     reply.sendFile("index.html");
   });
 
+  return app;
+}
+
+export async function startDashboard(opts: DashboardOptions = {}): Promise<void> {
   const port = opts.port ?? 4173;
+  const token = randomBytes(24).toString("base64url");
+  const app = await buildPanel({ ...opts, db: openDb(), token, port });
   await app.listen({ port, host: "127.0.0.1" });
-  console.log(`[dashboard] listening on http://127.0.0.1:${port}`);
+  console.log(`[panel] open http://127.0.0.1:${port}/?token=${token}`);
+  console.log("[panel] the token changes on every start; local access only.");
 }

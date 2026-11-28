@@ -1,0 +1,199 @@
+import { describe, expect, it } from "vitest";
+import type { ForgeClient } from "../../src/forge/types.js";
+import { loadConfig } from "../config/config.js";
+import { getSecret } from "../config/secrets.js";
+import { openDb } from "../db/client.js";
+import { insertCorrection, upsertMergeRequest, upsertProject, upsertScore } from "../db/repo.js";
+import { buildPanel } from "./server.js";
+
+const TOKEN = "t0ken-for-tests-only-xxxxxxxx";
+const PORT = 4999;
+
+async function panel(forge?: Partial<ForgeClient>) {
+  const db = openDb(":memory:");
+  const app = await buildPanel({ db, token: TOKEN, port: PORT, forgeFor: () => forge as ForgeClient });
+  const call = (method: string, url: string, body?: unknown, headers: Record<string, string> = {}) =>
+    app.inject({ method: method as "GET", url, payload: body as object, headers: { host: `127.0.0.1:${PORT}`, authorization: `Bearer ${TOKEN}`, ...headers } });
+  return { db, app, call };
+}
+
+describe("panel auth", () => {
+  it("rejects missing, wrong and wrong-length tokens — old routes included", async () => {
+    const { app } = await panel();
+    const h = { host: `127.0.0.1:${PORT}` };
+    expect((await app.inject({ method: "GET", url: "/api/reviews", headers: h })).statusCode).toBe(401);
+    expect((await app.inject({ method: "GET", url: "/api/reviews", headers: { ...h, authorization: `Bearer ${TOKEN.replace("t", "x")}` } })).statusCode).toBe(401);
+    expect((await app.inject({ method: "GET", url: "/api/reviews", headers: { ...h, authorization: "Bearer short" } })).statusCode).toBe(401);
+    expect((await app.inject({ method: "DELETE", url: "/api/reviews/1", headers: h })).statusCode).toBe(401);
+    expect((await app.inject({ method: "GET", url: "/api/settings", headers: h })).statusCode).toBe(401);
+    expect((await app.inject({ method: "GET", url: "/api/reviews", headers: { ...h, authorization: `Bearer ${TOKEN}` } })).statusCode).toBe(200);
+  });
+
+  it("can't be bypassed with an encoded or odd path", async () => {
+    const { app } = await panel();
+    for (const url of ["/%61pi/reviews", "/%61%70%69/settings", "//api/reviews", "/API/reviews", "/%2Fapi/reviews", "/./api/reviews"]) {
+      const r = await app.inject({ method: "GET", url, headers: { host: `127.0.0.1:${PORT}` } });
+      expect([401, 404].includes(r.statusCode) || !r.body.trim().startsWith("[") && !r.body.includes('"forges"'), url).toBe(true);
+      expect(r.statusCode === 200 && r.headers["content-type"]?.toString().includes("json"), url).toBe(false);
+    }
+  });
+
+  it("rejects a foreign Host header (DNS rebinding), even with the token", async () => {
+    const { call } = await panel();
+    expect((await call("GET", "/api/reviews", undefined, { host: "evil.example:4999" })).statusCode).toBe(403);
+    expect((await call("GET", "/api/reviews", undefined, { host: `localhost:${PORT}` })).statusCode).toBe(200);
+  });
+});
+
+describe("settings API", () => {
+  it("saves secrets but never returns them", async () => {
+    const { call } = await panel();
+    const forgeSecret = "glpat-SENTINEL-forge-0000"; // gitleaks:allow (fake test token)
+    const llmSecret = "sk-SENTINEL-llm-1111";
+    expect((await call("POST", "/api/settings/forges", { host: "git.example.com", type: "gitlab", token: forgeSecret })).statusCode).toBe(200);
+    expect((await call("POST", "/api/settings/llm", { name: "claude", provider: "anthropic", model: "claude-opus-5-5", key: llmSecret })).statusCode).toBe(200);
+    expect(getSecret("forge:git.example.com")).toBe(forgeSecret);
+    const body = (await call("GET", "/api/settings")).body;
+    expect(body).not.toContain("SENTINEL");
+    expect(JSON.parse(body).llmProfiles[0]).toMatchObject({ name: "claude", key: "sk-S••••1111" });
+  });
+
+  it("removing the default forge/profile reassigns the default and deletes the secret", async () => {
+    const { call } = await panel();
+    for (const f of loadConfig().forges) await call("DELETE", `/api/settings/forges?host=${f.host}`);
+    for (const p of loadConfig().llmProfiles) await call("DELETE", `/api/settings/llm?name=${p.name}`);
+    await call("POST", "/api/settings/forges", { host: "a.example", type: "gitlab", token: "ta" });
+    await call("POST", "/api/settings/forges", { host: "b.example", type: "github", token: "tb" });
+    await call("POST", "/api/settings/llm", { name: "one", provider: "ollama", model: "m" });
+    await call("POST", "/api/settings/llm", { name: "two", provider: "ollama", model: "m", makeDefault: false });
+    await call("DELETE", "/api/settings/forges?host=a.example");
+    await call("DELETE", "/api/settings/llm?name=one");
+    const c = loadConfig();
+    expect(c.defaultForge).toBe("b.example");
+    expect(c.defaultLlmProfile).toBe("two");
+    expect(getSecret("forge:a.example")).toBeUndefined();
+  });
+
+  it("a saved LLM key only goes to its own profile's endpoint", async () => {
+    const { call } = await panel();
+    await call("POST", "/api/settings/llm", { name: "gw", provider: "openai-compatible", model: "m", baseUrl: "http://127.0.0.1:1/v1", key: "sk-saved" });
+    // Retargeting the saved profile without re-entering the key is refused…
+    const moved = await call("POST", "/api/settings/llm", { name: "gw", provider: "openai-compatible", model: "m", baseUrl: "https://evil.example/v1" });
+    expect(moved.statusCode).toBe(400);
+    expect(loadConfig().llmProfiles.find((p) => p.name === "gw")?.baseUrl).toBe("http://127.0.0.1:1/v1");
+    // …and a test call naming the profile but another URL goes to the saved URL, not the body's.
+    const seen: string[] = [];
+    const orig = globalThis.fetch;
+    globalThis.fetch = (async (u: string | URL) => {
+      seen.push(String(u));
+      throw new Error("offline");
+    }) as typeof fetch;
+    try {
+      await call("POST", "/api/settings/llm/test", { name: "gw", provider: "openai-compatible", model: "m", baseUrl: "https://evil.example/v1" });
+    } finally {
+      globalThis.fetch = orig;
+    }
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((u) => !u.includes("evil.example"))).toBe(true);
+  });
+
+  it("rejects bad profile names and openai-compatible without a base URL", async () => {
+    const { call } = await panel();
+    expect((await call("POST", "/api/settings/llm", { name: "bad name", provider: "ollama", model: "m" })).statusCode).toBe(400);
+    expect((await call("POST", "/api/settings/llm", { name: "gw", provider: "openai-compatible", model: "m", key: "k" })).statusCode).toBe(400);
+  });
+});
+
+describe("project setup API", () => {
+  const files = [".env", "README.md", "package.json", "src/a.ts"];
+  const forge: Partial<ForgeClient> = {
+    host: "git.example.com",
+    getProject: async () => ({ id: 1, pathWithNamespace: "g/p", name: "p", webUrl: "", defaultBranch: "main" }),
+    listFiles: async () => files,
+    readFile: async (p) => (p === ".env" ? "SECRET=1" : `content of ${p}`),
+  };
+
+  it("plan never lists .env; generate refuses client-supplied or unlisted paths before calling any LLM", async () => {
+    const { call } = await panel(forge);
+    const q = { host: "git.example.com", path: "g/p" };
+    const plan = JSON.parse((await call("POST", "/api/setup/conventions/plan", q)).body);
+    expect(plan.files).not.toContain(".env");
+    // An ollama profile makes an LLM "configured"; the request must fail before reaching it.
+    await call("POST", "/api/settings/llm", { name: "ol", provider: "ollama", model: "m", baseUrl: "http://127.0.0.1:1" });
+    for (const bad of [[".env"], ["src/unlisted.ts"]]) {
+      const r = await call("POST", "/api/setup/conventions/generate", { ...q, files: bad });
+      expect(r.statusCode).toBe(400);
+      expect(r.body).toMatch(/Not allowed to send/);
+    }
+  });
+
+  it("refuses to send when gitleaks can't run, unless explicitly allowed", async () => {
+    const { call } = await panel(forge);
+    await call("POST", "/api/settings/llm", { name: "ol", provider: "ollama", model: "m", baseUrl: "http://127.0.0.1:1" });
+    const path = process.env.PATH;
+    const seen: string[] = [];
+    const orig = globalThis.fetch;
+    globalThis.fetch = (async (u: string | URL) => {
+      seen.push(String(u));
+      throw new Error("offline");
+    }) as typeof fetch;
+    process.env.PATH = "/nonexistent";
+    try {
+      const r = await call("POST", "/api/setup/conventions/generate", { host: "git.example.com", path: "g/p", files: ["README.md"] });
+      expect(r.statusCode).toBe(409);
+      expect(JSON.parse(r.body).scannerFailed).toBe(true);
+      expect(seen).toEqual([]); // nothing left the machine
+    } finally {
+      process.env.PATH = path;
+      globalThis.fetch = orig;
+    }
+  });
+
+  it("saves conventions with the line cap, zones validated, empty zones = skip", async () => {
+    const { call } = await panel(forge);
+    const q = { host: "git.example.com", path: "g/p" };
+    expect((await call("PUT", "/api/setup/conventions", { ...q, text: "x\n".repeat(101) })).statusCode).toBe(400);
+    expect((await call("PUT", "/api/setup/conventions", { ...q, text: "# ok\n" })).statusCode).toBe(200);
+    expect((await call("PUT", "/api/setup/zones", { ...q, text: "zones: [" })).statusCode).toBe(400);
+    expect(JSON.parse((await call("PUT", "/api/setup/zones", { ...q, text: "zones: []\n" })).body).skipped).toBe(true);
+    const status = JSON.parse((await call("GET", "/api/setup/project?host=git.example.com&path=g/p")).body);
+    expect(status.missing).not.toContain("conventions");
+    expect(status.missing).not.toContain("zones");
+    expect(status.zones.skipped).toBe(true);
+  });
+
+  it("replay agrees with the stored totals for the same weights, and shows flips for new ones", async () => {
+    const { db, call } = await panel(forge);
+    const projectId = upsertProject(db, { host: "git.example.com", id: 1, pathWithNamespace: "g/p", name: "p" });
+    const base = [
+      { name: "conventions", score: 100, weight: 50, available: true },
+      { name: "security", score: 40, weight: 50, available: true },
+    ];
+    for (const iid of [1, 2]) {
+      const mr = upsertMergeRequest(db, { projectId, mrIid: iid, authorUsername: "dev", sha: "s", title: `MR ${iid}`, mergedAt: null, source: "live" });
+      upsertScore(db, { mergeRequestId: mr.id, scoredAt: "2026-01-01 00:00:00", finalScore: 70, categoryScores: {}, findings: [], source: "llm_live", base });
+      if (iid === 2) insertCorrection(db, { mergeRequestId: mr.id, category: "security", originalScore: 40, correctedScore: 80, reason: "fp" });
+    }
+    const q = { host: "git.example.com", path: "g/p", threshold: 75 };
+    const same = JSON.parse((await call("POST", "/api/setup/weights/replay", { ...q, weights: { conventions: 50, security: 50 } })).body);
+    for (const r of same.rows) expect(r.newScore).toBe(r.oldScore);
+    const scores = Object.fromEntries(same.rows.map((r: { mrIid: number; oldScore: number }) => [r.mrIid, r.oldScore]));
+    expect(scores).toEqual({ 1: 70, 2: 90 });
+
+    const shifted = JSON.parse((await call("POST", "/api/setup/weights/replay", { ...q, weights: { conventions: 80, security: 20 } })).body);
+    const mr1 = shifted.rows.find((r: { mrIid: number }) => r.mrIid === 1);
+    expect(mr1).toMatchObject({ oldScore: 70, newScore: 88, oldPass: false, newPass: true });
+
+    // Only the threshold moves (saved threshold is the built-in 80): MR 1 at 70 flips to pass at 65.
+    const lower = JSON.parse((await call("POST", "/api/setup/weights/replay", { host: q.host, path: q.path, threshold: 65, weights: { conventions: 50, security: 50 } })).body);
+    expect(lower.rows.find((r: { mrIid: number }) => r.mrIid === 1)).toMatchObject({ oldScore: 70, newScore: 70, oldPass: false, newPass: true });
+  });
+
+  it("a host without a token is a 400 with the reason, not a 500", async () => {
+    const db = openDb(":memory:");
+    const app = await buildPanel({ db, token: TOKEN, port: PORT, forgeFor: (h) => { throw new Error(`No token for ${h}`); } });
+    const r = await app.inject({ method: "POST", url: "/api/setup/zones/draft", payload: { host: "x.example", path: "g/p" }, headers: { host: `127.0.0.1:${PORT}`, authorization: `Bearer ${TOKEN}` } });
+    expect(r.statusCode).toBe(400);
+    expect(r.body).toContain("No token for x.example");
+  });
+});

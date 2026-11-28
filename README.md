@@ -144,3 +144,7 @@ comment appear.
 Auto-fixing findings, non-GitLab platforms, Slack/dashboards, model fine-tuning. See the
 PRD in the repo root for the original brief — not followed literally where it assumed
 GitHub Actions; this repo targets GitLab CI on a single thin runner instead.
+
+## License
+
+Ethos is **source-available** under the [Functional Source License 1.1 (FSL-1.1-ALv2)](LICENSE.md). You may use, modify and redistribute it for any purpose except offering a competing commercial product or service: internal use at your company, education and research are all fine. Two years after each version is released, that version also becomes available under the Apache License 2.0.

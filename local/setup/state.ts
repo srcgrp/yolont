@@ -5,8 +5,8 @@ import type { ForgeClient, ProjectRef } from "../../src/forge/types.js";
 import { createProviderFromProfile } from "../../src/llm/index.js";
 import { loadRubric } from "../../src/rubric/loader.js";
 import { RubricSchema } from "../../src/rubric/schema.js";
-import { LLM_ENV_KEYS, loadConfig, type LlmProfile } from "../config/config.js";
-import { getSecret } from "../config/secrets.js";
+import { LLM_ENV_KEYS, loadConfig, reapplyConfigToEnv, saveConfig, type LlmProfile } from "../config/config.js";
+import { deleteSecret, getSecret, setSecret } from "../config/secrets.js";
 import { resolveProjectFiles } from "../conventions/resolve.js";
 import { forgeToken } from "../forge.js";
 import { DEFAULT_RUBRIC_PATH, userProjectDir } from "../paths.js";
@@ -75,7 +75,75 @@ export function tokenHelpUrl(type: "gitlab" | "github", host: string, baseUrl?: 
   return `${(baseUrl ?? `https://${host}`).replace(/\/$/, "")}/-/user_settings/personal_access_tokens?name=Ethos&scopes=api`;
 }
 
+/** Records host→type (and the token when given — only ever on an explicit save). First forge becomes the default. */
+export function saveForge(host: string, type: "gitlab" | "github", token?: string): void {
+  const config = loadConfig();
+  const saved = config.forges.find((f) => f.host === host);
+  if (saved) saved.type = type;
+  else config.forges.push({ host, type });
+  config.defaultForge ??= host;
+  saveConfig(config);
+  if (token) setSecret(`forge:${host}`, token);
+}
+
+export function removeForge(host: string): void {
+  const config = loadConfig();
+  config.forges = config.forges.filter((f) => f.host !== host);
+  if (config.defaultForge === host) config.defaultForge = config.forges[0]?.host;
+  saveConfig(config);
+  deleteSecret(`forge:${host}`);
+}
+
 // ---- llm ----
+
+export interface ProviderPreset {
+  label: string;
+  provider: LlmProfile["provider"];
+  name: string;
+  baseUrl?: string;
+  model?: string;
+  hint?: string;
+}
+
+// Models aren't guessed for gateways whose catalog we don't track — the user types the id.
+export const PROVIDER_PRESETS: ProviderPreset[] = [
+  { label: "Anthropic (Claude API)", provider: "anthropic", name: "anthropic", model: "claude-opus-5-5", hint: "or claude-sonnet-5-5 — cheaper" },
+  { label: "OpenCode Zen", provider: "openai-compatible", name: "opencode-zen", baseUrl: "https://opencode.ai/zen/v1", model: "deepseek-v4-flash-free", hint: "has a free tier" },
+  { label: "OpenRouter", provider: "openai-compatible", name: "openrouter", baseUrl: "https://openrouter.ai/api/v1" },
+  { label: "OpenAI", provider: "openai-compatible", name: "openai", baseUrl: "https://api.openai.com/v1" },
+  { label: "Other OpenAI-compatible gateway", provider: "openai-compatible", name: "gateway" },
+  { label: "Ollama (local, offline)", provider: "ollama", name: "ollama", baseUrl: "http://localhost:11434", model: "qwen2.5-coder", hint: "no key" },
+];
+
+export const PROFILE_NAME = /^[a-z0-9][a-z0-9._-]*$/i;
+
+/** Adds or updates a profile (names are immutable: the key lives under `llm:<name>`) and makes it the default. */
+export function saveLlmProfile(profile: LlmProfile, key?: string, makeDefault = true): void {
+  if (!PROFILE_NAME.test(profile.name)) throw new Error("Profile name: letters, digits, . _ -");
+  const config = loadConfig();
+  config.llmProfiles = [...config.llmProfiles.filter((p) => p.name !== profile.name), profile];
+  if (makeDefault || !config.defaultLlmProfile) config.defaultLlmProfile = profile.name;
+  saveConfig(config);
+  if (key) setSecret(`llm:${profile.name}`, key);
+  reapplyConfigToEnv();
+}
+
+export function setDefaultLlmProfile(name: string): void {
+  const config = loadConfig();
+  if (!config.llmProfiles.some((p) => p.name === name)) throw new Error(`No profile '${name}'`);
+  config.defaultLlmProfile = name;
+  saveConfig(config);
+  reapplyConfigToEnv();
+}
+
+export function removeLlmProfile(name: string): void {
+  const config = loadConfig();
+  config.llmProfiles = config.llmProfiles.filter((p) => p.name !== name);
+  if (config.defaultLlmProfile === name) config.defaultLlmProfile = config.llmProfiles[0]?.name;
+  saveConfig(config);
+  deleteSecret(`llm:${name}`);
+  reapplyConfigToEnv();
+}
 
 /** A real review call on a one-line diff — proves key, model, base URL and JSON-schema output all work. */
 export async function testLlmProfile(profile: Pick<LlmProfile, "provider" | "model" | "baseUrl">, apiKey: string | undefined): Promise<void> {
@@ -121,14 +189,15 @@ export function normalizeWeights(weights: Record<string, number>): Record<string
  * resolveProjectFiles picks it up. Commit it as .ethos/rubric.yml to share it with the team/CI.
  * ponytail: a copy, so later changes to the built-in rubric's other fields don't flow into it.
  */
-export function saveWeights(host: string, path: string, weights: Record<string, number> | null): string | null {
+export function saveWeights(host: string, path: string, weights: Record<string, number> | null, threshold?: number): string | null {
   if (!weights) {
     writeSetupState(host, path, { weights: "default" });
     return null;
   }
   const source = resolveProjectFiles(host, path).rubric;
-  const raw = yaml.load(readFileSync(source, "utf8")) as { categories: { name: string; weight: number }[] };
+  const raw = yaml.load(readFileSync(source, "utf8")) as { categories: { name: string; weight: number }[]; threshold?: number };
   for (const c of raw.categories) if (c.name in weights) c.weight = weights[c.name]!;
+  if (threshold !== undefined) raw.threshold = threshold;
   RubricSchema.parse(raw); // must still sum to 100 etc. — never write a rubric the loader rejects
   const out = join(userProjectDir(host, path), "rubric.yml");
   mkdirSync(userProjectDir(host, path), { recursive: true });
@@ -137,11 +206,12 @@ export function saveWeights(host: string, path: string, weights: Record<string, 
   return out;
 }
 
-export function currentWeights(host: string, path: string): { weights: Record<string, number>; rubricPath: string; fromRepo: boolean } {
+export function currentWeights(host: string, path: string): { weights: Record<string, number>; threshold: number; rubricPath: string; fromRepo: boolean } {
   const rubricPath = resolveProjectFiles(host, path).rubric;
   const rubric = loadRubric(rubricPath);
   return {
     weights: Object.fromEntries(rubric.categories.map((c) => [c.name, c.weight])),
+    threshold: rubric.threshold,
     rubricPath,
     // Not the built-in and not ours: it's the repo's committed .ethos/rubric.yml, which wins.
     fromRepo: rubricPath !== DEFAULT_RUBRIC_PATH && !rubricPath.startsWith(userProjectDir(host, path)),

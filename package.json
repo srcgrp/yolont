@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "description": "Ethos — self-hosted PR/MR quality scorer (0-100) for GitHub and GitLab: deterministic checks + LLM rubric review",
   "private": true,
+  "license": "FSL-1.1-ALv2",
   "type": "module",
   "engines": {
     "node": ">=20"

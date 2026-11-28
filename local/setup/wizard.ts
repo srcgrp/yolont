@@ -12,12 +12,11 @@ import { createLlmProvider, type LlmEnv } from "../../src/llm/index.js";
 import {
   CONVENTIONS_MAX_LINES,
   currentConventions,
-  detectStack,
   dirTree,
-  forgeSource,
   generateConventions,
   lineCount,
-  localSource,
+  lookAtProject,
+  type ProjectLook,
   pickFiles,
   readSections,
   saveConventions,
@@ -25,12 +24,11 @@ import {
   suggestConventions,
   type CrawlSource,
 } from "../conventions/generate.js";
-import { remoteProjectPath } from "../conventions/resolve.js";
 import { currentZones, draftZones, renderZonesYaml, saveZones, skipZones } from "../zones/generate.js";
 import { ZonesError } from "../../src/zones/zones.js";
 import { DEFAULT_RUBRIC_PATH } from "../paths.js";
 import { runInteractiveReview } from "../review/interactiveReview.js";
-import { currentWeights, missingSteps, normalizeWeights, presetFits, saveWeights, testForge, testLlmProfile, tokenHelpUrl, WEIGHT_PRESETS, type Step } from "./state.js";
+import { PROFILE_NAME, PROVIDER_PRESETS, saveForge, saveLlmProfile, currentWeights, missingSteps, normalizeWeights, presetFits, saveWeights, testForge, testLlmProfile, tokenHelpUrl, WEIGHT_PRESETS, type Step } from "./state.js";
 
 class Cancelled extends Error {}
 
@@ -192,10 +190,7 @@ async function forgeStep(detected: GitAddress | null, raw: string | undefined, c
       }
     }
 
-    if (isNew) setSecret(`forge:${address.host}`, token);
-    if (!saved) config.forges.push({ host: address.host, type });
-    config.defaultForge ??= address.host;
-    saveConfig(config);
+    saveForge(address.host, type, isNew ? token : undefined);
     if (isNew) log.success(`Token saved to ${secretBackend()}.`);
     return { forge, address };
   }
@@ -203,24 +198,6 @@ async function forgeStep(detected: GitAddress | null, raw: string | undefined, c
 
 // ---- step 4: LLM profile ----
 
-interface ProviderPreset {
-  label: string;
-  provider: LlmProfile["provider"];
-  name: string;
-  baseUrl?: string;
-  model?: string;
-  hint?: string;
-}
-
-// Models aren't guessed for gateways whose catalog we don't track — the user types the id.
-const PROVIDER_PRESETS: ProviderPreset[] = [
-  { label: "Anthropic (Claude API)", provider: "anthropic", name: "anthropic", model: "claude-opus-5-5", hint: "or claude-sonnet-5-5 — cheaper" },
-  { label: "OpenCode Zen", provider: "openai-compatible", name: "opencode-zen", baseUrl: "https://opencode.ai/zen/v1", model: "deepseek-v4-flash-free", hint: "has a free tier" },
-  { label: "OpenRouter", provider: "openai-compatible", name: "openrouter", baseUrl: "https://openrouter.ai/api/v1" },
-  { label: "OpenAI", provider: "openai-compatible", name: "openai", baseUrl: "https://api.openai.com/v1" },
-  { label: "Other OpenAI-compatible gateway", provider: "openai-compatible", name: "gateway" },
-  { label: "Ollama (local, offline)", provider: "ollama", name: "ollama", baseUrl: "http://localhost:11434", model: "qwen2.5-coder", hint: "no key" },
-];
 
 async function llmStep(change: boolean): Promise<void> {
   const config = loadConfig();
@@ -289,14 +266,10 @@ async function llmStep(change: boolean): Promise<void> {
     text({
       message: "Name this profile",
       initialValue: taken.has(preset.name) ? `${preset.name}-${model.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}` : preset.name,
-      validate: (v) => (/^[a-z0-9][a-z0-9._-]*$/i.test(v ?? "") ? undefined : "Letters, digits, . _ -"),
+      validate: (v) => (PROFILE_NAME.test(v ?? "") ? undefined : "Letters, digits, . _ -"),
     }),
   );
-  fresh.llmProfiles = [...fresh.llmProfiles.filter((p) => p.name !== name), { name, provider: preset.provider, model, ...(baseUrl && { baseUrl }) }];
-  fresh.defaultLlmProfile = name;
-  saveConfig(fresh);
-  if (key) setSecret(`llm:${name}`, key);
-  reapplyConfigToEnv();
+  saveLlmProfile({ name, provider: preset.provider, model, ...(baseUrl && { baseUrl }) }, key);
   log.success(`Profile '${name}' saved and set as default${key ? ` (key in ${secretBackend()})` : ""}.`);
 }
 
@@ -315,13 +288,6 @@ async function testOrConfirm(profile: Pick<LlmProfile, "provider" | "model" | "b
 
 // ---- step 2: conventions ----
 
-const gitOut = (args: string[]) => {
-  try {
-    return execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-  } catch {
-    return null;
-  }
-};
 
 /** VISUAL/EDITOR may carry args ("code -w"), hence the shell. Returns the edited text. */
 function editInEditor(initial: string, name = "conventions.md"): string {
@@ -346,46 +312,22 @@ function llmOrNull() {
   }
 }
 
-interface ProjectLook {
-  source: CrawlSource | null;
-  files: string[];
-  /** Local checkout dir, when the crawl is from one. */
-  local: string | null;
-  stack: string[];
-}
 const looks = new Map<string, Promise<ProjectLook>>();
 
-/** File list + stack from --repo, the cwd checkout (origin must match), else the forge's default branch. Once per run. */
-function lookAtProject(forge: ForgeClient, address: GitAddress, opts: SetupOptions): Promise<ProjectLook> {
+/** Once per wizard run (a run is short; the panel calls lookAtProject fresh each time). */
+function lookAtProjectOnce(forge: ForgeClient, address: GitAddress, opts: SetupOptions): Promise<ProjectLook> {
   const key = `${address.host}/${address.projectPath}/${opts.repo ?? ""}`;
   if (!looks.has(key)) looks.set(key, doLook(forge, address, opts));
   return looks.get(key)!;
 }
 
 async function doLook(forge: ForgeClient, { projectPath }: GitAddress, opts: SetupOptions): Promise<ProjectLook> {
-  const top = opts.repo ?? gitOut(["rev-parse", "--show-toplevel"]);
-  const topOrigin = top ? gitOut(["-C", top, "remote", "get-url", "origin"]) : null;
-  const matches = !!topOrigin && remoteProjectPath(topOrigin) === projectPath.toLowerCase();
-  const local = top && (opts.repo || matches) ? top : null;
-  if (opts.repo && !matches) log.warn(`${opts.repo} doesn't look like a checkout of ${projectPath} (origin: ${topOrigin ?? "none"}). What's drafted from it may not fit.`);
-
   const s = spinner();
   s.start("Looking at the project");
-  let source: CrawlSource | null = local ? localSource(local) : null;
-  let files: string[] = [];
-  try {
-    if (!source) {
-      const p = await forge.getProject(projectPath);
-      source = forgeSource(forge, p.id, p.defaultBranch);
-    }
-    files = await source.files();
-  } catch (err) {
-    s.stop(pc.yellow(`Couldn't list the project's files: ${(err as Error).message}`));
-    return { source: null, files: [], local, stack: [] };
-  }
-  const stack = await detectStack(files, source.read).catch(() => []);
-  s.stop(`${files.length} files · stack: ${stack.join(", ") || "not detected"}`);
-  return { source, files, local, stack };
+  const look = await lookAtProject(forge, projectPath, opts.repo);
+  if (look.mismatch) log.warn(`${look.mismatch} What's drafted from it may not fit.`);
+  s.stop(look.error ? pc.yellow(`Couldn't list the project's files: ${look.error}`) : `${look.files.length} files · stack: ${look.stack.join(", ") || "not detected"}`);
+  return look;
 }
 
 async function conventionsStep(forge: ForgeClient, address: GitAddress, change: boolean, opts: SetupOptions): Promise<void> {
@@ -412,7 +354,7 @@ async function conventionsStep(forge: ForgeClient, address: GitAddress, change: 
     if (keep === "edit") return approve(host, projectPath, editInEditor(text0), "", null);
   }
 
-  const { source, files, local, stack } = await lookAtProject(forge, address, opts);
+  const { source, files, local, stack } = await lookAtProjectOnce(forge, address, opts);
   const llm = llmOrNull();
   const suggestion = suggestConventions(stack, cur.path ?? undefined);
   // No checkout: the repo may still have a committed .ethos/conventions.md (what CI reads).
@@ -533,7 +475,7 @@ async function zonesStep(forge: ForgeClient, address: GitAddress, change: boolea
     if (keep === "edit") return saveZonesLoop(host, projectPath, editInEditor(raw0, "zones.yaml"), cur.graph);
   }
 
-  const { source, files, local, stack } = await lookAtProject(forge, address, opts);
+  const { source, files, local, stack } = await lookAtProjectOnce(forge, address, opts);
   const repoFile = !local && source && files.includes(".ethos/zones.yaml") ? await source.read(".ethos/zones.yaml").catch(() => null) : null;
   const draft = draftZones(files, stack);
   const draftYaml = renderZonesYaml(draft.zones, draft.templates);

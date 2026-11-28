@@ -191,6 +191,7 @@ async function main(): Promise<void> {
       return;
     }
 
+    case "panel":
     case "dashboard": {
       const { values } = parseArgs({
         args: rest,
@@ -243,7 +244,7 @@ async function main(): Promise<void> {
           "  cli.ts sync-replies <MR/PR URL>   (or <project-id> <mr-iid>)",
           "  cli.ts backfill <project-id | group/project> [--host h] [--max-mrs 1000] [--with-llm] [--zones]   (--zones: match MRs to the project's zones.yaml, no LLM)",
           "  cli.ts distill [--author <username>] [--project <project-id>] [--host h]",
-          "  cli.ts dashboard [--port 4173]",
+          "  cli.ts panel [--port 4173]   (alias: dashboard; prints a URL with a per-start access token)",
           "  cli.ts zones generate|edit [<git address | MR/PR URL>] [--repo <checkout>]   (draft zones from the stack's template; edit / skip)",
           "  cli.ts zones <group/project> [--host h]   (print the project's zone map as Mermaid)",
           "  cli.ts zones graph <group/project> --repo <checkout> [--host h]   (write zones.graph.json: files red zones import)",

@@ -1,10 +1,12 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AuthorDetailPage } from "./pages/AuthorDetailPage.js";
 import { AuthorsPage } from "./pages/AuthorsPage.js";
 import { FindingsPage } from "./pages/FindingsPage.js";
 import { MemoryPage } from "./pages/MemoryPage.js";
 import { ReviewDetailPage } from "./pages/ReviewDetailPage.js";
 import { ReviewsPage } from "./pages/ReviewsPage.js";
+import { ProjectsPage } from "./pages/ProjectsPage.js";
+import { SettingsPage } from "./pages/SettingsPage.js";
 import { ZonesPage } from "./pages/ZonesPage.js";
 
 type View =
@@ -14,10 +16,26 @@ type View =
   | { name: "reviews" }
   | { name: "review"; mergeRequestId: number }
   | { name: "findings" }
-  | { name: "zones" };
+  | { name: "zones" }
+  | { name: "projects" }
+  | { name: "settings" };
 
 export function App() {
   const [view, setView] = useState<View>({ name: "authors" });
+  const [unauthorized, setUnauthorized] = useState(false);
+  useEffect(() => {
+    const on = () => setUnauthorized(true);
+    window.addEventListener("ethos-unauthorized", on);
+    return () => window.removeEventListener("ethos-unauthorized", on);
+  }, []);
+  if (unauthorized) {
+    return (
+      <div className="main">
+        <h2>Access token needed</h2>
+        <p>Open the panel with the URL printed in the terminal (it carries a token that changes on every start).</p>
+      </div>
+    );
+  }
 
   return (
     <div className="app">
@@ -38,6 +56,13 @@ export function App() {
         <button className={view.name === "zones" ? "active" : ""} onClick={() => setView({ name: "zones" })}>
           Zones
         </button>
+        <hr style={{ borderColor: "#2a2d35", width: "100%" }} />
+        <button className={view.name === "projects" ? "active" : ""} onClick={() => setView({ name: "projects" })}>
+          Projects
+        </button>
+        <button className={view.name === "settings" ? "active" : ""} onClick={() => setView({ name: "settings" })}>
+          Settings
+        </button>
       </nav>
       <main className="main">
         {view.name === "authors" && <AuthorsPage onSelectAuthor={(username) => setView({ name: "author", username })} />}
@@ -48,6 +73,8 @@ export function App() {
         )}
         {view.name === "memory" && <MemoryPage />}
         {view.name === "zones" && <ZonesPage onSelectReview={(mergeRequestId) => setView({ name: "review", mergeRequestId })} />}
+        {view.name === "projects" && <ProjectsPage onOpenSettings={() => setView({ name: "settings" })} />}
+        {view.name === "settings" && <SettingsPage />}
         {view.name === "findings" && <FindingsPage onSelectReview={(mergeRequestId) => setView({ name: "review", mergeRequestId })} />}
       </main>
     </div>

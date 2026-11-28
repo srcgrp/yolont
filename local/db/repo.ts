@@ -145,14 +145,78 @@ export function refreshScores(db: DatabaseSync, mergeRequestId: number): void {
     .all(mergeRequestId) as unknown as { id: number; scored_at: string; base_json: string }[];
   const update = db.prepare(`UPDATE scores SET final_score = ?, category_scores_json = ? WHERE id = ?`);
   for (const row of rows) {
-    const corrections = db
-      .prepare(`SELECT category, corrected_score FROM corrections WHERE merge_request_id = ? AND created_at >= ? ORDER BY created_at, id`)
-      .all(mergeRequestId, row.scored_at) as unknown as { category: string | null; corrected_score: number }[];
-    const latest = new Map(corrections.map((c) => [c.category, c.corrected_score]));
-    const categories = (JSON.parse(row.base_json) as ScoreBase).map((c) => ({ ...c, score: latest.get(c.name) ?? c.score, findings: [] }));
-    const { finalScore } = computeFinalScore(categories, 0);
-    update.run(latest.get(null) ?? finalScore, JSON.stringify(Object.fromEntries(categories.map((c) => [c.name, c.score]))), row.id);
+    const r = scoreFromBase(JSON.parse(row.base_json) as ScoreBase, correctionsSince(db, mergeRequestId, row.scored_at));
+    update.run(r.finalScore, JSON.stringify(r.categoryScores), row.id);
   }
+}
+
+type BaseCorrection = { category: string | null; corrected_score: number };
+
+function correctionsSince(db: DatabaseSync, mergeRequestId: number, scoredAt: string): BaseCorrection[] {
+  return db
+    .prepare(`SELECT category, corrected_score FROM corrections WHERE merge_request_id = ? AND created_at >= ? ORDER BY created_at, id`)
+    .all(mergeRequestId, scoredAt) as unknown as BaseCorrection[];
+}
+
+/** The one place a total is derived: machine base + latest correction per category (+ optional new weights). */
+export function scoreFromBase(base: ScoreBase, corrections: BaseCorrection[], weights?: Record<string, number>): { finalScore: number; categoryScores: Record<string, number>; overridden: boolean } {
+  const latest = new Map(corrections.map((c) => [c.category, c.corrected_score]));
+  const categories = base.map((c) => ({ ...c, weight: weights?.[c.name] ?? c.weight, score: latest.get(c.name) ?? c.score, findings: [] }));
+  const { finalScore } = computeFinalScore(categories, 0);
+  const override = latest.get(null);
+  return { finalScore: override ?? finalScore, categoryScores: Object.fromEntries(categories.map((c) => [c.name, c.score])), overridden: override !== undefined };
+}
+
+export interface ReplayRow {
+  mergeRequestId: number;
+  mrIid: number;
+  title: string | null;
+  scoredAt: string;
+  oldScore: number;
+  newScore: number;
+  oldPass: boolean;
+  newPass: boolean;
+  /** A total-score correction pins the result; weights can't move it. */
+  overridden: boolean;
+}
+
+/**
+ * "Last N reviews with these weights": same scoreFromBase as refreshScores, so replay and the
+ * stored totals agree. Rows without a base snapshot (pre-Phase 0) can't be replayed and are skipped.
+ */
+export function replayScores(
+  db: DatabaseSync,
+  projectId: number,
+  weights: Record<string, number>,
+  threshold: number,
+  limit = 20,
+  /** Threshold the stored scores were judged by (the saved rubric's) — so moving only the slider shows flips. */
+  oldThreshold = threshold,
+): { rows: ReplayRow[]; skipped: number } {
+  const all = db
+    .prepare(
+      `SELECT s.merge_request_id, s.scored_at, s.final_score, s.base_json, m.mr_iid, m.title
+       FROM scores s JOIN merge_requests m ON m.id = s.merge_request_id
+       WHERE m.project_id = ? ORDER BY s.scored_at DESC LIMIT ?`,
+    )
+    .all(projectId, limit) as unknown as { merge_request_id: number; scored_at: string; final_score: number; base_json: string | null; mr_iid: number; title: string | null }[];
+  const rows: ReplayRow[] = [];
+  for (const r of all) {
+    if (!r.base_json) continue;
+    const next = scoreFromBase(JSON.parse(r.base_json) as ScoreBase, correctionsSince(db, r.merge_request_id, r.scored_at), weights);
+    rows.push({
+      mergeRequestId: r.merge_request_id,
+      mrIid: r.mr_iid,
+      title: r.title,
+      scoredAt: r.scored_at,
+      oldScore: r.final_score,
+      newScore: next.finalScore,
+      oldPass: r.final_score >= oldThreshold,
+      newPass: next.finalScore >= threshold,
+      overridden: next.overridden,
+    });
+  }
+  return { rows, skipped: all.length - rows.length };
 }
 
 /** Gives each finding a stable row/id — see `findings` table comment in schema.sql for the

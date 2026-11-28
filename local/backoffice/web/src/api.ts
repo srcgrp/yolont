@@ -204,23 +204,132 @@ export interface CorrectionPatch {
   correctedNote: string | null;
 }
 
-async function getJson<T>(url: string): Promise<T> {
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`${url}: ${res.status}`);
-  return res.json() as Promise<T>;
+/** Per-start access token: arrives once as ?token=, kept for this tab only, stripped from the URL. */
+function accessToken(): string {
+  const fromUrl = new URLSearchParams(location.search).get("token");
+  if (fromUrl) {
+    try {
+      sessionStorage.setItem("ethos-token", fromUrl);
+    } catch {
+      /* storage blocked: the in-memory copy below still works for this page load */
+    }
+    history.replaceState(null, "", location.pathname + location.hash);
+    memToken = fromUrl;
+  }
+  try {
+    return memToken ?? sessionStorage.getItem("ethos-token") ?? "";
+  } catch {
+    return memToken ?? "";
+  }
+}
+let memToken: string | null = null;
+accessToken();
+
+/** Server's own error message when it sent one (400s carry the reason to show the user). */
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly body: Record<string, unknown>,
+  ) {
+    super(message);
+  }
 }
 
-async function sendJson<T = void>(url: string, method: string, body?: unknown): Promise<T> {
+async function request<T>(url: string, method = "GET", body?: unknown): Promise<T> {
   const res = await fetch(url, {
     method,
-    headers: body ? { "Content-Type": "application/json" } : undefined,
-    body: body ? JSON.stringify(body) : undefined,
+    headers: { Authorization: `Bearer ${accessToken()}`, ...(body !== undefined && { "Content-Type": "application/json" }) },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
   });
-  if (!res.ok) throw new Error(`${url}: ${res.status}`);
-  return res.json() as Promise<T>;
+  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) {
+    if (res.status === 401) window.dispatchEvent(new Event("ethos-unauthorized"));
+    throw new ApiError(typeof data.error === "string" ? data.error : `${url}: ${res.status}`, res.status, data);
+  }
+  return data as T;
 }
 
+const getJson = <T,>(url: string) => request<T>(url);
+const sendJson = <T = void,>(url: string, method: string, body?: unknown) => request<T>(url, method, body);
+
 const syncQs = (sync: boolean) => (sync ? "?sync=1" : "");
+
+// ---- settings + project setup (Phase 5) ----
+
+export type ForgeType = "gitlab" | "github";
+export type Provider = "anthropic" | "openai-compatible" | "ollama";
+export type Step = "forge" | "llm" | "conventions" | "zones" | "weights";
+
+export interface Settings {
+  secretBackend: string;
+  shellOverride: string | null;
+  defaultForge: string | null;
+  forges: { host: string; type: ForgeType; url: string | null; token: string | null; tokenSource: "saved" | "env" | null; tokenHelp: string }[];
+  defaultLlmProfile: string | null;
+  llmProfiles: { name: string; provider: Provider; model: string; baseUrl?: string; key: string | null }[];
+  providerPresets: { label: string; provider: Provider; name: string; baseUrl?: string; model?: string; hint?: string }[];
+  weightPresets: Record<string, { label: string; weights: Record<string, number> }>;
+}
+
+export interface ProjectSetup {
+  host: string;
+  path: string;
+  projectId: number | null;
+  missing: Step[];
+  conventions: { path: string | null; fromRepo: boolean; text: string | null; maxLines: number };
+  zones: { path: string | null; fromRepo: boolean; graph: string | null; text: string | null; skipped: boolean };
+  weights: { weights: Record<string, number>; threshold: number; rubricPath: string; fromRepo: boolean };
+  llmReady: boolean;
+}
+
+export interface ReplayRow {
+  mergeRequestId: number;
+  mrIid: number;
+  title: string | null;
+  scoredAt: string;
+  oldScore: number;
+  newScore: number;
+  oldPass: boolean;
+  newPass: boolean;
+  overridden: boolean;
+}
+
+export interface ProfileInput {
+  name?: string;
+  provider: Provider;
+  model: string;
+  baseUrl?: string;
+  key?: string;
+  makeDefault?: boolean;
+}
+
+type P = { host: string; path: string };
+
+export const setupApi = {
+  settings: () => getJson<Settings>("/api/settings"),
+  detect: (address: string) => getJson<{ host: string; projectPath: string; type: ForgeType | null; known: boolean; tokenHelp: string | null }>(`/api/settings/detect?address=${encodeURIComponent(address)}`),
+  testForge: (b: { host: string; type: ForgeType; token?: string; projectPath?: string }) => sendJson<{ ok: boolean; username?: string; project?: string | null; error?: string }>("/api/settings/forges/test", "POST", b),
+  saveForge: (b: { host: string; type: ForgeType; token?: string }) => sendJson("/api/settings/forges", "POST", b),
+  removeForge: (host: string) => sendJson(`/api/settings/forges?host=${encodeURIComponent(host)}`, "DELETE"),
+  testLlm: (b: ProfileInput) => sendJson<{ ok: boolean; ms: number; error?: string }>("/api/settings/llm/test", "POST", b),
+  saveLlm: (b: ProfileInput) => sendJson("/api/settings/llm", "POST", b),
+  defaultLlm: (name: string) => sendJson("/api/settings/llm/default", "POST", { name }),
+  removeLlm: (name: string) => sendJson(`/api/settings/llm?name=${encodeURIComponent(name)}`, "DELETE"),
+
+  projects: () => getJson<{ id: number; host: string; path: string }[]>("/api/setup/projects"),
+  project: (p: P) => getJson<ProjectSetup>(`/api/setup/project?host=${encodeURIComponent(p.host)}&path=${encodeURIComponent(p.path)}`),
+  saveConventions: (p: P, text: string) => sendJson<{ path: string }>("/api/setup/conventions", "PUT", { ...p, text }),
+  suggestConventions: (p: P) => sendJson<{ stack: string[]; file: string; text: string }>("/api/setup/conventions/suggest", "POST", p),
+  planConventions: (p: P) => sendJson<{ source: string; local: boolean; stack: string[]; files: string[] }>("/api/setup/conventions/plan", "POST", p),
+  generateConventions: (p: P, files: string[], allowUnscanned = false) =>
+    sendJson<{ summary: string; conventions: string; dropped: string[]; sent: string[]; scannerFailed: boolean }>("/api/setup/conventions/generate", "POST", { ...p, files, allowUnscanned }),
+  saveZones: (p: P, text: string) => sendJson<{ path: string | null; skipped: boolean }>("/api/setup/zones", "PUT", { ...p, text }),
+  draftZones: (p: P) => sendJson<{ yaml: string; matched: Record<string, number>; templates: string[]; stack: string[] }>("/api/setup/zones/draft", "POST", p),
+  skipZones: (p: P) => sendJson("/api/setup/zones/skip", "POST", p),
+  saveWeights: (p: P, weights: Record<string, number> | null, threshold?: number) => sendJson("/api/setup/weights", "PUT", { ...p, weights, threshold }),
+  replay: (p: P, weights: Record<string, number>, threshold: number) => sendJson<{ rows: ReplayRow[]; skipped: number }>("/api/setup/weights/replay", "POST", { ...p, weights, threshold }),
+};
 
 export const api = {
   authors: () => getJson<AuthorSummary[]>("/api/authors"),

@@ -221,3 +221,32 @@ a,
   font-size: 13px;
   font-family: inherit;
 }
+
+/* Settings / project setup forms */
+input:not([type="checkbox"]):not([type="range"]),
+select,
+textarea {
+  background: #0f1115;
+  border: 1px solid #262a33;
+  border-radius: 6px;
+  padding: 6px 8px;
+  color: #e6e6e6;
+  font-size: 13px;
+  font-family: inherit;
+}
+.card .inline input,
+.card.inline input,
+.card input[type="checkbox"],
+.card input[type="range"] {
+  display: inline-block;
+  width: auto;
+  margin-top: 0;
+}
+.btn.active {
+  border-color: #5b8def;
+  background: #262a33;
+}
+.btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
