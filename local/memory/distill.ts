@@ -1,9 +1,10 @@
 import type { DatabaseSync } from "node:sqlite";
 import { createLlmProvider } from "../../src/llm/index.js";
-import { insertInsight, listAuthorCorrections, listAuthorFindingResponses, listAuthors, type CorrectionRow, type FindingResponseRow } from "../db/repo.js";
+import { insertInsight, listAuthorCorrections, listAuthorFindingResponses, listAuthors, type AuthorKey, type CorrectionRow, type FindingResponseRow } from "../db/repo.js";
 
 export interface DistillOptions {
-  author?: string;
+  /** One person; omit for everyone in the DB. */
+  author?: AuthorKey;
   /** Scope to one GitLab project's corrections only — insights are tagged with this
    * project_id and won't surface in reviews of other repos (one repo's habit
    * shouldn't color a review on a repo with different conventions). Omit for the prior,
@@ -20,13 +21,13 @@ export interface DistillOptions {
  * correction volume alone proves the loop works.
  */
 export async function runDistill(db: DatabaseSync, opts: DistillOptions = {}): Promise<void> {
-  const authors = opts.author ? [{ username: opts.author }] : listAuthors(db);
+  const authors = opts.author ? [opts.author] : listAuthors(db);
 
   for (const author of authors) {
-    const corrections = listAuthorCorrections(db, author.username, 50, opts.projectId);
-    const findingResponses = listAuthorFindingResponses(db, author.username, 50, opts.projectId);
+    const corrections = listAuthorCorrections(db, author, 50, opts.projectId);
+    const findingResponses = listAuthorFindingResponses(db, author, 50, opts.projectId);
     if (corrections.length === 0 && findingResponses.length === 0) {
-      console.log(`[distill] ${author.username}: no corrections or finding replies yet — skipping.`);
+      console.log(`[distill] ${author.username}@${author.host}: no corrections or finding replies yet — skipping.`);
       continue;
     }
 
@@ -38,6 +39,7 @@ export async function runDistill(db: DatabaseSync, opts: DistillOptions = {}): P
       for (const bullet of bullets) {
         insertInsight(db, {
           authorUsername: author.username,
+          host: author.host,
           projectId: opts.projectId ?? null,
           category: null,
           insightText: bullet,
@@ -45,10 +47,10 @@ export async function runDistill(db: DatabaseSync, opts: DistillOptions = {}): P
         });
       }
       console.log(
-        `[distill] ${author.username}: wrote ${bullets.length} insight(s) from ${corrections.length} correction(s) and ${findingResponses.length} finding repl${findingResponses.length === 1 ? "y" : "ies"}.`,
+        `[distill] ${author.username}@${author.host}: wrote ${bullets.length} insight(s) from ${corrections.length} correction(s) and ${findingResponses.length} finding repl${findingResponses.length === 1 ? "y" : "ies"}.`,
       );
     } catch (err) {
-      console.error(`[distill] ${author.username}: failed: ${(err as Error).message}`);
+      console.error(`[distill] ${author.username}@${author.host}: failed: ${(err as Error).message}`);
     }
   }
 }

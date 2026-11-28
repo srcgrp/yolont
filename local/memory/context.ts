@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { Zone, ZoneReport } from "../../src/zones/zones.js";
-import { listAuthorCorrections, listDangerTaggedFindings, listInsights, listZoneHitsForProject } from "../db/repo.js";
+import { listAuthorCorrections, listDangerTaggedFindings, listInsights, listZoneHitsForProject, type AuthorKey } from "../db/repo.js";
 
 /**
  * The local-DB equivalent of src/history/summarize.ts's summarizeHistoryForPrompt — but
@@ -8,9 +8,10 @@ import { listAuthorCorrections, listDangerTaggedFindings, listInsights, listZone
  * `corrections` (with their reasons) feed back into the LLM prompt for the next review,
  * which is the whole point of capturing them in the interactive TUI.
  */
-export function buildAuthorHistorySummary(db: DatabaseSync, authorUsername: string, projectId?: number): string {
-  const insights = listInsights(db, authorUsername, projectId).slice(0, 5);
-  const corrections = listAuthorCorrections(db, authorUsername, 5, projectId);
+export function buildAuthorHistorySummary(db: DatabaseSync, author: AuthorKey, projectId?: number): string {
+  // host is strict here: this text goes into the prompt, so another host's memory must not.
+  const insights = listInsights(db, { host: author.host, username: author.username, projectId }).slice(0, 5);
+  const corrections = listAuthorCorrections(db, author, 5, projectId);
 
   if (insights.length === 0 && corrections.length === 0) {
     return "No local memory yet for this author.";

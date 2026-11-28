@@ -107,36 +107,36 @@ export async function buildPanel(opts: PanelOptions): Promise<FastifyInstance> {
   }
 
   app.get("/api/authors", async () => {
-    return listAuthors(db).map((author) => {
-      const trend = computeAuthorTrend(db, author.username);
-      return { username: author.username, name: author.name, trend };
-    });
+    return listAuthors(db).map((author) => ({ ...author, trend: computeAuthorTrend(db, author) }));
   });
 
-  app.get<{ Params: { username: string }; Querystring: { project?: string } }>(
+  // A person is (host, username), so the host is required: the same username on another host
+  // is someone else.
+  app.get<{ Params: { username: string }; Querystring: { host?: string; project?: string } }>(
     "/api/authors/:username",
-    async (req) => {
-      const { username } = req.params;
+    async (req, reply) => {
+      if (!req.query.host) return reply.code(400).send({ error: "host is required" });
+      const author = { host: req.query.host, username: req.params.username };
       const projectId = req.query.project ? Number(req.query.project) : undefined;
-      const scores = listAuthorScores(db, username).map((s) => ({
+      const scores = listAuthorScores(db, author).map((s) => ({
         ...s,
         category_scores: JSON.parse(s.category_scores_json),
         findings: JSON.parse(s.findings_json),
       }));
       return {
-        username,
+        ...author,
         scores,
-        corrections: listAuthorCorrections(db, username, 100, projectId),
-        comments: listAuthorComments(db, username),
-        insights: listInsights(db, username, projectId),
-        trend: computeAuthorTrend(db, username),
+        corrections: listAuthorCorrections(db, author, 100, projectId),
+        comments: listAuthorComments(db, author),
+        insights: listInsights(db, { ...author, projectId }),
+        trend: computeAuthorTrend(db, author),
       };
     },
   );
 
-  app.get<{ Querystring: { author?: string; project?: string } }>("/api/insights", async (req) => {
-    const { author, project } = req.query;
-    return listInsights(db, author, project ? Number(project) : undefined);
+  app.get<{ Querystring: { author?: string; host?: string; project?: string } }>("/api/insights", async (req) => {
+    const { author, host, project } = req.query;
+    return listInsights(db, { username: author, host, projectId: project ? Number(project) : undefined });
   });
 
   app.get("/api/projects", async () => db.prepare("SELECT id, path_with_namespace, name, forge_host FROM projects ORDER BY path_with_namespace, forge_host").all());
@@ -181,9 +181,10 @@ export async function buildPanel(opts: PanelOptions): Promise<FastifyInstance> {
     return { ok: true };
   });
 
-  app.get<{ Querystring: { project?: string; author?: string; tag?: string } }>("/api/findings", async (req) => {
-    const { project, author, tag } = req.query;
-    return queryFindings(db, { projectId: project ? Number(project) : undefined, authorUsername: author, tag });
+  app.get<{ Querystring: { project?: string; author?: string; authorHost?: string; tag?: string } }>("/api/findings", async (req, reply) => {
+    const { project, author, authorHost, tag } = req.query;
+    if (author && !authorHost) return reply.code(400).send({ error: "authorHost is required with author" });
+    return queryFindings(db, { projectId: project ? Number(project) : undefined, author: author && authorHost ? { host: authorHost, username: author } : undefined, tag });
   });
 
   app.post<{

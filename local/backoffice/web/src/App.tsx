@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import type { AuthorKey } from "./api.js";
 import { AuthorDetailPage } from "./pages/AuthorDetailPage.js";
 import { AuthorsPage } from "./pages/AuthorsPage.js";
 import { FindingsPage } from "./pages/FindingsPage.js";
@@ -11,7 +12,7 @@ import { ZonesPage } from "./pages/ZonesPage.js";
 
 type View =
   | { name: "authors" }
-  | { name: "author"; username: string }
+  | { name: "author"; author: AuthorKey }
   | { name: "memory" }
   | { name: "reviews" }
   | { name: "review"; mergeRequestId: number }
@@ -65,8 +66,8 @@ export function App() {
         </button>
       </nav>
       <main className="main">
-        {view.name === "authors" && <AuthorsPage onSelectAuthor={(username) => setView({ name: "author", username })} />}
-        {view.name === "author" && <AuthorDetailPage username={view.username} onBack={() => setView({ name: "authors" })} />}
+        {view.name === "authors" && <AuthorsPage onSelectAuthor={(author) => setView({ name: "author", author })} />}
+        {view.name === "author" && <AuthorDetailPage author={view.author} onBack={() => setView({ name: "authors" })} />}
         {view.name === "reviews" && <ReviewsPage onSelectReview={(mergeRequestId) => setView({ name: "review", mergeRequestId })} />}
         {view.name === "review" && (
           <ReviewDetailPage mergeRequestId={view.mergeRequestId} onBack={() => setView({ name: "reviews" })} />

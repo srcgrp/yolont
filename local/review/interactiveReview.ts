@@ -166,7 +166,7 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
         }));
         // This is what closes the memory loop: local corrections/insights, not the
         // GitLab-notes history src/index.ts uses. Scoped to this project + global insights.
-        const authorHistorySummary = buildAuthorHistorySummary(db, mr.authorUsername, dbProjectId);
+        const authorHistorySummary = buildAuthorHistorySummary(db, { host: client.host, username: mr.authorUsername }, dbProjectId);
 
         const response = await withRetry(() =>
           provider.review({
@@ -373,7 +373,7 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
   if (isCancel(shouldPost)) return cancelled(db);
 
   if (shouldPost) {
-    const trend = computeAuthorTrend(db, mr.authorUsername);
+    const trend = computeAuthorTrend(db, { host: client.host, username: mr.authorUsername });
     await client.upsertPrScoreNote(
       pid,
       opts.mrIid,

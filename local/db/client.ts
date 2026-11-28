@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DB_PATH, INSTALL_ROOT } from "../paths.js";
+import { backfillInsightHosts } from "./repo.js";
 // From INSTALL_ROOT, not this file: in the published bundle this code lives in dist/cli.js.
 const SCHEMA_PATH = join(INSTALL_ROOT, "local", "db", "schema.sql");
 export const DEFAULT_DB_PATH = DB_PATH;
@@ -42,6 +43,9 @@ function migrate(db: DatabaseSync): void {
     db.exec("ALTER TABLE insights ADD COLUMN project_id INTEGER REFERENCES projects (id)");
   }
   db.exec("CREATE INDEX IF NOT EXISTS idx_insights_project ON insights (project_id)");
+  if (!insightsCols.some((c) => c.name === "host")) {
+    db.exec("ALTER TABLE insights ADD COLUMN host TEXT");
+  }
 
   const correctionsCols = db.prepare("PRAGMA table_info(corrections)").all() as { name: string }[];
   if (!correctionsCols.some((c) => c.name === "corrected_note")) {
@@ -64,6 +68,7 @@ function migrate(db: DatabaseSync): void {
 
   widenFindingTagsCheck(db);
   backfillFindings(db);
+  backfillInsightHosts(db);
 }
 
 /**

@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { listAuthorScores } from "../db/repo.js";
+import { listAuthorScores, type AuthorKey } from "../db/repo.js";
 
 export interface AuthorTrend {
   recentScores: number[];
@@ -17,8 +17,8 @@ const STABLE_SLOPE_THRESHOLD = 1.5; // score points per MR
  * regression over (index, final_score), not a trained model. Deliberately simple and
  * transparent: this is the "statistical, not ML" half of the (a)+(b) memory design.
  */
-export function computeAuthorTrend(db: DatabaseSync, authorUsername: string, lastN = 10): AuthorTrend {
-  const rows = listAuthorScores(db, authorUsername).slice(-lastN);
+export function computeAuthorTrend(db: DatabaseSync, author: AuthorKey, lastN = 10): AuthorTrend {
+  const rows = listAuthorScores(db, author).slice(-lastN);
   const recentScores = rows.map((r) => r.final_score);
 
   if (recentScores.length < 2) {

@@ -5,9 +5,13 @@ export interface AuthorTrend {
   label: "improving" | "declining" | "stable" | "insufficient-data";
 }
 
-export interface AuthorSummary {
+/** A person is (git host, username): the same username on two hosts is two people. */
+export interface AuthorKey {
+  host: string;
   username: string;
-  name: string | null;
+}
+
+export interface AuthorSummary extends AuthorKey {
   trend: AuthorTrend;
 }
 
@@ -78,6 +82,7 @@ export interface CommentEntry {
 export interface InsightEntry {
   id: number;
   author_username: string | null;
+  host: string | null;
   project_id: number | null;
   project_path: string | null;
   category: string | null;
@@ -92,8 +97,7 @@ export interface ProjectEntry {
   name: string;
 }
 
-export interface AuthorDetail {
-  username: string;
+export interface AuthorDetail extends AuthorKey {
   scores: ScoreEntry[];
   corrections: CorrectionEntry[];
   comments: CommentEntry[];
@@ -102,6 +106,7 @@ export interface AuthorDetail {
 }
 
 export interface CommentVolumeEntry {
+  host: string | null;
   author_username: string;
   comment_count: number;
   mr_count: number;
@@ -178,7 +183,7 @@ export interface QueryFindingEntry extends Finding {
 
 export interface FindingsFilter {
   project?: number;
-  author?: string;
+  author?: AuthorKey;
   tag?: string;
 }
 
@@ -333,7 +338,7 @@ export const setupApi = {
 
 export const api = {
   authors: () => getJson<AuthorSummary[]>("/api/authors"),
-  authorDetail: (username: string) => getJson<AuthorDetail>(`/api/authors/${encodeURIComponent(username)}`),
+  authorDetail: (a: AuthorKey) => getJson<AuthorDetail>(`/api/authors/${encodeURIComponent(a.username)}?host=${encodeURIComponent(a.host)}`),
   insights: (author?: string) => getJson<InsightEntry[]>(`/api/insights${author ? `?author=${encodeURIComponent(author)}` : ""}`),
   deleteInsight: (id: number) => sendJson(`/api/insights/${id}`, "DELETE"),
   commentVolume: () => getJson<CommentVolumeEntry[]>("/api/comment-volume"),
@@ -358,7 +363,10 @@ export const api = {
   findings: (filter: FindingsFilter) => {
     const params = new URLSearchParams();
     if (filter.project != null) params.set("project", String(filter.project));
-    if (filter.author) params.set("author", filter.author);
+    if (filter.author) {
+      params.set("author", filter.author.username);
+      params.set("authorHost", filter.author.host);
+    }
     if (filter.tag) params.set("tag", filter.tag);
     const qs = params.toString();
     return getJson<QueryFindingEntry[]>(`/api/findings${qs ? `?${qs}` : ""}`);

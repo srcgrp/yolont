@@ -20,6 +20,7 @@ import { applyConfigToEnv, CONFIG_PATH, forgeUrl, loadConfig, saveConfig } from 
 import { importEnv } from "./config/importEnv.js";
 import { CREDENTIALS_PATH, deleteSecret, getSecret, maskSecret, secretBackend, setSecret } from "./config/secrets.js";
 import { migrateLegacyState } from "./legacyMigrate.js";
+import { bareHost } from "./paths.js";
 import { buildZoneGraph } from "./zones/graph.js";
 import { loadZones, renderZonesMermaid } from "../src/zones/zones.js";
 
@@ -182,7 +183,8 @@ async function main(): Promise<void> {
       // --project is the forge's project id (as everywhere on the CLI); memory is keyed by Ethos's own id.
       const projectId = values.project ? findProjectId(db, values.host ?? defaultForgeHost(), values.project) : undefined;
       if (values.project && projectId === undefined) throw new Error(`Project ${values.project} isn't in the DB yet — review or backfill it first.`);
-      await runDistill(db, { author: values.author, projectId });
+      const author = values.author ? { host: bareHost(values.host ?? defaultForgeHost()), username: values.author } : undefined;
+      await runDistill(db, { author, projectId });
       db.close();
       return;
     }

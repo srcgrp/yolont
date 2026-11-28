@@ -33,7 +33,7 @@ export function MemoryPage() {
         <div key={i.id} className="card">
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
             <div style={{ color: "#8b8f98", fontSize: 12, marginBottom: 6 }}>
-              {i.author_username ?? "team-wide"} · {i.project_path ?? "all repos"} · {new Date(i.created_at).toLocaleString()}
+              {i.author_username ?? "team-wide"} · {i.host ?? "unknown host"} · {i.project_path ?? "all repos"} · {new Date(i.created_at).toLocaleString()}
             </div>
             <button className="link-btn danger" onClick={() => handleDelete(i.id)}>
               Delete

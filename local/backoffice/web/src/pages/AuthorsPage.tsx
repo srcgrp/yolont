@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
-import { api, type AuthorSummary, type CommentVolumeEntry } from "../api.js";
+import { api, type AuthorKey, type AuthorSummary, type CommentVolumeEntry } from "../api.js";
 
-export function AuthorsPage({ onSelectAuthor }: { onSelectAuthor: (username: string) => void }) {
+export function AuthorsPage({ onSelectAuthor }: { onSelectAuthor: (author: AuthorKey) => void }) {
   const [authors, setAuthors] = useState<AuthorSummary[] | null>(null);
   const [volume, setVolume] = useState<CommentVolumeEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -26,7 +26,8 @@ export function AuthorsPage({ onSelectAuthor }: { onSelectAuthor: (username: str
     );
   }
 
-  const volumeByAuthor = new Map(volume.map((v) => [v.author_username, v]));
+  const key = (host: string | null, username: string) => `${host}\n${username}`;
+  const volumeByAuthor = new Map(volume.map((v) => [key(v.host, v.author_username), v]));
 
   return (
     <div>
@@ -35,6 +36,7 @@ export function AuthorsPage({ onSelectAuthor }: { onSelectAuthor: (username: str
         <thead>
           <tr>
             <th>Author</th>
+            <th>Host</th>
             <th>Trend</th>
             <th>Last scores</th>
             <th>Projected next</th>
@@ -43,14 +45,15 @@ export function AuthorsPage({ onSelectAuthor }: { onSelectAuthor: (username: str
         </thead>
         <tbody>
           {authors.map((a) => {
-            const v = volumeByAuthor.get(a.username);
+            const v = volumeByAuthor.get(key(a.host, a.username));
             return (
-              <tr key={a.username}>
+              <tr key={key(a.host, a.username)}>
                 <td>
-                  <button className="link-btn" onClick={() => onSelectAuthor(a.username)}>
+                  <button className="link-btn" onClick={() => onSelectAuthor(a)}>
                     {a.username}
                   </button>
                 </td>
+                <td>{a.host}</td>
                 <td>
                   <span className={`badge ${a.trend.label}`}>{a.trend.label}</span>
                 </td>

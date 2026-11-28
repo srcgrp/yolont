@@ -15,9 +15,9 @@ import type { AuthorHistory, AuthorHistoryRecord } from "../../src/history/types
  * read the `insights` field once it's present on a record.
  *
  * Sketch of the real implementation:
- *   1. `listAuthorScores(db, author)` → one AuthorHistoryRecord per MR (parse
+ *   1. `listAuthorScores(db, { host, username })` → one AuthorHistoryRecord per MR (parse
  *      category_scores_json/findings_json, take topFindings from findings).
- *   2. `listInsights(db, author)` → attach as `insights` on the most recent record only
+ *   2. `listInsights(db, { host, username })` → attach as `insights` on the most recent record only
  *      (a snapshot of current understanding, not duplicated across every record).
  *   3. Return `{ author, records }`, capped to HISTORY_CAP like the CI path does.
  *   4. Caller (a future `local ethos export` command) PUTs the JSON to MinIO directly,

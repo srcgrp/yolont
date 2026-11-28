@@ -35,11 +35,39 @@ export function findProjectId(db: DatabaseSync, host: string, forgeProjectId: nu
 
 /** Pre-Ethos rows have no host; they all came from one GitLab, so claim them for it. Idempotent. */
 export function stampLegacyProjectHost(db: DatabaseSync, host: string): number {
-  return Number(db.prepare(`UPDATE projects SET forge_host = ? WHERE forge_host IS NULL`).run(bareHost(host)).changes);
+  const changes = Number(db.prepare(`UPDATE projects SET forge_host = ? WHERE forge_host IS NULL`).run(bareHost(host)).changes);
+  backfillInsightHosts(db);
+  return changes;
 }
 
-export function upsertAuthor(db: DatabaseSync, username: string): void {
-  db.prepare(`INSERT INTO authors (username) VALUES (?) ON CONFLICT(username) DO NOTHING`).run(username);
+/**
+ * A person is (git host, username): `alice` on GitHub and `alice` on a company GitLab are two
+ * people, and one's memory must never reach the other's reviews.
+ */
+export interface AuthorKey {
+  host: string;
+  username: string;
+}
+
+/**
+ * Gives every insight the host it belongs to. Idempotent (only fills NULLs), so it's run on
+ * every DB open and again right after legacy projects get their host: from its project, else
+ * from its evidence MRs when they agree on one host, else — on a single-host DB — that host.
+ * Whatever is still NULL is ambiguous and stays out of review prompts.
+ */
+export function backfillInsightHosts(db: DatabaseSync): void {
+  db.exec(`UPDATE insights SET host = (SELECT forge_host FROM projects WHERE id = insights.project_id)
+           WHERE host IS NULL AND project_id IS NOT NULL`);
+  db.exec(`UPDATE insights SET host = (
+             SELECT MIN(p.forge_host) FROM json_each(insights.evidence_mr_ids_json) j
+             JOIN merge_requests mr ON mr.id = j.value JOIN projects p ON p.id = mr.project_id)
+           WHERE host IS NULL AND (
+             SELECT COUNT(DISTINCT p.forge_host) = 1 AND COUNT(*) = COUNT(p.forge_host) FROM json_each(insights.evidence_mr_ids_json) j
+             JOIN merge_requests mr ON mr.id = j.value JOIN projects p ON p.id = mr.project_id)`);
+  db.exec(`UPDATE insights SET host = (SELECT forge_host FROM projects LIMIT 1)
+           WHERE host IS NULL
+             AND (SELECT COUNT(DISTINCT forge_host) FROM projects) = 1
+             AND NOT EXISTS (SELECT 1 FROM projects WHERE forge_host IS NULL)`);
 }
 
 export function upsertMergeRequest(
@@ -54,7 +82,6 @@ export function upsertMergeRequest(
     source: "backfill" | "live";
   },
 ): MergeRequestRow {
-  upsertAuthor(db, mr.authorUsername);
   const row = db
     .prepare(
       `INSERT INTO merge_requests (project_id, mr_iid, author_username, sha, title, merged_at, source)
@@ -264,6 +291,8 @@ export function insertInsight(
   db: DatabaseSync,
   i: {
     authorUsername: string | null;
+    /** The git host this insight belongs to; NULL only for legacy rows nobody could place. */
+    host: string | null;
     projectId: number | null;
     category: string | null;
     insightText: string;
@@ -272,10 +301,10 @@ export function insertInsight(
 ): number {
   const row = db
     .prepare(
-      `INSERT INTO insights (author_username, project_id, category, insight_text, evidence_mr_ids_json)
-       VALUES (?, ?, ?, ?, ?) RETURNING id`,
+      `INSERT INTO insights (author_username, host, project_id, category, insight_text, evidence_mr_ids_json)
+       VALUES (?, ?, ?, ?, ?, ?) RETURNING id`,
     )
-    .get(i.authorUsername, i.projectId, i.category, i.insightText, JSON.stringify(i.evidenceMrIds)) as unknown as { id: number };
+    .get(i.authorUsername, i.host, i.projectId, i.category, i.insightText, JSON.stringify(i.evidenceMrIds)) as unknown as { id: number };
   return row.id;
 }
 
@@ -479,8 +508,10 @@ export function upsertFindingVote(
     v.vote === "up"
       ? `Confirmed issue in ${ctx.author_username}'s code: ${ctx.issue}.${replyText} Maintainer: ${v.note}`
       : `False positive — do not flag: ${ctx.issue}.${replyText} Maintainer agrees with contributor: ${v.note}`;
+  const { forge_host } = db.prepare(`SELECT forge_host FROM projects WHERE id = ?`).get(ctx.project_id) as { forge_host: string | null };
   const insightId = insertInsight(db, {
     authorUsername: v.vote === "up" ? ctx.author_username : null,
+    host: forge_host,
     projectId: ctx.project_id,
     category: ctx.category,
     insightText,
@@ -535,7 +566,7 @@ export interface QueryFindingRow {
  * matches everything. */
 export function queryFindings(
   db: DatabaseSync,
-  filter: { projectId?: number; authorUsername?: string; tag?: string },
+  filter: { projectId?: number; author?: AuthorKey; tag?: string },
 ): QueryFindingRow[] {
   const rows = db
     .prepare(
@@ -547,15 +578,16 @@ export function queryFindings(
        LEFT JOIN projects p ON p.id = mr.project_id
        LEFT JOIN finding_votes fv ON fv.finding_id = f.id
        WHERE (? IS NULL OR mr.project_id = ?)
-         AND (? IS NULL OR mr.author_username = ?)
+         AND (? IS NULL OR (mr.author_username = ? AND p.forge_host = ?))
          AND (? IS NULL OR EXISTS (SELECT 1 FROM finding_tags ft WHERE ft.finding_id = f.id AND ft.tag = ?))
        ORDER BY f.created_at DESC`,
     )
     .all(
       filter.projectId ?? null,
       filter.projectId ?? null,
-      filter.authorUsername ?? null,
-      filter.authorUsername ?? null,
+      filter.author?.username ?? null,
+      filter.author?.username ?? null,
+      filter.author?.host ?? null,
       filter.tag ?? null,
       filter.tag ?? null,
     ) as unknown as (Omit<QueryFindingRow, "tags" | "replies" | "nearby"> & { tags_concat: string | null })[];
@@ -616,7 +648,7 @@ export interface FindingResponseRow {
 
 export function listAuthorFindingResponses(
   db: DatabaseSync,
-  authorUsername: string,
+  author: AuthorKey,
   limit = 20,
   projectId?: number,
 ): FindingResponseRow[] {
@@ -626,20 +658,25 @@ export function listAuthorFindingResponses(
        FROM finding_responses fr
        JOIN finding_discussions fd ON fd.id = fr.finding_discussion_id
        JOIN merge_requests mr ON mr.id = fd.merge_request_id
-       WHERE mr.author_username = ? AND (? IS NULL OR mr.project_id = ?)
+       JOIN projects p ON p.id = mr.project_id
+       WHERE mr.author_username = ? AND p.forge_host = ? AND (? IS NULL OR mr.project_id = ?)
        ORDER BY fr.created_at DESC
        LIMIT ?`,
     )
-    .all(authorUsername, projectId ?? null, projectId ?? null, limit) as unknown as FindingResponseRow[];
+    .all(author.username, author.host, projectId ?? null, projectId ?? null, limit) as unknown as FindingResponseRow[];
 }
 
-export interface AuthorRow {
-  username: string;
-  name: string | null;
-}
-
-export function listAuthors(db: DatabaseSync): AuthorRow[] {
-  return db.prepare(`SELECT username, name FROM authors ORDER BY username`).all() as unknown as AuthorRow[];
+/** Everyone with an MR in the DB, per host. Projects not yet given a host (pre-Ethos, before
+ * the legacy stamp) are left out until they have one. */
+export function listAuthors(db: DatabaseSync): AuthorKey[] {
+  return db
+    .prepare(
+      `SELECT DISTINCT p.forge_host AS host, mr.author_username AS username
+       FROM merge_requests mr JOIN projects p ON p.id = mr.project_id
+       WHERE p.forge_host IS NOT NULL
+       ORDER BY username, host`,
+    )
+    .all() as unknown as AuthorKey[];
 }
 
 export interface ScoreRow {
@@ -656,15 +693,16 @@ export interface ScoreRow {
 }
 
 /** Latest score per MR for this author, oldest first — what trend.ts regresses over. */
-export function listAuthorScores(db: DatabaseSync, authorUsername: string): ScoreRow[] {
+export function listAuthorScores(db: DatabaseSync, author: AuthorKey): ScoreRow[] {
   return db
     .prepare(
       `SELECT s.*, mr.mr_iid, mr.project_id FROM scores s
        JOIN merge_requests mr ON mr.id = s.merge_request_id
-       WHERE mr.author_username = ?
+       JOIN projects p ON p.id = mr.project_id
+       WHERE mr.author_username = ? AND p.forge_host = ?
        ORDER BY s.scored_at ASC`,
     )
-    .all(authorUsername) as unknown as ScoreRow[];
+    .all(author.username, author.host) as unknown as ScoreRow[];
 }
 
 export interface CorrectionRow {
@@ -683,7 +721,7 @@ export interface CorrectionRow {
 
 export function listAuthorCorrections(
   db: DatabaseSync,
-  authorUsername: string,
+  author: AuthorKey,
   limit = 20,
   projectId?: number,
 ): CorrectionRow[] {
@@ -691,12 +729,12 @@ export function listAuthorCorrections(
     .prepare(
       `SELECT c.*, mr.mr_iid, mr.project_id, p.path_with_namespace AS project_path FROM corrections c
        JOIN merge_requests mr ON mr.id = c.merge_request_id
-       LEFT JOIN projects p ON p.id = mr.project_id
-       WHERE mr.author_username = ? AND (? IS NULL OR mr.project_id = ?)
+       JOIN projects p ON p.id = mr.project_id
+       WHERE mr.author_username = ? AND p.forge_host = ? AND (? IS NULL OR mr.project_id = ?)
        ORDER BY c.created_at DESC
        LIMIT ?`,
     )
-    .all(authorUsername, projectId ?? null, projectId ?? null, limit) as unknown as CorrectionRow[];
+    .all(author.username, author.host, projectId ?? null, projectId ?? null, limit) as unknown as CorrectionRow[];
 }
 
 export interface CommentRow {
@@ -709,33 +747,36 @@ export interface CommentRow {
   created_at: string;
 }
 
-export function listAuthorComments(db: DatabaseSync, authorUsername: string): CommentRow[] {
+export function listAuthorComments(db: DatabaseSync, author: AuthorKey): CommentRow[] {
   return db
     .prepare(
       `SELECT hrc.* FROM human_review_comments hrc
        JOIN merge_requests mr ON mr.id = hrc.merge_request_id
-       WHERE mr.author_username = ?
+       JOIN projects p ON p.id = mr.project_id
+       WHERE mr.author_username = ? AND p.forge_host = ?
        ORDER BY hrc.created_at DESC`,
     )
-    .all(authorUsername) as unknown as CommentRow[];
+    .all(author.username, author.host) as unknown as CommentRow[];
 }
 
 /** Comment volume per author — the zero-LLM-cost effort signal available right after a plain backfill. */
-export function commentVolumeByAuthor(db: DatabaseSync): { author_username: string; comment_count: number; mr_count: number }[] {
+export function commentVolumeByAuthor(db: DatabaseSync): { host: string | null; author_username: string; comment_count: number; mr_count: number }[] {
   return db
     .prepare(
-      `SELECT mr.author_username, COUNT(hrc.id) AS comment_count, COUNT(DISTINCT mr.id) AS mr_count
+      `SELECT p.forge_host AS host, mr.author_username, COUNT(hrc.id) AS comment_count, COUNT(DISTINCT mr.id) AS mr_count
        FROM merge_requests mr
+       JOIN projects p ON p.id = mr.project_id
        LEFT JOIN human_review_comments hrc ON hrc.merge_request_id = mr.id
-       GROUP BY mr.author_username
+       GROUP BY p.forge_host, mr.author_username
        ORDER BY comment_count DESC`,
     )
-    .all() as unknown as { author_username: string; comment_count: number; mr_count: number }[];
+    .all() as unknown as { host: string | null; author_username: string; comment_count: number; mr_count: number }[];
 }
 
 export interface InsightRow {
   id: number;
   author_username: string | null;
+  host: string | null;
   project_id: number | null;
   project_path: string | null;
   category: string | null;
@@ -745,20 +786,23 @@ export interface InsightRow {
 }
 
 /**
- * `authorUsername` unset = every author. `projectId` unset = every project (matches prior
- * behavior). When either is set, rows scoped to it OR marked global (NULL) are included —
- * global insights apply everywhere, project/author-specific ones don't leak elsewhere.
+ * Unset filters match everything. `username`/`projectId` also take rows marked for every
+ * author / every project (NULL). `host` is strict: an insight from another git host — or one
+ * whose host is unknown — never comes back, so memory can't cross hosts. Pass it whenever the
+ * result feeds a review.
  */
-export function listInsights(db: DatabaseSync, authorUsername?: string, projectId?: number): InsightRow[] {
+export function listInsights(db: DatabaseSync, filter: { host?: string; username?: string; projectId?: number } = {}): InsightRow[] {
+  const { host = null, username = null, projectId = null } = filter;
   return db
     .prepare(
       `SELECT i.*, p.path_with_namespace AS project_path FROM insights i
        LEFT JOIN projects p ON p.id = i.project_id
-       WHERE (? IS NULL OR i.author_username = ? OR i.author_username IS NULL)
+       WHERE (? IS NULL OR i.host = ?)
+         AND (? IS NULL OR i.author_username = ? OR i.author_username IS NULL)
          AND (? IS NULL OR i.project_id = ? OR i.project_id IS NULL)
        ORDER BY i.created_at DESC`,
     )
-    .all(authorUsername ?? null, authorUsername ?? null, projectId ?? null, projectId ?? null) as unknown as InsightRow[];
+    .all(host, host, username, username, projectId, projectId) as unknown as InsightRow[];
 }
 
 export function deleteInsight(db: DatabaseSync, id: number): void {

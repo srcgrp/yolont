@@ -10,6 +10,8 @@ CREATE TABLE IF NOT EXISTS projects (
   forge_project_id TEXT
 );
 
+-- Unused since authors became (host, username): the list is derived from merge_requests +
+-- projects (repo.ts listAuthors). Left in place so old DBs need no migration.
 CREATE TABLE IF NOT EXISTS authors (
   username TEXT PRIMARY KEY,
   name TEXT
@@ -73,6 +75,8 @@ CREATE INDEX IF NOT EXISTS idx_corrections_mr ON corrections (merge_request_id);
 CREATE TABLE IF NOT EXISTS insights (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   author_username TEXT,
+  -- git host the insight belongs to (repo.ts backfillInsightHosts fills older rows)
+  host TEXT,
   project_id INTEGER REFERENCES projects (id),
   category TEXT,
   insight_text TEXT NOT NULL,

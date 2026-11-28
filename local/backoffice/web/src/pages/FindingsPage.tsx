@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, type AuthorSummary, type ProjectEntry, type QueryFindingEntry } from "../api.js";
+import { api, type AuthorKey, type AuthorSummary, type ProjectEntry, type QueryFindingEntry } from "../api.js";
 import { FINDING_TAGS } from "../tags.js";
 
 export function FindingsPage({ onSelectReview }: { onSelectReview: (mergeRequestId: number) => void }) {
@@ -18,7 +18,7 @@ export function FindingsPage({ onSelectReview }: { onSelectReview: (mergeRequest
 
   useEffect(() => {
     api
-      .findings({ project: project ? Number(project) : undefined, author: author || undefined, tag: tag || undefined })
+      .findings({ project: project ? Number(project) : undefined, author: author ? (JSON.parse(author) as AuthorKey) : undefined, tag: tag || undefined })
       .then(setFindings)
       .catch((err) => setError(String(err)));
   }, [project, author, tag]);
@@ -39,11 +39,14 @@ export function FindingsPage({ onSelectReview }: { onSelectReview: (mergeRequest
         </select>
         <select value={author} onChange={(e) => setAuthor(e.target.value)}>
           <option value="">All authors</option>
-          {authors.map((a) => (
-            <option key={a.username} value={a.username}>
-              {a.name ?? a.username}
-            </option>
-          ))}
+          {authors.map((a) => {
+            const value = JSON.stringify({ host: a.host, username: a.username });
+            return (
+              <option key={value} value={value}>
+                {a.username} ({a.host})
+              </option>
+            );
+          })}
         </select>
         <select value={tag} onChange={(e) => setTag(e.target.value)}>
           <option value="">All tags</option>

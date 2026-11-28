@@ -1,15 +1,16 @@
 import { useEffect, useState } from "react";
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { api, type AuthorDetail } from "../api.js";
+import { api, type AuthorDetail, type AuthorKey } from "../api.js";
 
-export function AuthorDetailPage({ username, onBack }: { username: string; onBack: () => void }) {
+export function AuthorDetailPage({ author, onBack }: { author: AuthorKey; onBack: () => void }) {
+  const { username, host } = author;
   const [detail, setDetail] = useState<AuthorDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     setDetail(null);
-    api.authorDetail(username).then(setDetail).catch((err) => setError(String(err)));
-  }, [username]);
+    api.authorDetail({ host, username }).then(setDetail).catch((err) => setError(String(err)));
+  }, [host, username]);
 
   if (error) return <p>Error: {error}</p>;
   if (!detail) return <p>Loading…</p>;
@@ -21,7 +22,9 @@ export function AuthorDetailPage({ username, onBack }: { username: string; onBac
       <button className="link-btn" onClick={onBack}>
         ← Authors
       </button>
-      <h2>{username}</h2>
+      <h2>
+        {username} <small style={{ opacity: 0.6 }}>{host}</small>
+      </h2>
 
       <div className="card">
         <h3>Score history</h3>
@@ -63,7 +66,7 @@ export function AuthorDetailPage({ username, onBack }: { username: string; onBac
       <div className="card">
         <h3>Insights ({detail.insights.length})</h3>
         {detail.insights.length === 0 ? (
-          <p>None yet — run `ethos distill --author {username}` once corrections exist.</p>
+          <p>None yet — run `ethos distill --author {username} --host {host}` once corrections exist.</p>
         ) : (
           detail.insights.map((i) => (
             <div key={i.id} className="finding">
