@@ -2,8 +2,8 @@ import fastifyStatic from "@fastify/static";
 import Fastify, { type FastifyInstance } from "fastify";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
+import { INSTALL_ROOT } from "../paths.js";
 import type { ForgeClient } from "../../src/forge/types.js";
 import { openDb } from "../db/client.js";
 import {
@@ -52,8 +52,7 @@ const FINDING_TAGS = [
   "danger-zone",
 ] as const;
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const WEB_DIST = join(__dirname, "web", "dist");
+const WEB_DIST = join(INSTALL_ROOT, "local", "backoffice", "web", "dist");
 
 export interface DashboardOptions {
   port?: number;

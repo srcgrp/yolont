@@ -86,7 +86,8 @@ export interface ForgeClient {
   upsertPrScoreNote(project: ProjectRef, mrIid: number, body: string): Promise<void>;
   markReviewed(project: ProjectRef, mrIid: number): Promise<boolean>;
   listPrScoreNotes(project: ProjectRef, mrIid: number): Promise<PastMrNote[]>;
-  listAuthorMergeRequests(authorUsername: string, limit?: number): Promise<{ projectId: ProjectRef; iid: number }[]>;
+  /** `within`: limit to this project where the forge's search would otherwise span every repo. */
+  listAuthorMergeRequests(authorUsername: string, limit?: number, within?: ProjectRef): Promise<{ projectId: ProjectRef; iid: number }[]>;
   listPipelineJobs(project: ProjectRef, pipelineId: number): Promise<JobSummary[]>;
   getTestReportSummary(project: ProjectRef, pipelineId: number): Promise<{ total: number; success: number } | null>;
   getMrDiffText(project: ProjectRef, mrIid: number): Promise<string>;

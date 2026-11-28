@@ -271,7 +271,7 @@ function ZonesTab({ p, s, reload }: { p: P; s: ProjectSetup; reload: () => void 
           onClick={async () => {
             try {
               const r = await setupApi.saveZones(p, text);
-              setMsg(r.skipped ? "No zones defined — saved as skipped." : `Saved ${r.path}. Commit it as .ethos/zones.yaml to share it.${s.zones.graph ? " Rebuild zones.graph.json with `cli.ts zones graph`." : ""}`);
+              setMsg(r.skipped ? "No zones defined — saved as skipped." : `Saved ${r.path}. Commit it as .ethos/zones.yaml to share it.${s.zones.graph ? " Rebuild zones.graph.json with `ethos zones graph`." : ""}`);
               reload();
             } catch (e) {
               setMsg(err(e));

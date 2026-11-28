@@ -1,9 +1,11 @@
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { scanDiffForSecrets } from "./checks/secrets.js";
 import { runDeterministicChecks } from "./checks/runner.js";
 import { DiffError, getMrDiff, isInsideGitWorkTree, truncateDiff } from "./git.js";
-import { GitLabForge } from "./forge/gitlab.js";
+import { detectCi } from "./ci.js";
+import { createForge } from "./forge/index.js";
 import { evaluateSkipRules } from "./forge/skipRules.js";
 import { rebuildAuthorHistoryFromGitlab } from "./history/rebuild.js";
 import { MinioHistoryStore } from "./history/minioStore.js";
@@ -27,33 +29,31 @@ import {
 async function main(): Promise<number> {
   const env = process.env;
 
-  const mrIid = env.CI_MERGE_REQUEST_IID ? Number(env.CI_MERGE_REQUEST_IID) : null;
-  if (!mrIid) {
-    console.log("[ethos] Not a merge request pipeline — nothing to do.");
+  const detected = detectCi(env);
+  if (!detected.ok) {
+    console.log(`[ethos] ${detected.reason}`);
     return 0;
   }
-
-  const projectId = Number(requireEnv(env, "CI_PROJECT_ID"));
-  const pipelineId = Number(requireEnv(env, "CI_PIPELINE_ID"));
-  const gitlabToken = requireEnv(env, "GITLAB_API_TOKEN");
-  const gitlabHost = requireEnv(env, "CI_SERVER_URL");
-  const projectWebUrl = env.CI_PROJECT_URL ?? gitlabHost;
+  const { project: projectId, mrIid, pipelineId, baseSha, apiDiffOnly, projectWebUrl } = detected.ctx;
   // .ethos/ is the current layout; the .pr-reviewer/ + CONVENTIONS.md names still work for older repos.
+  // Last resort: the built-ins shipped next to the bundle (/opt/ethos/ in the image, the repo
+  // root for a `node dist/index.js` dry run), so a repo without .ethos/ still gets reviewed.
   const firstExisting = (...paths: string[]) => paths.find((p) => existsSync(p)) ?? paths[0]!;
-  const rubricPath = env.RUBRIC_PATH ?? firstExisting(".ethos/rubric.yml", ".pr-reviewer/rubric.yml");
-  const conventionsPath = env.CONVENTIONS_PATH ?? firstExisting(".ethos/conventions.md", "CONVENTIONS.md");
+  const builtin = (inImage: string, inRepo: string) => [fileURLToPath(new URL(inImage, import.meta.url)), fileURLToPath(new URL(inRepo, import.meta.url))];
+  const rubricPath = env.RUBRIC_PATH ?? firstExisting(".ethos/rubric.yml", ".pr-reviewer/rubric.yml", ...builtin("rubric.yml", "../.pr-reviewer/rubric.yml"));
+  const conventionsPath = env.CONVENTIONS_PATH ?? firstExisting(".ethos/conventions.md", "CONVENTIONS.md", ...builtin("conventions.md", "../conventions/default.md"));
   const zonesPath = env.ZONES_PATH ?? firstExisting(".ethos/zones.yaml", ".pr-reviewer/zones.yml");
   const zonesGraphPath = env.ZONES_GRAPH_PATH ?? firstExisting(".ethos/zones.graph.json", ".pr-reviewer/zones.graph.json");
 
-  const gitlab = new GitLabForge({ url: gitlabHost, token: gitlabToken });
-  const mr = await gitlab.getMergeRequest(projectId, mrIid);
+  const forge = createForge(detected.ctx.forge);
+  const mr = await forge.getMergeRequest(projectId, mrIid);
 
   let rubric;
   try {
     rubric = loadRubric(rubricPath);
   } catch (err) {
     if (err instanceof RubricError) {
-      await gitlab.upsertPrScoreNote(projectId, mrIid, renderErrorComment("rubric", err.message));
+      await forge.upsertPrScoreNote(projectId, mrIid, renderErrorComment("rubric", err.message));
       console.error(`[ethos] ${err.message}`);
       return 1;
     }
@@ -62,7 +62,7 @@ async function main(): Promise<number> {
 
   const skip = evaluateSkipRules(mr);
   if (skip.skip) {
-    await gitlab.upsertPrScoreNote(projectId, mrIid, renderSkippedComment(skip.reason ?? "Skipped."));
+    await forge.upsertPrScoreNote(projectId, mrIid, renderSkippedComment(skip.reason ?? "Skipped."));
     console.log(`[ethos] ${skip.reason}`);
     return 0;
   }
@@ -73,44 +73,45 @@ async function main(): Promise<number> {
     // ad-hoc against a project you haven't cloned (or from the tool's own directory
     // instead of the target repo's) should go straight to the API fallback instead of
     // failing on "not a git repository".
+    if (apiDiffOnly) throw new DiffError("checkout is the base branch (pull_request_target)");
     if (await isInsideGitWorkTree()) {
-      diff = await getMrDiff({ targetBranch: mr.targetBranch, baseSha: env.CI_MERGE_REQUEST_DIFF_BASE_SHA }, rubric.max_diff_bytes);
+      diff = await getMrDiff({ targetBranch: mr.targetBranch, baseSha }, rubric.max_diff_bytes);
     } else {
       throw new DiffError("cwd is not a git checkout");
     }
   } catch (localErr) {
     try {
-      const text = await gitlab.getMrDiffText(projectId, mrIid);
+      const text = await forge.getMrDiffText(projectId, mrIid);
       diff = truncateDiff(text, rubric.max_diff_bytes);
-      console.log("[ethos] Using GitLab API diff (no local checkout available).");
+      console.log(`[ethos] Using the ${forge.type === "github" ? "GitHub" : "GitLab"} API diff (${(localErr as Error).message}).`);
     } catch (apiErr) {
       const message = `local: ${(localErr as Error).message}; API: ${(apiErr as Error).message}`;
-      await gitlab.upsertPrScoreNote(projectId, mrIid, renderErrorComment("diff", message));
+      await forge.upsertPrScoreNote(projectId, mrIid, renderErrorComment("diff", message));
       console.error(`[ethos] ${message}`);
       return 1;
     }
   }
 
-  // Secrets are checked before anything else touches the GitLab API — a hit means an
+  // Secrets are checked before anything else touches the forge API — a hit means an
   // immediate fail-closed return with no jobs/history/LLM cost spent on a blocked MR.
   const secretsResult = await scanDiffForSecrets(diff.text);
   if (secretsResult.scannerFailed) {
     // Our tooling broke, not the developer's diff — stay informational (exit 0) so a
     // missing/broken gitleaks layer in the image doesn't fail every MR in the repo.
     // The LLM is still skipped out of caution (never send an unscanned diff externally).
-    await gitlab.upsertPrScoreNote(projectId, mrIid, renderSecretsScanFailedComment(secretsResult.scannerError ?? "unknown error"));
+    await forge.upsertPrScoreNote(projectId, mrIid, renderSecretsScanFailedComment(secretsResult.scannerError ?? "unknown error"));
     console.error(`[ethos] gitleaks could not run: ${secretsResult.scannerError}`);
     return 0;
   }
   if (secretsResult.findings.length > 0) {
-    await gitlab.upsertPrScoreNote(projectId, mrIid, renderSecretsBlockedComment(secretsResult.findings));
+    await forge.upsertPrScoreNote(projectId, mrIid, renderSecretsBlockedComment(secretsResult.findings));
     console.error(`[ethos] Secrets detected (${secretsResult.findings.length}) — failing closed.`);
     return 1;
   }
 
   const [jobs, testReportSummary] = await Promise.all([
-    gitlab.listPipelineJobs(projectId, pipelineId),
-    gitlab.getTestReportSummary(projectId, pipelineId),
+    forge.listPipelineJobs(projectId, pipelineId),
+    forge.getTestReportSummary(projectId, pipelineId),
   ]);
 
   const detResults = runDeterministicChecks(rubric.categories, {
@@ -127,10 +128,10 @@ async function main(): Promise<number> {
   });
 
   // Fetched once and reused for both the LLM's context and the trend/persist step below —
-  // avoids a second GitLab API scan on a resource-thin runner.
+  // avoids a second forge API scan on a resource-thin runner.
   const minio = createMinioStoreIfConfigured(env);
   const cachedHistory = minio ? await minio.get(mr.authorUsername) : null;
-  const history: AuthorHistory = cachedHistory ?? (await rebuildAuthorHistoryFromGitlab(gitlab, mr.authorUsername));
+  const history: AuthorHistory = cachedHistory ?? (await rebuildAuthorHistoryFromGitlab(forge, mr.authorUsername, 20, projectId));
 
   // Zones are informational and never gate anything — a broken zones file is logged, not fatal.
   let zoneReport: ZoneReport | undefined;
@@ -201,7 +202,7 @@ async function main(): Promise<number> {
 
   // Fast-fail gets its own explanatory comment instead of a full score card.
   if (buildBroken) {
-    await gitlab.upsertPrScoreNote(projectId, mrIid, renderFastFailComment("A build/lint job failed on this pipeline."));
+    await forge.upsertPrScoreNote(projectId, mrIid, renderFastFailComment("A build/lint job failed on this pipeline."));
   }
 
   const record: AuthorHistoryRecord = {
@@ -219,7 +220,7 @@ async function main(): Promise<number> {
   if (!buildBroken) {
     const trend = computeTrend(history);
 
-    await gitlab.upsertPrScoreNote(
+    await forge.upsertPrScoreNote(
       projectId,
       mrIid,
       renderComment({
@@ -237,7 +238,7 @@ async function main(): Promise<number> {
         zones: zoneReport,
       }),
     );
-    await gitlab.markReviewed(projectId, mrIid);
+    await forge.markReviewed(projectId, mrIid);
 
     if (minio) {
       await minio.put(mr.authorUsername, appendHistoryRecord(history, mr.authorUsername, record));
@@ -259,12 +260,6 @@ function createMinioStoreIfConfigured(env: NodeJS.ProcessEnv): MinioHistoryStore
     secretAccessKey: MINIO_SECRET_KEY,
     bucket: MINIO_BUCKET,
   });
-}
-
-function requireEnv(env: NodeJS.ProcessEnv, name: string): string {
-  const value = env[name];
-  if (!value) throw new Error(`Missing required environment variable: ${name}`);
-  return value;
 }
 
 main()

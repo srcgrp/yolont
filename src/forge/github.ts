@@ -14,12 +14,14 @@ export class GitHubError extends Error {
 interface GhUser {
   login: string;
   id: number;
+  type?: string;
 }
 interface GhComment {
   id: number;
   node_id: string;
   body: string;
   user: GhUser | null;
+  author_association?: string;
   created_at: string;
   path?: string;
   line?: number | null;
@@ -150,9 +152,14 @@ export class GitHubForge implements ForgeClient {
     return this.paginate<GhComment>(`/repos/${await this.repo(project)}/issues/${n}/comments`);
   }
 
+  /** Score comments carrying the marker, ignoring ones anybody could have pasted it into. */
+  private async scoreComments(project: ProjectRef, n: number): Promise<GhComment[]> {
+    return (await this.issueComments(project, n)).filter((c) => c.body?.includes(PR_SCORE_MARKER) && isTrustedCommenter(c));
+  }
+
   async upsertPrScoreNote(project: ProjectRef, mrIid: number, body: string): Promise<void> {
     const repo = await this.repo(project);
-    const existing = (await this.issueComments(repo, mrIid)).find((c) => c.body?.includes(PR_SCORE_MARKER));
+    const existing = (await this.scoreComments(repo, mrIid))[0];
     if (existing) await this.json("PATCH", `/repos/${repo}/issues/comments/${existing.id}`, { body });
     else await this.json("POST", `/repos/${repo}/issues/${mrIid}/comments`, { body });
   }
@@ -168,13 +175,14 @@ export class GitHubForge implements ForgeClient {
   }
 
   async listPrScoreNotes(project: ProjectRef, mrIid: number): Promise<PastMrNote[]> {
-    return (await this.issueComments(project, mrIid))
-      .filter((c) => c.body?.includes(PR_SCORE_MARKER))
-      .map((c) => ({ mrIid, body: c.body, createdAt: c.created_at }));
+    return (await this.scoreComments(project, mrIid)).map((c) => ({ mrIid, body: c.body, createdAt: c.created_at }));
   }
 
-  async listAuthorMergeRequests(authorUsername: string, limit = 20): Promise<{ projectId: ProjectRef; iid: number }[]> {
-    const q = encodeURIComponent(`type:pr author:${authorUsername} is:merged`);
+  async listAuthorMergeRequests(authorUsername: string, limit = 20, within?: ProjectRef): Promise<{ projectId: ProjectRef; iid: number }[]> {
+    // Without `within` this searches every repo the token can see — fine for a user's PAT, but in
+    // CI it should stay on the reviewed repo.
+    const scope = within === undefined ? "" : ` repo:${await this.repo(within)}`;
+    const q = encodeURIComponent(`type:pr author:${authorUsername} is:merged${scope}`);
     const res = await this.json<{ items: { number: number; repository_url: string }[] }>("GET", `/search/issues?q=${q}&sort=updated&order=desc&per_page=${Math.min(limit, 100)}`);
     return res.items.map((i) => ({ projectId: i.repository_url.replace(/^.*\/repos\//, ""), iid: i.number }));
   }
@@ -319,4 +327,10 @@ export function normalizeConclusion(status: string, conclusion: string | null): 
   if (conclusion === "success") return "success";
   if (conclusion === "failure" || conclusion === "timed_out") return "failed";
   return conclusion ?? status;
+}
+
+/** On a public repo anyone can comment, so a marker comment only counts from a bot (the Actions
+ * token posts as github-actions[bot]) or someone with a role on the repo. */
+function isTrustedCommenter(c: GhComment): boolean {
+  return c.user?.type === "Bot" || ["OWNER", "MEMBER", "COLLABORATOR"].includes(c.author_association ?? "");
 }

@@ -1,8 +1,10 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { confirm, intro, isCancel, log, note, outro, password, select, spinner, text } from "@clack/prompts";
+import { emitKeypressEvents } from "node:readline";
+import { join, resolve } from "node:path";
+import { autocompleteMultiselect, confirm, intro, isCancel, log, multiselect, note, outro, password, select, spinner, text } from "@clack/prompts";
 import pc from "picocolors";
 import { changeLabel, createForge, parseGitAddress, probeForgeType, type ForgeClient, type ForgeType, type GitAddress } from "../../src/forge/index.js";
 import { configFilledKeys, forgeUrl, LLM_ENV_KEYS, loadConfig, reapplyConfigToEnv, saveConfig, type LlmProfile } from "../config/config.js";
@@ -16,6 +18,8 @@ import {
   generateConventions,
   lineCount,
   lookAtProject,
+  normalizePastedPath,
+  sourceDirs,
   type ProjectLook,
   pickFiles,
   readSections,
@@ -30,13 +34,59 @@ import { DEFAULT_RUBRIC_PATH } from "../paths.js";
 import { runInteractiveReview } from "../review/interactiveReview.js";
 import { PROFILE_NAME, PROVIDER_PRESETS, saveForge, saveLlmProfile, currentWeights, missingSteps, normalizeWeights, presetFits, saveWeights, testForge, testLlmProfile, tokenHelpUrl, WEIGHT_PRESETS, type Step } from "./state.js";
 
+/** Ctrl-C: leave Ethos. */
 class Cancelled extends Error {}
+/** Esc: leave this step (nothing saved) and go back to the menu. */
+class Back extends Error {}
 
-/** Unwraps a clack answer; Ctrl-C anywhere ends the wizard cleanly. */
+// clack reports Esc and Ctrl-C both as "cancel"; the last key pressed tells them apart. Our
+// listener is registered before any prompt's, so it has run by the time the prompt resolves.
+let lastKey = "";
+let tracking = false;
+function trackKeys(): void {
+  if (tracking || !process.stdin.isTTY) return;
+  tracking = true;
+  emitKeypressEvents(process.stdin);
+  process.stdin.on("keypress", (_s: string, k?: { name?: string; ctrl?: boolean }) => {
+    lastKey = k?.ctrl && k.name === "c" ? "ctrl-c" : (k?.name ?? "");
+    // A pasted trailing newline arrives as "\n" (key "enter"), not Enter ("\r", key "return").
+    // readline treats it as end-of-line: it clears the input and files it in history, so the
+    // paste flashes and vanishes (↑ brings it back). Turn it into a real Enter first — this
+    // listener runs before readline's, which then sees a finished prompt.
+    if (newlineSubmits && k?.name === "enter") process.stdin.emit("keypress", "\r", { name: "return", sequence: "\r", ctrl: false, meta: false, shift: false });
+  });
+}
+
+/** Only for single-line inputs: a multi-line prompt (the review's focus note) needs real newlines. */
+let newlineSubmits = false;
+async function askLine<T>(prompt: Promise<T | symbol>): Promise<T> {
+  newlineSubmits = true;
+  try {
+    return await ask(prompt);
+  } finally {
+    newlineSubmits = false;
+  }
+}
+
+/** Unwraps a clack answer: Esc → Back (to the menu), Ctrl-C → Cancelled (quit). */
 async function ask<T>(prompt: Promise<T | symbol>): Promise<T> {
   const v = await prompt;
-  if (isCancel(v)) throw new Cancelled();
+  if (isCancel(v)) throw lastKey === "escape" ? new Back() : new Cancelled();
   return v as T;
+}
+
+/** Runs one step; Esc inside it returns false instead of ending the wizard. */
+async function orBack(step: () => Promise<unknown>): Promise<boolean> {
+  try {
+    await step();
+    return true;
+  } catch (err) {
+    if (err instanceof Back) {
+      log.info("Back — nothing saved for that step.");
+      return false;
+    }
+    throw err;
+  }
 }
 
 const sum = (w: Record<string, number>) => Object.values(w).reduce((a, b) => a + b, 0);
@@ -75,46 +125,104 @@ export interface SetupOptions {
  */
 export async function runSetup(opts: SetupOptions): Promise<void> {
   intro(opts.review ? "Ethos" : "Ethos setup");
+  trackKeys();
+  log.message(pc.dim("Esc = back · Ctrl-C = quit"));
   try {
     const forceAll = !!opts.all;
     const wants = (s: Step, missing: Step[]) => forceAll || opts.steps?.includes(s) || (!opts.steps && missing.includes(s));
+    const change = (s: Step) => forceAll || !!opts.steps?.includes(s);
 
     // LLM profiles are global: `setup --step llm` needs no project, so don't make it touch the forge.
     const needsProject = opts.review || forceAll || !opts.steps || opts.steps.some((s) => s !== "llm");
     if (!needsProject) {
-      await llmStep(true);
-      outro("Setup saved.");
+      await orBack(() => llmStep(true));
+      outro("Done.");
       return;
     }
 
+    // The git host comes first: every other step needs it. Esc here has nothing to go back to.
     const raw = opts.address ?? originAddress();
-    let address = parseAddress(raw);
-    const missing = missingSteps({ host: address?.host, projectPath: address?.projectPath });
-    const { forge, address: addr } = await forgeStep(address, raw, wants("forge", missing) || !address);
-    address = addr;
+    const parsed = parseAddress(raw);
+    const missing = missingSteps({ host: parsed?.host, projectPath: parsed?.projectPath });
+    let ctx: { forge: ForgeClient; address: GitAddress };
+    try {
+      ctx = await forgeStep(parsed, raw, wants("forge", missing) || !parsed);
+    } catch (err) {
+      if (err instanceof Back) throw new Cancelled();
+      throw err;
+    }
 
-    const missingNow = missingSteps({ host: address.host, projectPath: address.projectPath });
-    if (wants("llm", missingNow)) await llmStep(forceAll || !!opts.steps?.includes("llm"));
-    if (wants("conventions", missingNow)) await conventionsStep(forge, address, forceAll || !!opts.steps?.includes("conventions"), opts);
-    if (wants("zones", missingNow)) await zonesStep(forge, address, forceAll || !!opts.steps?.includes("zones"), opts);
-    if (wants("weights", missingNow)) await weightsStep(address.host, address.projectPath, forceAll || !!opts.steps?.includes("weights"));
+    // Walk what's missing (or what was asked for). Esc skips to the menu (bare `ethos`) or to the next step (`setup`).
+    const missingNow = missingSteps({ host: ctx.address.host, projectPath: ctx.address.projectPath });
+    for (const s of ["llm", "conventions", "zones", "weights"] as const) {
+      if (!wants(s, missingNow)) continue;
+      if (!(await orBack(() => runStep(s, ctx, change(s), opts))) && opts.review) break;
+    }
 
     if (!opts.review) {
       outro("Setup saved.");
       return;
     }
-    const mrIid = address.ref?.number ?? (await pickChange(forge, address.projectPath));
-    if (mrIid === null) {
-      outro("Nothing to review.");
-      return;
-    }
-    await runInteractiveReview({ forge, project: address.projectPath, mrIid });
+    if (ctx.address.ref) await orBack(() => reviewThenCheckQuit(ctx, ctx.address.ref!.number));
+    await mainMenu(ctx, opts);
+    outro("Bye.");
   } catch (err) {
     if (err instanceof Cancelled) {
       outro("Cancelled.");
       return;
     }
     throw err;
+  }
+}
+
+async function runStep(s: Step, ctx: { forge: ForgeClient; address: GitAddress }, change: boolean, opts: SetupOptions): Promise<void> {
+  const { forge, address } = ctx;
+  if (s === "llm") return llmStep(change);
+  if (s === "conventions") return conventionsStep(forge, address, change, opts);
+  if (s === "zones") return zonesStep(forge, address, change, opts);
+  if (s === "weights") return weightsStep(address.host, address.projectPath, change);
+  // A different address/token may point at another project: the menu follows it.
+  Object.assign(ctx, await forgeStep(address, `https://${address.host}/${address.projectPath}`, true));
+}
+
+/** The review handles its own cancel: Esc there returns to the menu, Ctrl-C still quits. */
+async function reviewThenCheckQuit(ctx: { forge: ForgeClient; address: GitAddress }, mrIid: number): Promise<void> {
+  lastKey = "";
+  await runInteractiveReview({ forge: ctx.forge, project: ctx.address.projectPath, mrIid });
+  if (lastKey === "ctrl-c") throw new Cancelled();
+}
+
+const STEP_LABELS: Record<Step, string> = { forge: "Git host & token", llm: "LLM", conventions: "Conventions", zones: "Zones", weights: "Scoring weights" };
+
+/** Bare `ethos` once set up: review, or revisit any step. Esc inside anything comes back here; Esc here exits. */
+async function mainMenu(ctx: { forge: ForgeClient; address: GitAddress }, opts: SetupOptions): Promise<void> {
+  for (;;) {
+    const missing = missingSteps({ host: ctx.address.host, projectPath: ctx.address.projectPath });
+    let choice: string;
+    try {
+      choice = await ask(
+        select({
+          message: `${ctx.address.projectPath} · ${ctx.address.host}`,
+          options: [
+            { value: "review", label: "Review an open MR/PR" },
+            ...(Object.keys(STEP_LABELS) as Step[]).map((s) => ({ value: s, label: `${missing.includes(s) ? pc.red("✗") : pc.green("✓")} ${STEP_LABELS[s]}` })),
+            { value: "exit", label: "Exit" },
+          ],
+        }),
+      );
+    } catch (err) {
+      if (err instanceof Back) return;
+      throw err;
+    }
+    if (choice === "exit") return;
+    if (choice === "review") {
+      await orBack(async () => {
+        const mrIid = await pickChange(ctx.forge, ctx.address.projectPath);
+        if (mrIid !== null) await reviewThenCheckQuit(ctx, mrIid);
+      });
+      continue;
+    }
+    await orBack(() => runStep(choice as Step, ctx, true, opts));
   }
 }
 
@@ -132,7 +240,7 @@ async function forgeStep(detected: GitAddress | null, raw: string | undefined, c
   let last = raw ?? "";
   for (;;) {
     if (!address || change) {
-      const input = await ask(
+      const input = await askLine(
         text({
           message: "Git address or MR/PR URL",
           placeholder: "https://github.com/owner/repo/pull/12  ·  git@gitlab.com:group/project.git",
@@ -163,7 +271,7 @@ async function forgeStep(detected: GitAddress | null, raw: string | undefined, c
     }
     if (!token) {
       note(`${tokenHelpUrl(type, address.host, saved ? forgeUrl(saved) : undefined)}\n${type === "github" ? "Scope: repo (or fine-grained: Pull requests + Issues read/write, Contents + Actions read)" : "Scope: api"}`, "Create a token");
-      token = (await ask(password({ message: `Token for ${address.host}`, validate: (v) => (v?.trim() ? undefined : "Required") }))).trim();
+      token = (await askLine(password({ message: `Token for ${address.host}`, validate: (v) => (v?.trim() ? undefined : "Required") }))).trim();
       isNew = true;
     }
 
@@ -222,7 +330,7 @@ async function llmStep(change: boolean): Promise<void> {
     if (choice !== "__add") {
       const profile = config.llmProfiles.find((p) => p.name === choice)!;
       if (profile.provider !== "ollama" && !getSecret(`llm:${choice}`)) {
-        const key = (await ask(password({ message: `API key for '${choice}' (none saved)`, validate: (v) => (v?.trim() ? undefined : "Required") }))).trim();
+        const key = (await askLine(password({ message: `API key for '${choice}' (none saved)`, validate: (v) => (v?.trim() ? undefined : "Required") }))).trim();
         await testOrConfirm(profile, key);
         setSecret(`llm:${choice}`, key);
       }
@@ -240,11 +348,11 @@ async function llmStep(change: boolean): Promise<void> {
   let key: string | undefined;
   for (;;) {
     if (preset.provider !== "anthropic" && (!preset.baseUrl || preset.provider === "ollama")) {
-      baseUrl = await ask(text({ message: "Base URL", placeholder: "https://gateway.example.com/v1", initialValue: baseUrl ?? "", validate: (v) => (/^https?:\/\/\S+$/.test(v ?? "") ? undefined : "An http(s) URL") }));
+      baseUrl = await askLine(text({ message: "Base URL", placeholder: "https://gateway.example.com/v1", initialValue: baseUrl ?? "", validate: (v) => (/^https?:\/\/\S+$/.test(v ?? "") ? undefined : "An http(s) URL") }));
     }
-    model = await ask(text({ message: "Model id", initialValue: model ?? "", validate: (v) => (v?.trim() ? undefined : "Required") }));
+    model = await askLine(text({ message: "Model id", initialValue: model ?? "", validate: (v) => (v?.trim() ? undefined : "Required") }));
     if (preset.provider !== "ollama") {
-      key = (await ask(password({ message: `API key for ${preset.label}`, validate: (v) => (v?.trim() ? undefined : "Required") }))).trim();
+      key = (await askLine(password({ message: `API key for ${preset.label}`, validate: (v) => (v?.trim() ? undefined : "Required") }))).trim();
     }
 
     const s = spinner();
@@ -262,7 +370,7 @@ async function llmStep(change: boolean): Promise<void> {
 
   const fresh = loadConfig();
   const taken = new Set(fresh.llmProfiles.map((p) => p.name));
-  const name = await ask(
+  const name = await askLine(
     text({
       message: "Name this profile",
       initialValue: taken.has(preset.name) ? `${preset.name}-${model.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}` : preset.name,
@@ -368,6 +476,7 @@ async function conventionsStep(forge: ForgeClient, address: GitAddress, change: 
           ...(repoFile ? [{ value: "repo", label: "Use the repo's .ethos/conventions.md", hint: "what CI uses" }] : []),
           ...(source && llm ? [{ value: "gen", label: `Generate from ${local ? "this checkout" : `${host} (no checkout needed)`}`, hint: "you see the file list first" }] : []),
           { value: "suggest", label: `Start from ${suggestion.split("/").slice(-2).join("/")}`, hint: "closest match" },
+          { value: "file", label: "Use an existing file", hint: "type or paste its path" },
           { value: "editor", label: "Write / paste in $EDITOR" },
         ],
       }),
@@ -375,15 +484,45 @@ async function conventionsStep(forge: ForgeClient, address: GitAddress, change: 
     if (how === "repo") return approve(host, projectPath, repoFile!, "", null);
     if (how === "suggest") return approve(host, projectPath, readFileSync(suggestion, "utf8"), "", null);
     if (how === "editor") return approve(host, projectPath, "", "", null);
+    if (how === "file") {
+      const text0 = await pickConventionsFile();
+      if (text0 !== null) return approve(host, projectPath, text0, "", null);
+      continue;
+    }
     const draft = await generateFlow(source!, files, stack, `${host}/${projectPath}`, llm!);
     if (draft) return approve(host, projectPath, draft.conventions, draft.summary, () => generateFlow(source!, files, stack, `${host}/${projectPath}`, llm!));
   }
 }
 
 async function generateFlow(source: CrawlSource, files: string[], stack: string[], project: string, llm: NonNullable<ReturnType<typeof llmOrNull>>) {
-  const picked = pickFiles(files);
-  note(`${picked.join("\n")}\n+ directory tree (folders only)`, `Files to send from ${source.label} (${picked.length})`);
-  if (!(await ask(confirm({ message: "Send these to the LLM?", initialValue: true })))) return null;
+  // 1. Which folders show the conventions best (none = a spread over the whole repo).
+  const dirs = sourceDirs(files);
+  const chosenDirs = dirs.length
+    ? await ask(
+        autocompleteMultiselect({
+          message: "Folders that show this project's conventions best (type to filter, Tab to select, Enter to continue; none = whole repo)",
+          options: dirs.map((d) => ({ value: d.dir, label: d.dir, hint: `${d.count} files` })),
+          required: false,
+          maxItems: 12,
+        }),
+      )
+    : [];
+  // 2. The exact files: all ticked, untick anything that shouldn't leave the machine.
+  const candidates = pickFiles(files, 6, 2, chosenDirs);
+  if (!candidates.length) {
+    log.warn("No files to send.");
+    return null;
+  }
+  const picked = await ask(
+    multiselect({
+      message: `Files to send from ${source.label} (+ the folder tree) — untick any you don't want sent`,
+      options: candidates.map((f) => ({ value: f, label: f })),
+      initialValues: candidates,
+      required: true,
+      maxItems: 15,
+    }),
+  );
+  if (!(await ask(confirm({ message: `Send ${picked.length} files to the LLM? (gitleaks scans them first)`, initialValue: true })))) return null;
 
   const s = spinner();
   s.start("Reading files and scanning for secrets");
@@ -409,6 +548,32 @@ async function generateFlow(source: CrawlSource, files: string[], stack: string[
   } catch (err) {
     s.stop(pc.red(`Generation failed: ${(err as Error).message}`));
     return null;
+  }
+}
+
+/** "Use an existing file": a pasted path (~ and relative work). null = go back to the menu. */
+async function pickConventionsFile(): Promise<string | null> {
+  for (;;) {
+    // Plain text, not the path prompt: that one pre-fills cwd, so a pasted absolute path got appended to it.
+    const raw = (await askLine(text({ message: "Path to a conventions file (paste it, or drag the file here; empty = back)", placeholder: "~/team/CONVENTIONS.md" }))) ?? "";
+    const input = normalizePastedPath(raw, homedir());
+    if (!input) return null;
+    const p = resolve(input);
+    if (!existsSync(p)) {
+      log.warn(`Not found: ${p}`);
+      continue;
+    }
+    if (!statSync(p).isFile()) {
+      log.warn(`That's a folder, not a file: ${p}`);
+      continue;
+    }
+    const text0 = readFileSync(p, "utf8");
+    if (text0.includes("\0")) {
+      log.warn("That looks like a binary file.");
+      continue;
+    }
+    log.info(`Loaded ${p} (${lineCount(text0)} lines). It's copied into this project's conventions; the original isn't changed.`);
+    return text0;
   }
 }
 
@@ -498,13 +663,13 @@ async function zonesStep(forge: ForgeClient, address: GitAddress, change: boolea
   );
   if (how === "skip") {
     skipZones(host, projectPath);
-    log.info("No zones. Add them later with `cli.ts zones generate`.");
+    log.info("No zones. Add them later with `ethos zones generate`.");
     return;
   }
   const raw = how === "repo" ? repoFile! : how === "save" ? draftYaml : editInEditor(draft.zones.length ? draftYaml : renderZonesYaml([]), "zones.yaml");
   await saveZonesLoop(host, projectPath, raw, cur.graph);
   if (local && stack.some((t) => t === "node" || t === "typescript")) {
-    log.info(`For import-aware matching (files a red zone pulls in): cli.ts zones graph ${projectPath} --repo ${local}`);
+    log.info(`For import-aware matching (files a red zone pulls in): ethos zones graph ${projectPath} --repo ${local}`);
   }
 }
 
@@ -514,11 +679,11 @@ async function saveZonesLoop(host: string, path: string, raw: string, graph: str
     try {
       const out = saveZones(host, path, raw);
       if (!out) {
-        log.info("No zones defined, so none saved (won't ask again). Add them later with `cli.ts zones generate`.");
+        log.info("No zones defined, so none saved (won't ask again). Add them later with `ethos zones generate`.");
         return;
       }
       log.success(`Saved ${out}. Commit it as .ethos/zones.yaml to share it with the team and CI.`);
-      if (graph) log.warn(`${graph} was built for the old zones — rebuild it with \`cli.ts zones graph\`.`);
+      if (graph) log.warn(`${graph} was built for the old zones — rebuild it with \`ethos zones graph\`.`);
       return;
     } catch (err) {
       if (!(err instanceof ZonesError)) throw err;
@@ -568,7 +733,7 @@ async function customWeights(start: Record<string, number>): Promise<Record<stri
     const w: Record<string, number> = {};
     for (const [name, value] of Object.entries(start)) {
       const others = sum(w);
-      const v = await ask(
+      const v = await askLine(
         text({
           message: `${name}  ${pc.dim(`(so far ${others}, ${100 - others} left)`)}`,
           initialValue: String(value),
@@ -610,11 +775,11 @@ async function pickChange(forge: ForgeClient, projectPath: string): Promise<numb
       options: [
         ...(open ?? []).slice(0, 30).map((m) => ({ value: m.iid, label: `${changeLabel(forge.type, m.iid)} ${m.title}`, hint: m.authorUsername })),
         { value: -1, label: "Enter a number" },
-        { value: 0, label: "Exit" },
+        { value: 0, label: "Back to menu" },
       ],
     }),
   );
   if (choice === 0) return null;
   if (choice > 0) return choice;
-  return Number(await ask(text({ message: "MR/PR number", validate: (v) => (/^\d+$/.test(v ?? "") ? undefined : "A number") })));
+  return Number(await askLine(text({ message: "MR/PR number", validate: (v) => (/^\d+$/.test(v ?? "") ? undefined : "A number") })));
 }

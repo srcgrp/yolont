@@ -1,11 +1,9 @@
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const SCHEMA_PATH = join(__dirname, "schema.sql");
-import { DB_PATH } from "../paths.js";
+import { DB_PATH, INSTALL_ROOT } from "../paths.js";
+// From INSTALL_ROOT, not this file: in the published bundle this code lives in dist/cli.js.
+const SCHEMA_PATH = join(INSTALL_ROOT, "local", "db", "schema.sql");
 export const DEFAULT_DB_PATH = DB_PATH;
 
 /**

@@ -1,5 +1,6 @@
 export interface AuthorHistoryRecord {
-  projectId: number;
+  /** GitLab numeric id, or "owner/repo" on GitHub. */
+  projectId: number | string;
   mrIid: number;
   sha: string;
   scoredAt: string;

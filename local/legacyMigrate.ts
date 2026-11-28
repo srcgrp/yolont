@@ -36,7 +36,9 @@ export function migrateLegacyState(host: string | undefined, installRoot = INSTA
   // the DB actually knows rather than guessing a path from a filename.
   if (host && existsSync(DB_PATH)) {
     const db = new DatabaseSync(DB_PATH);
-    const projects = db.prepare("SELECT path_with_namespace FROM projects").all() as { path_with_namespace: string }[];
+    // An empty/foreign DB file (no schema yet) just means there's nothing to map.
+    const hasProjects = !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'projects'").get();
+    const projects = (hasProjects ? db.prepare("SELECT path_with_namespace FROM projects").all() : []) as { path_with_namespace: string }[];
     db.close();
     for (const { path_with_namespace: path } of projects) {
       const slug = slugifyProjectPath(path);

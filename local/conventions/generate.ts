@@ -170,22 +170,48 @@ const TEST = /(\.|_)(test|spec)\.|(^|\/)(tests?|__tests__|spec)\//i;
 
 export const denied = (p: string) => DENY.some((r) => r.test(p));
 
-/** What gets read: instruction files, README, lint/format/build configs, then a spread of source + test samples. */
-export function pickFiles(files: string[], samples = 6, tests = 2): string[] {
+/**
+ * Folders worth sampling from: every directory (depth ≤ 3) that holds source files, with how
+ * many, busiest first. The user picks the ones that show the project's conventions best.
+ */
+export function sourceDirs(files: string[], max = 80): { dir: string; count: number }[] {
+  const counts = new Map<string, number>();
+  for (const f of files) {
+    if (denied(f) || !SOURCE.test(f)) continue;
+    const parts = f.split("/").slice(0, -1);
+    for (let i = 1; i <= Math.min(parts.length, 3); i++) {
+      const d = parts.slice(0, i).join("/");
+      counts.set(d, (counts.get(d) ?? 0) + 1);
+    }
+  }
+  return [...counts].map(([dir, count]) => ({ dir, count })).sort((a, b) => b.count - a.count || a.dir.localeCompare(b.dir)).slice(0, max);
+}
+
+/**
+ * What gets read: instruction files, README, lint/format/build configs, then a spread of source
+ * + test samples. With `dirs`, samples come only from those folders (more of them: 2 per folder).
+ */
+export function pickFiles(files: string[], samples = 6, tests = 2, dirs: string[] = []): string[] {
+  const inDirs = (f: string) => !dirs.length || dirs.some((d) => f.startsWith(`${d}/`));
+  if (dirs.length) {
+    samples = Math.min(16, Math.max(samples, dirs.length * 2));
+    tests = Math.min(6, Math.max(tests, dirs.length));
+  }
   const ok = files.filter((f) => !denied(f));
   const picked = [...ok.filter((f) => INSTRUCTIONS.test(f)), ...ok.filter((f) => README.test(f)), ...ok.filter((f) => CONFIGS.test(f))];
   // One file per directory, round-robin, so samples cover the codebase instead of one folder.
   const spread = (list: string[], n: number) => {
     const byDir = new Map<string, string[]>();
     for (const f of list) {
-      const dir = f.split("/").slice(0, -1).slice(0, 2).join("/");
+      // Chosen folders each get their share; otherwise spread over the top two levels.
+      const dir = dirs.length ? dirs.filter((d) => f.startsWith(`${d}/`)).sort((a, b) => b.length - a.length)[0]! : f.split("/").slice(0, -1).slice(0, 2).join("/");
       byDir.set(dir, [...(byDir.get(dir) ?? []), f]);
     }
     const out: string[] = [];
     for (let i = 0; out.length < n && [...byDir.values()].some((l) => l.length > i); i++) for (const l of byDir.values()) if (l[i] && out.length < n) out.push(l[i]!);
     return out;
   };
-  const src = ok.filter((f) => SOURCE.test(f));
+  const src = ok.filter((f) => SOURCE.test(f) && inDirs(f));
   picked.push(...spread(src.filter((f) => !TEST.test(f)), samples), ...spread(src.filter((f) => TEST.test(f)), tests));
   return [...new Set(picked)];
 }
@@ -313,6 +339,25 @@ export function parseGenerated(text: string): { summary: string; conventions: st
 
 export async function generateConventions(provider: LLMProvider, prompt: string): Promise<{ summary: string; conventions: string }> {
   return parseGenerated(await provider.complete(prompt));
+}
+
+/**
+ * A pasted path as terminals and file managers actually deliver it: file:// URLs (percent-encoded),
+ * 'quoted' or "quoted", shell-escaped spaces (`my\ dir`), stray bracketed-paste markers, ~.
+ */
+export function normalizePastedPath(raw: string, home: string): string {
+  let p = raw.replace(/\x1b\[20[01]~/g, "").trim();
+  if (/^(['"]).*\1$/.test(p)) p = p.slice(1, -1);
+  if (/^file:\/\//i.test(p)) {
+    try {
+      p = decodeURIComponent(new URL(p).pathname);
+    } catch {
+      p = p.replace(/^file:\/\//i, "");
+    }
+  } else {
+    p = p.replace(/\\(.)/g, "$1"); // shell escapes: "my\ dir" -> "my dir"
+  }
+  return p.replace(/^~(?=$|\/)/, home);
 }
 
 export const lineCount = (text: string) => (text.trimEnd() ? text.trimEnd().split("\n").length : 0);

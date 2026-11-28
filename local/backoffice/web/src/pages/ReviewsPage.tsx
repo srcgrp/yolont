@@ -24,7 +24,7 @@ export function ReviewsPage({ onSelectReview }: { onSelectReview: (mergeRequestI
     return (
       <div>
         <h2>Review history</h2>
-        <p>No reviews scored yet. Run `cli.ts review` or `cli.ts backfill --with-llm` first.</p>
+        <p>No reviews scored yet. Run `ethos review` or `ethos backfill --with-llm` first.</p>
       </div>
     );
   }

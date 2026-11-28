@@ -120,7 +120,7 @@ export function matchZones(zones: Zone[], files: string[], graph?: ZoneGraph | n
   return hits.sort((a, b) => LEVEL_RANK[a.zone.level] - LEVEL_RANK[b.zone.level]);
 }
 
-/** Offline-generated import reachability (local `cli.ts zones graph`): zone id → repo files its files transitively import. */
+/** Offline-generated import reachability (local `ethos zones graph`): zone id → repo files its files transitively import. */
 export const ZoneGraphSchema = z.object({
   generated_at: z.string(),
   sha: z.string().nullable(),

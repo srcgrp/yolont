@@ -10,12 +10,14 @@ import {
   detectStack,
   dirTree,
   localSource,
+  normalizePastedPath,
   parseGenerated,
   pickFiles,
   readSections,
   renderPrompt,
   saveConventions,
   scrubPrompt,
+  sourceDirs,
   suggestConventions,
 } from "./generate.js";
 
@@ -43,6 +45,20 @@ describe("file picking", () => {
     expect(picked.slice(3, 6).sort()).toEqual(["lib/q.go", "src/a/x.ts", "src/b/z.ts"]);
     expect(picked).toContain("src/a/x.test.ts");
     expect(picked).not.toContain(".env");
+  });
+
+  it("with chosen folders, samples come only from them — each folder gets its share", () => {
+    const files = ["README.md", "src/features/cart/a.ts", "src/features/cart/b.ts", "src/features/user/c.ts", "src/legacy/old.ts", "src/legacy/old2.ts", "lib/x.ts"];
+    const picked = pickFiles(files, 6, 2, ["src/features/cart", "src/features/user"]);
+    expect(picked).toContain("README.md"); // instruction/config files always included
+    expect(picked).toEqual(expect.arrayContaining(["src/features/cart/a.ts", "src/features/user/c.ts"]));
+    expect(picked.some((f) => f.startsWith("src/legacy/") || f.startsWith("lib/"))).toBe(false);
+  });
+
+  it("lists source folders busiest first, never denied ones", () => {
+    const dirs = sourceDirs(["src/a/x.ts", "src/a/y.ts", "src/b/z.ts", "node_modules/p/i.js", "docs/readme.md"]);
+    expect(dirs[0]).toEqual({ dir: "src", count: 3 });
+    expect(dirs.map((d) => d.dir)).toEqual(["src", "src/a", "src/b"]);
   });
 
   it("tree is folders only, depth-limited", () => {
@@ -100,6 +116,20 @@ describe("scrubPrompt", () => {
   it("reports a scanner failure instead of passing silently", async () => {
     const scan = async (): Promise<SecretsScanResult> => ({ score: 0, findings: [], scannerFailed: true, scannerError: "ENOENT" });
     expect((await scrubPrompt("h/p", [], "", sections, scan)).scannerFailed).toBe(true);
+  });
+});
+
+describe("normalizePastedPath", () => {
+  const h = "/home/u";
+  it("accepts every way a path arrives by paste or drag", () => {
+    expect(normalizePastedPath("/a/my dir/c.md", h)).toBe("/a/my dir/c.md");
+    expect(normalizePastedPath("  '/a/my dir/c.md' \n", h)).toBe("/a/my dir/c.md");
+    expect(normalizePastedPath('"/a/my dir/c.md"', h)).toBe("/a/my dir/c.md");
+    expect(normalizePastedPath("/a/my\\ dir/c.md", h)).toBe("/a/my dir/c.md");
+    expect(normalizePastedPath("file:///a/my%20dir/c.md", h)).toBe("/a/my dir/c.md");
+    expect(normalizePastedPath("\x1b[200~/a/c.md\x1b[201~", h)).toBe("/a/c.md");
+    expect(normalizePastedPath("~/c.md", h)).toBe("/home/u/c.md");
+    expect(normalizePastedPath("rel/c.md", h)).toBe("rel/c.md");
   });
 });
 

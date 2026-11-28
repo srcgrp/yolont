@@ -7,3 +7,4 @@ junit.xml
 # local/ — data-gathering tooling, never part of the CI artifact
 local/data/
 local/backoffice/web/dist/
+ethos-*.tgz

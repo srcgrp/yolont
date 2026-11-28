@@ -50,8 +50,9 @@ describe("parseChangeUrl", () => {
 describe("GitHubForge", () => {
   it("follows Link pagination when finding the summary comment, and edits it", async () => {
     const { fn, calls } = stubFetch([
-      ["GET page=2", () => ({ json: [{ id: 99, body: `old ${PR_SCORE_MARKER}`, user: null, created_at: "" }] })],
-      ["GET /issues/5/comments", () => ({ json: [{ id: 1, body: "hi", user: null, created_at: "" }], link: '<https://api.github.com/repos/o/r/issues/5/comments?per_page=100&page=2>; rel="next"' })],
+      ["GET page=2", () => ({ json: [{ id: 99, body: `old ${PR_SCORE_MARKER}`, user: { login: "github-actions[bot]", type: "Bot" }, author_association: "NONE", created_at: "" }] })],
+      // A stranger pasting the marker on a public repo must not be taken for our comment.
+      ["GET /issues/5/comments", () => ({ json: [{ id: 1, body: `fake ${PR_SCORE_MARKER}`, user: { login: "x", type: "User" }, author_association: "NONE", created_at: "" }], link: '<https://api.github.com/repos/o/r/issues/5/comments?per_page=100&page=2>; rel="next"' })],
       ["PATCH /issues/comments/99", () => ({ json: {} })],
     ]);
     await new GitHubForge({ token: "t", fetch: fn }).upsertPrScoreNote("o/r", 5, "new");
@@ -61,6 +62,12 @@ describe("GitHubForge", () => {
       "PATCH https://api.github.com/repos/o/r/issues/comments/99",
     ]);
     expect(calls[0]!.headers.Authorization).toBe("Bearer t");
+  });
+
+  it("scopes the author search to one repo when asked", async () => {
+    const { fn, calls } = stubFetch([["GET /search/issues", () => ({ json: { items: [] } })]]);
+    await new GitHubForge({ token: "t", fetch: fn }).listAuthorMergeRequests("dev", 20, "o/r");
+    expect(decodeURIComponent(calls[0]!.url)).toContain("author:dev is:merged repo:o/r");
   });
 
   it("fetches the diff with the diff media type, on GHE's API base", async () => {

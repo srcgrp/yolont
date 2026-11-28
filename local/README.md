@@ -1,42 +1,37 @@
-# pr-score local
+# Ethos CLI and panel
 
-Local-only data-gathering tooling: mine a project's MR history, review MRs interactively
-with human-correction capture, distill corrections into reusable memory, and browse it
-all in a local backoffice. Never bundled into the CI artifact (`../src` → `../dist/index.js`)
-— separate `package.json`, separate `node_modules`.
+The `ethos` command: guided setup, interactive MR/PR review with human corrections, memory
+distilled from those corrections, history mining, and a local panel. It's published as the
+package's `bin` (`../dist/cli.js`, bundled from `cli.ts`). It is never part of the CI
+artifact (`../src` → `../dist/index.js`).
 
 New here? See [LIFECYCLE.md](./LIFECYCLE.md) first — backfill alone doesn't train
 memory; there's a specific backfill → review → distill order.
 
 ## Setup
 
-```bash
-cd local
-npm install
-```
-
-Run everything from inside `local/`:
-
-```bash
-npx tsx cli.ts <command>
-```
+Install the package (see the root README), then run `ethos <command>`. From a source
+checkout, `cd local && npm install && ethos <command>` does the same.
 
 The quickest start is the guided setup. Run it inside a checkout, or anywhere, and paste an address:
 
 ```bash
-npx tsx cli.ts                 # asks only for what's missing, then lists open MRs/PRs to review
-npx tsx cli.ts setup           # walk every step (each shows the saved value: keep / change)
-npx tsx cli.ts setup --step llm   # one step: forge | llm | conventions | zones | weights
-npx tsx cli.ts conventions generate [--repo <checkout>]   # or: conventions edit
-npx tsx cli.ts zones generate [--repo <checkout>]         # or: zones edit
+ethos                 # asks only for what's missing, then a menu: review an MR/PR or revisit any step
+ethos setup           # walk every step (each shows the saved value: keep / change)
+ethos setup --step llm   # one step: forge | llm | conventions | zones | weights
+ethos conventions generate [--repo <checkout>]   # or: conventions edit
+ethos zones generate [--repo <checkout>]         # or: zones edit
 ```
+
+Keys: **Esc** = back (leaves the current step without saving it and returns to the menu; in `setup` it skips to the next step; Esc on the menu exits), **Ctrl-C** = quit. Backspace only edits text.
 
 The steps:
 - **Forge:** git address or MR/PR URL (defaults to `origin`). Ethos detects GitLab or GitHub, then asks for a token (with a link to create one) and checks it against the project.
 - **LLM:** a provider (Anthropic, OpenCode Zen, OpenRouter, OpenAI, any OpenAI-compatible gateway, Ollama), a model and a key. A real test review call checks it before anything is saved.
 - **Conventions:** if the project has no `conventions.md`, pick one of:
-  - **Generate:** from this checkout (`git ls-files`), or from the forge API when there's no checkout. Ethos reads instruction files (AGENTS.md, CLAUDE.md, CONTRIBUTING, .cursorrules), the README, lint/format/build configs and a spread of source and test samples. It never reads `.env*`, keys, lockfiles, binaries or symlinks. You see the file list before anything is sent. gitleaks scans the exact prompt and drops any flagged file; if gitleaks can't run, you're asked (default: don't send). The LLM then shows a summary of what it understood and a draft.
+  - **Generate:** from this checkout (`git ls-files`), or from the forge API when there's no checkout. First pick the folders that show your conventions best (type to filter, Tab to select; none = sample the whole repo), then untick any file you don't want sent. Ethos reads instruction files (AGENTS.md, CLAUDE.md, CONTRIBUTING, .cursorrules), the README, lint/format/build configs and a spread of source and test samples. It never reads `.env*`, keys, lockfiles, binaries or symlinks. You see the file list before anything is sent. gitleaks scans the exact prompt and drops any flagged file; if gitleaks can't run, you're asked (default: don't send). The LLM then shows a summary of what it understood and a draft.
   - **Start from** the closest existing conventions file (matched on the detected stack).
+  - **Use an existing file:** paste its path or drag the file into the terminal (`~`, relative paths, `file://` URLs, quotes and escaped spaces all work). It's copied in; the original isn't changed.
   - **Write or paste** it in `$EDITOR`.
 
   The draft shows its line count (`N/100`). Save refuses anything over 100 lines. The file goes to `~/.config/ethos/projects/<host>/<path>/conventions.md`. Commit it as `.ethos/conventions.md` to share it; a repo file always wins.
@@ -49,9 +44,9 @@ Without a keychain (headless Linux, WSL) secrets go to `~/.config/ethos/credenti
 (0600), encrypted when `ETHOS_PASSPHRASE` is set.
 
 ```bash
-npx tsx cli.ts config import-env          # one-time: move an existing repo-root .env in
-npx tsx cli.ts config show                # what's configured, secrets masked
-npx tsx cli.ts config set-secret forge:gitlab.com   # or llm:<profile>, jev
+ethos config import-env          # one-time: move an existing repo-root .env in
+ethos config show                # what's configured, secrets masked
+ethos config set-secret forge:gitlab.com   # or llm:<profile>, jev
 ```
 
 Precedence: shell env > repo-root `.env` (only read until `config.yaml` exists) > config.
@@ -162,7 +157,7 @@ Each project's conventions, zones and rubric are looked up in this order, first 
 .ethos/  or  ~/.config/ethos/projects/git.example.com/frontend/app/
   conventions.md
   zones.yaml
-  zones.graph.json   # written by `cli.ts zones graph`
+  zones.graph.json   # written by `ethos zones graph`
   rubric.yml         # optional per-project weights/threshold
 ```
 

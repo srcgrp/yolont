@@ -1,3 +1,5 @@
+# Deprecated: use templates/ethos.gitlab-ci.yml. Kept unchanged for pipelines that include this file.
+#
 # Includable PR-Score job template.
 #
 # Usage from any other GitLab project:

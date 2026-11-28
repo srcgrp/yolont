@@ -1,0 +1,9 @@
+# Allowlist: only what the CI image build needs (keeps local data, .env and .git out of the context).
+*
+!package.json
+!package-lock.json
+!tsconfig.json
+!esbuild.config.mjs
+!src/
+!.pr-reviewer/rubric.yml
+!conventions/default.md

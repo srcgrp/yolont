@@ -533,6 +533,6 @@ function printZoneSummary(report: ZoneReport): void {
 }
 
 function cancelled(db: ReturnType<typeof openDb>): void {
-  outro("Cancelled.");
+  outro("Review stopped.");
   db.close();
 }

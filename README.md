@@ -1,150 +1,172 @@
-# PR-Score
+# Ethos
 
-Self-hosted GitLab MR quality scorer (0-100). Runs as a single CI job on
-`merge_request_event`, combines deterministic signals from your existing
-pipeline with a single LLM review call, posts one comment per MR, and (if you
-opt in) records per-author history for team performance review.
+LLM pull request reviewer for **GitHub and GitLab**. Ethos reviews an MR/PR against your
+team's conventions and sensitive code zones, gives it a 0–100 score, and posts one comment.
+It's informational by default: it posts a score and blocks nothing unless you turn gating on.
 
-Informational by default — it posts a score, it does not block merges,
-unless you explicitly turn on gating (see below).
+Two ways to run it:
 
-## How it works
+- **On your machine:** the `ethos` CLI. A guided setup asks for the git host, the LLM,
+  conventions, zones and weights. Then you review an open PR interactively: keep, edit or
+  drop each finding before anything is posted. A local panel shows reviews, authors, memory
+  and settings.
+- **In CI:** a GitHub Action or a GitLab CI job posts the score on every MR/PR.
 
-1. Loads `.ethos/rubric.yml` (legacy: `.pr-reviewer/rubric.yml`) from the repo being reviewed (weights must sum to 100).
-2. Takes the MR diff from `git diff` (not the GitLab diff API, which truncates independently).
-3. Runs `gitleaks` against the diff — a hit blocks the LLM call unconditionally and fails
-   the job, regardless of the `gate` setting below.
-4. Reads *this pipeline's own* job statuses, coverage, and test report via the GitLab API
-   for `deterministic`/`hybrid` categories — it does **not** re-run your build/lint/test
-   suite (that would need `npm ci`/`node_modules` on every run, defeating the point of the
-   pre-bundled image on a thin runner).
-5. Makes one LLM call (Claude API by default) covering all `llm`/`hybrid` categories,
-   with the model's own score treated as advisory only — the real score is recomputed from
-   the JSON findings it returns.
-6. Posts (or edits) one MR comment with the score, per-category breakdown, top findings,
-   and an author trend line.
-7. Optionally caches per-author history in MinIO (`pr-score/authors/<username>.json`).
-   If MinIO is absent or unreachable, it transparently falls back to rebuilding history by
-   scanning the author's past MR comments via the GitLab API — MinIO is a cache, not a
-   dependency.
+## How a review works
 
-## Setup
+1. Loads the rubric, conventions and zones. A repo's `.ethos/` folder wins over your user
+   settings, which win over the built-ins.
+2. Takes the diff from local `git diff`, falling back to the forge API.
+3. Runs `gitleaks` on the diff. A hit means the diff is never sent to an LLM and the job
+   fails, whatever `gate` says.
+4. Reads this pipeline's own job results (lint, tests, coverage) for the deterministic
+   categories. It never re-runs your build.
+5. Makes one LLM call for all LLM categories. The score is recomputed from the findings, so
+   the model's own number is only advisory.
+6. Posts (or edits) one comment with the score, a per-category breakdown, the top findings,
+   touched zones and the author's trend.
 
-### 1. Access token
+## Quickstart: local CLI
 
-Create an access token (Settings > Access Tokens) with:
+Needs Node 22.13+ and [gitleaks](https://github.com/gitleaks/gitleaks#installing) on `PATH`.
 
-- Scope: `api`
-- Role: Developer (enough to read MRs/pipelines and post notes)
+```bash
+# until the npm package is published, install from a checkout:
+git clone <this repo> ethos && cd ethos && npm ci && npm pack && npm install -g ./ethos-*.tgz
 
-**Token level matters for author history:** a *project* access token only sees that
-project's MRs, so `listAuthorMergeRequests` (used both for the GitLab-notes history
-rebuild and to seed the MinIO cache) will only ever find that one repo's history for a
-given author — "performance assessment across the team's repos" silently collapses to
-"performance assessment within this one repo." If you want history that spans every repo
-using this template, create the token at the **group** level instead and set it as a
-group-level CI/CD variable so every project inherits the same one. Either way, this
-should not be a personal token tied to an individual.
+cd ~/code/your-project     # any checkout, or anywhere and paste the repo address
+ethos                      # guided setup, then pick an open MR/PR to review
+ethos panel                # local web panel (prints a URL with a one-time token)
+```
 
-### 2. CI/CD variables
+`ethos --help` lists every command. [local/README.md](local/README.md) covers the
+wizard, where settings live, and the panel.
 
-Add these under Settings > CI/CD > Variables (mark API keys/tokens **masked** and **protected**):
+## Quickstart: GitHub Action
 
-| Variable | Required | Notes |
-|---|---|---|
-| `GITLAB_API_TOKEN` | yes | the access token from step 1 |
-| `ANTHROPIC_API_KEY` | yes* | default LLM provider |
-| `OPENCODE_ZEN_API_KEY` | no | free-tier cloud fallback if `ANTHROPIC_API_KEY` is unset — get a key at [opencode.ai/auth](https://opencode.ai/auth) |
-| `OPENCODE_ZEN_MODEL` | no | defaults to `deepseek-v4-flash-free`; the free roster rotates, check [opencode.ai/zen/v1/models](https://opencode.ai/zen/v1/models) if it 404s |
-| `OPENCODE_ZEN_GO_API_KEY` | no | second cloud fallback if both of the above are unset — separate gateway/key, [opencode.ai/zen/go/v1](https://opencode.ai/zen/go/v1) |
-| `OPENCODE_ZEN_GO_MODEL` | no | defaults to `deepseek-v4-flash-free` |
-| `OLLAMA_URL` | no | only used if none of the above is set (fully offline mode) |
-| `OLLAMA_MODEL` | no | defaults to `qwen2.5-coder` |
-| `MINIO_ENDPOINT`, `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY`, `MINIO_BUCKET` | no | enables the history cache; omit to always rebuild from GitLab notes |
+1. Add one LLM key as a repository secret (Settings → Secrets and variables → Actions),
+   e.g. `ANTHROPIC_API_KEY`.
+2. Copy [templates/ethos.github-workflow.yml](templates/ethos.github-workflow.yml) to
+   `.github/workflows/ethos.yml` and set `uses:` to where this repo lives.
+3. Optionally commit `.ethos/conventions.md`, `.ethos/zones.yaml` and `.ethos/rubric.yml`
+   (the CLI's setup writes them for you to copy). Without them Ethos uses its built-in
+   rubric and generic conventions, and zones are off.
 
-\* one of `ANTHROPIC_API_KEY`, `OPENCODE_ZEN_API_KEY`, `OPENCODE_ZEN_GO_API_KEY`, or `OLLAMA_URL` is required.
+The job token posts the comment. The workflow needs these permissions:
 
-### 3. Wire the pipeline
+| Permission | Why |
+|---|---|
+| `contents: read` | checkout |
+| `pull-requests: write` | read the PR, post inline threads |
+| `issues: write` | the summary comment and the `llm-reviewed` label use the issues API |
+| `actions: read` | job results (lint, tests) feed the score |
 
-From another repo, `include` the template published by this project:
+**Fork PRs:** GitHub gives `pull_request` runs from forks no secrets and a read-only token,
+so Ethos skips them with a message. On a public repo that takes fork PRs, use
+`on: pull_request_target` instead (commented out in the template). Ethos then reads the PR
+only through the API and never runs its code. Keep the default `actions/checkout`, which
+checks out your base branch, and the rubric and conventions come from your branch, not from
+the PR. Very large PRs may exceed GitHub's diff API limit.
+
+Only jobs in the same workflow are visible to the score. Put lint and tests in that
+workflow and have the Ethos job `needs:` them.
+
+## Quickstart: GitLab CI
+
+1. Create a project or group access token: scope `api`, role Developer.
+2. Add CI/CD variables (masked and protected): `GITLAB_API_TOKEN`, plus one LLM key.
+3. Build and push the image from this repo's `Dockerfile` (its own `.gitlab-ci.yml` does it
+   on the default branch), then include the job:
 
 ```yaml
 include:
   - project: '<group>/ethos'
     ref: main
-    file: 'templates/pr-score.gitlab-ci.yml'
+    file: 'templates/ethos.gitlab-ci.yml'
 ```
 
-This repo dogfoods itself via `.gitlab-ci.yml` at the root — use that as a second reference.
+A group token sees the author's MRs across every project in the group, so author history
+spans repos. A project token only sees that one project. Don't use a personal token.
 
-### 4. Add your rubric
+`templates/pr-score.gitlab-ci.yml`, the `pr-score` image and `/opt/pr-score/index.js` still
+work for existing pipelines.
 
-Copy `.pr-reviewer/rubric.yml` and `CONVENTIONS.md` into the repo being reviewed as `.ethos/rubric.yml` and `.ethos/conventions.md`, and adjust:
+## Tokens
 
-- `threshold` — the score that counts as "passing."
-- `gate` — `false` (default) posts the score without affecting pipeline status
-  (`allow_failure: true` in the job template). Set to `true` **and** flip
-  `allow_failure: false` in your pipeline once your team wants the threshold to actually
-  block merges.
-- Each category's `weight` (must sum to 100), `type` (`deterministic` | `llm` | `hybrid`),
-  and `source` for non-`llm` categories (`diff_size`, `secrets`, `test_report`, or
-  `job:<substring>` matched against your pipeline's own job names).
+| Where | Token | Minimum |
+|---|---|---|
+| GitHub CLI | PAT | classic `repo`, or fine-grained: Pull requests + Issues read & write, Contents + Actions read |
+| GitHub Action | job token (automatic) | permissions table above |
+| GitLab CLI | personal access token | `api` |
+| GitLab CI | project/group access token | `api`, role Developer |
 
-If a `deterministic`/`hybrid` category's `source` has no matching job/report in a given
-pipeline run, it's scored neutral and its weight is redistributed across the remaining
-categories — this is visible in the comment, never silent.
+The CLI stores tokens in the OS keychain (a `0600` file where there is none). Each token is
+only ever sent to the host it was saved for.
 
-### 5. Enable branch protection (only if gating)
+## LLM providers (CI)
 
-Once `gate: true` is set and validated: Settings > Merge requests > enable "Pipelines must
-succeed", and mark the `pr-score` job as required if your GitLab tier supports required
-status checks.
+Set one of these. The first one set wins:
 
-## Local development
+| Variable | Notes |
+|---|---|
+| `ANTHROPIC_API_KEY` (+ `ANTHROPIC_MODEL`) | Claude API |
+| `OPENCODE_ZEN_API_KEY` (+ `OPENCODE_ZEN_MODEL`) | free-tier gateway, key at [opencode.ai/auth](https://opencode.ai/auth) |
+| `OPENCODE_ZEN_GO_API_KEY` (+ `OPENCODE_ZEN_GO_MODEL`) | second gateway |
+| `OMNI_API_KEY` + `OMNI_BASE_URL` (+ `OMNI_MODEL`) | any OpenAI-compatible gateway |
+| `OLLAMA_URL` (+ `OLLAMA_MODEL`) | self-hosted, fully offline |
+
+Optional: `MINIO_ENDPOINT`, `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY` and `MINIO_BUCKET` cache
+author history. Without them, Ethos rebuilds history from its past comments.
+
+## Rubric
+
+`.ethos/rubric.yml` (built-in default: [.pr-reviewer/rubric.yml](.pr-reviewer/rubric.yml)):
+
+- `threshold`: the passing score.
+- `gate`: `false` (the default) only posts. Set it to `true` **and** make the CI job blocking
+  (`allow_failure: false` on GitLab, a required check on GitHub) to block merges.
+- Each category has a `weight` (weights sum to 100) and a `type` (`deterministic` | `llm` |
+  `hybrid`). Non-LLM categories also have a `source`: `diff_size`, `secrets`, `test_report`,
+  or `job:<substring>` matched against your job names.
+
+A category whose source has no data in a run is excluded, and its weight is shared out
+among the rest. The comment shows this.
+
+## Security notes
+
+- `gitleaks` runs before any LLM call. If it finds a secret, or can't run, the diff is not
+  sent.
+- Tokens and keys come from CI variables or the keychain and are never logged.
+- In CI, `.ethos/` is read from the checked-out code. With `pull_request` (GitHub) or a
+  GitLab MR pipeline, that's the MR's own code, so an MR can change its own rubric. If you
+  gate merges, protect `.ethos/` with CODEOWNERS, or use `pull_request_target` on GitHub.
+- On GitHub, only comments from a bot or a repo member count as earlier Ethos comments.
+  Pasting the marker into a comment doesn't fake one.
+- The local panel listens on `127.0.0.1` only and needs the per-start token. It never
+  returns saved secrets.
+
+## Development
 
 ```bash
 npm ci
 npm run typecheck
-npm test          # vitest — scoring engine + rubric schema are pure/unit-tested
-npm run build     # tsc --noEmit, then esbuild bundles to dist/index.js
+npm test            # vitest
+npm run build       # typecheck, then bundle dist/index.js (CI) and dist/cli.js (CLI)
+cd local && npx tsx cli.ts   # run the CLI from source
 ```
 
-To dry-run against a real MR locally: copy `.env.example` to `.env`, fill in the same
-variables the CI job receives automatically (`CI_PROJECT_ID`, `CI_MERGE_REQUEST_IID`,
-`CI_PIPELINE_ID`, `CI_SERVER_URL`, `CI_PROJECT_URL`, plus the CI/CD variables above),
-then run from inside a checkout of the repo whose MR you're scoring (rubric/conventions
-paths are read relative to `cwd`):
+To dry-run the CI entry against a real MR, fill in a copy of `.env.example` and run
+`node --env-file=<that file> dist/index.js` from inside the checkout being reviewed.
 
-```bash
-cp .env.example .env   # then fill in real values — never commit .env
-node --env-file=.env /path/to/ethos/dist/index.js
-```
-
-`--env-file` is a native Node 20.6+ flag — no dotenv dependency needed.
-
-**Diff retrieval fallback:** the tool first tries fetching just `CI_MERGE_REQUEST_DIFF_BASE_SHA`
-directly and diffing against it — this needs the server to allow fetching by bare commit
-SHA (`uploadpack.allowReachableSHA1InWant`, on by default on GitLab.com but often **off**
-on self-hosted instances). If that's disabled or the variable is missing, it falls back to
-fetching the target branch at depth 50 and diffing `origin/<target>...HEAD`, which needs
-that depth to actually contain the real merge base. Either failure mode posts an error
-comment rather than failing silently — but on self-hosted GitLab, test one real MR and
-raise the fetch depth (or confirm `allowReachableSHA1InWant`) if you see the fallback
-comment appear.
-
-## Security notes
-
-- `gitleaks` always runs before any external LLM call; a hit means the diff is never sent
-  externally, and the job fails outright — independent of `gate`.
-- API keys/tokens only ever come from CI/CD variables, never logged.
-- MinIO credentials should be scoped to a single bucket/prefix if your infra supports it.
-
-## Out of scope (v1)
-
-Auto-fixing findings, non-GitLab platforms, Slack/dashboards, model fine-tuning. See the
-PRD in the repo root for the original brief — not followed literally where it assumed
-GitHub Actions; this repo targets GitLab CI on a single thin runner instead.
+On GitLab, the local diff first fetches `CI_MERGE_REQUEST_DIFF_BASE_SHA` directly. This
+needs `uploadpack.allowReachableSHA1InWant`, which is on at gitlab.com but often off on
+self-hosted instances. Without it, Ethos fetches the target branch at depth 50, so the merge
+base must be within that range. If the diff can't be built locally, Ethos uses the API diff.
 
 ## License
 
-Ethos is **source-available** under the [Functional Source License 1.1 (FSL-1.1-ALv2)](LICENSE.md). You may use, modify and redistribute it for any purpose except offering a competing commercial product or service: internal use at your company, education and research are all fine. Two years after each version is released, that version also becomes available under the Apache License 2.0.
+Ethos is **source-available** under the [Functional Source License 1.1 (FSL-1.1-ALv2)](LICENSE.md),
+not an OSI open-source license. You may use, modify and redistribute it for any purpose
+except offering a competing commercial product or service. Internal use at your company,
+education and research are all fine. Two years after each version is released, that version
+also becomes available under the Apache License 2.0.

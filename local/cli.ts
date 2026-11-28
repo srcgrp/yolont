@@ -1,6 +1,5 @@
 import { existsSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { openDb } from "./db/client.js";
 import { findProjectId, stampLegacyProjectHost } from "./db/repo.js";
@@ -24,11 +23,8 @@ import { migrateLegacyState } from "./legacyMigrate.js";
 import { buildZoneGraph } from "./zones/graph.js";
 import { loadZones, renderZonesMermaid } from "../src/zones/zones.js";
 
-// Precedence: shell env > legacy install-dir .env > ~/.config/ethos (config.yaml + secrets).
-// ponytail: the install-dir .env is read only until `config import-env` has been run; drop it in Phase 6.
-const ROOT_ENV = join(dirname(fileURLToPath(import.meta.url)), "..", ".env");
-const usingLegacyEnv = existsSync(ROOT_ENV) && !existsSync(CONFIG_PATH);
-if (usingLegacyEnv) process.loadEnvFile(ROOT_ENV);
+// Precedence: shell env > ~/.config/ethos (config.yaml + secrets). An old .env is moved in
+// once with `ethos config import-env <path>`.
 
 /** `<MR/PR URL>` or legacy `<project-id> <mr-iid>` (on the default forge). */
 function changeArgs(positionals: string[], usage: string): { forge: ForgeClient; project: ProjectRef; mrIid: number } {
@@ -51,18 +47,19 @@ async function runConfigCommand(args: string[]): Promise<void> {
   const [sub, arg] = args;
   const config = loadConfig();
   if (sub === "import-env") {
-    const path = arg ?? ROOT_ENV;
+    if (!arg) throw new Error("Usage: ethos config import-env <path to .env>");
+    const path = resolve(arg);
     if (!existsSync(path)) throw new Error(`No env file at ${path}`);
     const { config: next, secrets, skipped } = importEnv(parseEnv(readFileSync(path, "utf8")), config);
     for (const [name, value] of Object.entries(secrets)) setSecret(name, value);
     saveConfig(next);
     console.log(`Wrote ${CONFIG_PATH}; ${Object.keys(secrets).length} secret(s) saved to ${secretBackend()}.`);
     for (const s of skipped) console.log(`  skipped: ${s}`);
-    if (path === ROOT_ENV) console.log(`The install-dir .env is no longer read now that config.yaml exists — delete it once \`config show\` looks right.`);
+    console.log(`Secrets are now in ${secretBackend()}: delete ${path} once \`ethos config show\` looks right.`);
     return;
   }
   if (sub === "set-secret" || sub === "delete-secret") {
-    if (!arg) throw new Error(`Usage: cli.ts config ${sub} <forge:<host> | llm:<profile> | jev>`);
+    if (!arg) throw new Error(`Usage: ethos config ${sub} <forge:<host> | llm:<profile> | jev>`);
     if (sub === "delete-secret") {
       deleteSecret(arg);
       console.log(`Deleted ${arg}.`);
@@ -74,7 +71,7 @@ async function runConfigCommand(args: string[]): Promise<void> {
     console.log(`Saved ${arg} to ${secretBackend()}.`);
     return;
   }
-  if (sub && sub !== "show") throw new Error("Usage: cli.ts config [show | import-env [path] | set-secret <name> | delete-secret <name>]");
+  if (sub && sub !== "show") throw new Error("Usage: ethos config [show | import-env <path> | set-secret <name> | delete-secret <name>]");
 
   console.log(`Config:  ${CONFIG_PATH}${existsSync(CONFIG_PATH) ? "" : " (not created yet)"}`);
   console.log(`Secrets: ${secretBackend()}${secretBackend() === "keychain" ? "" : ` — ${CREDENTIALS_PATH}`}`);
@@ -84,7 +81,6 @@ async function runConfigCommand(args: string[]): Promise<void> {
   for (const p of config.llmProfiles)
     console.log(`  ${p.name === config.defaultLlmProfile ? "*" : " "} ${p.name}  ${p.provider}  ${p.model}${p.baseUrl ? `  ${p.baseUrl}` : ""}  key ${p.provider === "ollama" ? "(none needed)" : maskSecret(getSecret(`llm:${p.name}`))}`);
   console.log(`\nJev: key ${maskSecret(getSecret("jev"))}${config.jev?.disabled ? " (disabled)" : ""}`);
-  if (usingLegacyEnv) console.log(`\nNote: still reading ${ROOT_ENV}. Run \`cli.ts config import-env\` to move it here.`);
 }
 
 async function main(): Promise<void> {
@@ -119,7 +115,7 @@ async function main(): Promise<void> {
     case "conventions": {
       const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { repo: { type: "string" } } });
       const action = positionals[0];
-      if (action !== "generate" && action !== "edit") throw new Error("Usage: cli.ts conventions generate|edit [<git address | MR/PR URL>] [--repo <checkout>]");
+      if (action !== "generate" && action !== "edit") throw new Error("Usage: ethos conventions generate|edit [<git address | MR/PR URL>] [--repo <checkout>]");
       if (!process.stdin.isTTY) throw new Error("conventions is interactive — run it in a terminal.");
       await runSetup({ address: positionals[1], steps: ["conventions"], conventions: action, repo: values.repo && resolve(values.repo) });
       return;
@@ -137,7 +133,7 @@ async function main(): Promise<void> {
         },
       });
       await runBackfill({
-        ...projectArg(positionals[0], values.host, "cli.ts backfill <project-id | group/project> [--host h] [--max-mrs 1000] [--with-llm] [--zones]"),
+        ...projectArg(positionals[0], values.host, "ethos backfill <project-id | group/project> [--host h] [--max-mrs 1000] [--with-llm] [--zones]"),
         maxMrs: Number(values["max-mrs"]),
         withLlm: Boolean(values["with-llm"]),
         zones: Boolean(values.zones),
@@ -156,11 +152,11 @@ async function main(): Promise<void> {
       });
       // No target: same as bare `ethos` — setup check, then the open-PR picker.
       if (positionals.length === 0) {
-        if (!process.stdin.isTTY) throw new Error('Usage: cli.ts review <MR/PR URL> | <project-id> <mr-iid> [--pipeline-id N] [--focus "..."]');
+        if (!process.stdin.isTTY) throw new Error('Usage: ethos review <MR/PR URL> | <project-id> <mr-iid> [--pipeline-id N] [--focus "..."]');
         return runSetup({ review: true });
       }
       await runInteractiveReview({
-        ...changeArgs(positionals, 'cli.ts review <MR/PR URL> | <project-id> <mr-iid> [--pipeline-id N] [--focus "..."]'),
+        ...changeArgs(positionals, 'ethos review <MR/PR URL> | <project-id> <mr-iid> [--pipeline-id N] [--focus "..."]'),
         pipelineId: values["pipeline-id"] ? Number(values["pipeline-id"]) : undefined,
         reviewerFocus: values.focus,
       });
@@ -169,7 +165,7 @@ async function main(): Promise<void> {
 
     case "sync-replies": {
       const { positionals } = parseArgs({ args: rest, allowPositionals: true, options: {} });
-      await runSyncReplies(changeArgs(positionals, "cli.ts sync-replies <MR/PR URL> | <project-id> <mr-iid>"));
+      await runSyncReplies(changeArgs(positionals, "ethos sync-replies <MR/PR URL> | <project-id> <mr-iid>"));
       return;
     }
 
@@ -214,7 +210,7 @@ async function main(): Promise<void> {
       const graphMode = positionals[0] === "graph";
       const projectPath = graphMode ? positionals[1] : positionals[0];
       if (!projectPath || (graphMode && !values.repo)) {
-        throw new Error("Usage: cli.ts zones <group/project> | cli.ts zones graph <group/project> --repo <checkout>");
+        throw new Error("Usage: ethos zones <group/project> | ethos zones graph <group/project> --repo <checkout>");
       }
       const files = resolveProjectFiles(values.host ?? defaultForgeHost(), projectPath);
       const zones = files.zones ? loadZones(files.zones) : null;
@@ -236,19 +232,19 @@ async function main(): Promise<void> {
     default:
       console.log(
         [
-          "Ethos — usage (npx tsx cli.ts …):",
-          "  cli.ts   (no args)   guided: set up whatever is missing, then pick an open MR/PR to review",
-          "  cli.ts conventions generate|edit [<git address | MR/PR URL>] [--repo <checkout>]   (LLM drafts from the repo; you approve/edit; max 100 lines)",
-          "  cli.ts setup [<git address | MR/PR URL>] [--step forge|llm|conventions|zones|weights]   (re-run setup; every step shows the saved value first)",
-          "  cli.ts review <MR/PR URL> [--pipeline-id N] [--focus \"...\"]   (or <project-id> <mr-iid> on the default host)",
-          "  cli.ts sync-replies <MR/PR URL>   (or <project-id> <mr-iid>)",
-          "  cli.ts backfill <project-id | group/project> [--host h] [--max-mrs 1000] [--with-llm] [--zones]   (--zones: match MRs to the project's zones.yaml, no LLM)",
-          "  cli.ts distill [--author <username>] [--project <project-id>] [--host h]",
-          "  cli.ts panel [--port 4173]   (alias: dashboard; prints a URL with a per-start access token)",
-          "  cli.ts zones generate|edit [<git address | MR/PR URL>] [--repo <checkout>]   (draft zones from the stack's template; edit / skip)",
-          "  cli.ts zones <group/project> [--host h]   (print the project's zone map as Mermaid)",
-          "  cli.ts zones graph <group/project> --repo <checkout> [--host h]   (write zones.graph.json: files red zones import)",
-          "  cli.ts config [show | import-env [path] | set-secret <name> | delete-secret <name>]",
+          "Ethos — usage:",
+          "  ethos   (no args)   guided: set up whatever is missing, then pick an open MR/PR to review",
+          "  ethos conventions generate|edit [<git address | MR/PR URL>] [--repo <checkout>]   (LLM drafts from the repo; you approve/edit; max 100 lines)",
+          "  ethos setup [<git address | MR/PR URL>] [--step forge|llm|conventions|zones|weights]   (re-run setup; every step shows the saved value first)",
+          "  ethos review <MR/PR URL> [--pipeline-id N] [--focus \"...\"]   (or <project-id> <mr-iid> on the default host)",
+          "  ethos sync-replies <MR/PR URL>   (or <project-id> <mr-iid>)",
+          "  ethos backfill <project-id | group/project> [--host h] [--max-mrs 1000] [--with-llm] [--zones]   (--zones: match MRs to the project's zones.yaml, no LLM)",
+          "  ethos distill [--author <username>] [--project <project-id>] [--host h]",
+          "  ethos panel [--port 4173]   (alias: dashboard; prints a URL with a per-start access token)",
+          "  ethos zones generate|edit [<git address | MR/PR URL>] [--repo <checkout>]   (draft zones from the stack's template; edit / skip)",
+          "  ethos zones <group/project> [--host h]   (print the project's zone map as Mermaid)",
+          "  ethos zones graph <group/project> --repo <checkout> [--host h]   (write zones.graph.json: files red zones import)",
+          "  ethos config [show | import-env <path> | set-secret <name> | delete-secret <name>]",
           "",
           `Git host, token and LLM come from ${CONFIG_PATH} + the OS keychain (shell env overrides).`,
         ].join("\n"),

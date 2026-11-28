@@ -4,13 +4,15 @@ stages:
   - review
 
 variables:
+  ETHOS_IMAGE: "$CI_REGISTRY_IMAGE/ethos"
+  # Old image name, still pushed for pipelines that pull it.
   PR_SCORE_IMAGE: "$CI_REGISTRY_IMAGE/pr-score"
 
 # Job name must contain "lint" — the dogfood rubric's `lint_and_types` category
 # uses `source: job:lint` to find it by substring match against job names.
 lint-and-typecheck:
   stage: test
-  image: node:20-alpine
+  image: node:22-alpine
   script:
     - npm ci
     - npm run typecheck
@@ -20,7 +22,7 @@ lint-and-typecheck:
 # that category always shows "excluded (no data)".
 test:
   stage: test
-  image: node:20-alpine
+  image: node:22-alpine
   script:
     - npm ci
     - npx vitest run --reporter=junit --outputFile=junit.xml
@@ -37,19 +39,20 @@ build-image:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
   script:
     - docker login -u "$CI_REGISTRY_USER" -p "$CI_REGISTRY_PASSWORD" "$CI_REGISTRY"
-    - docker build -t "$PR_SCORE_IMAGE:latest" -t "$PR_SCORE_IMAGE:$CI_COMMIT_SHORT_SHA" .
+    - docker build -t "$ETHOS_IMAGE:latest" -t "$ETHOS_IMAGE:$CI_COMMIT_SHORT_SHA" -t "$PR_SCORE_IMAGE:latest" .
+    - docker push "$ETHOS_IMAGE:latest"
+    - docker push "$ETHOS_IMAGE:$CI_COMMIT_SHORT_SHA"
     - docker push "$PR_SCORE_IMAGE:latest"
-    - docker push "$PR_SCORE_IMAGE:$CI_COMMIT_SHORT_SHA"
 
-# Dogfoods pr-score on this repo's own MRs. See templates/pr-score.gitlab-ci.yml
+# Dogfoods Ethos on this repo's own MRs. See templates/ethos.gitlab-ci.yml
 # for the version other projects `include:`.
-pr-score:
+ethos:
   stage: review
-  image: "$PR_SCORE_IMAGE:latest"
+  image: "$ETHOS_IMAGE:latest"
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
   allow_failure: true
   before_script:
     - git fetch --depth=50 origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
   script:
-    - node /opt/pr-score/index.js
+    - node /opt/ethos/index.js

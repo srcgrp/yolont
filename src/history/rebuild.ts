@@ -1,5 +1,5 @@
 import { JSON_DATA_END, JSON_DATA_START } from "../comment/render.js";
-import type { ForgeClient } from "../forge/types.js";
+import type { ForgeClient, ProjectRef } from "../forge/types.js";
 import { HISTORY_CAP, type AuthorHistory, type AuthorHistoryRecord } from "./types.js";
 
 // Matches the exact markers render.ts wraps the JSON payload in — deliberately not a bare
@@ -32,8 +32,9 @@ export async function rebuildAuthorHistoryFromGitlab(
   client: ForgeClient,
   author: string,
   mrScanLimit = 20,
+  within?: ProjectRef,
 ): Promise<AuthorHistory> {
-  const pastMrs = await client.listAuthorMergeRequests(author, mrScanLimit);
+  const pastMrs = await client.listAuthorMergeRequests(author, mrScanLimit, within);
   const records: AuthorHistoryRecord[] = [];
 
   for (const { projectId, iid } of pastMrs) {
