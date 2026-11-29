@@ -673,15 +673,17 @@ export function listAuthorFindingResponses(
 
 /** Everyone with an MR in the DB, per host. Projects not yet given a host (pre-Ethos, before
  * the legacy stamp) are left out until they have one. */
-export function listAuthors(db: DatabaseSync): AuthorKey[] {
+/** `projectIds`: only authors with MRs in these projects (the panel's source filter). */
+export function listAuthors(db: DatabaseSync, projectIds?: number[]): AuthorKey[] {
+  const ids = projectIds ? JSON.stringify(projectIds) : null;
   return db
     .prepare(
       `SELECT DISTINCT p.forge_host AS host, mr.author_username AS username
        FROM merge_requests mr JOIN projects p ON p.id = mr.project_id
-       WHERE p.forge_host IS NOT NULL
+       WHERE p.forge_host IS NOT NULL AND (? IS NULL OR p.id IN (SELECT value FROM json_each(?)))
        ORDER BY username, host`,
     )
-    .all() as unknown as AuthorKey[];
+    .all(ids, ids) as unknown as AuthorKey[];
 }
 
 export interface ScoreRow {
@@ -722,6 +724,8 @@ export interface CorrectionRow {
   mr_iid: number;
   project_id: number;
   project_path: string;
+  /** Team data source it was imported from; null = made here. */
+  origin: string | null;
 }
 
 export function listAuthorCorrections(
@@ -765,17 +769,19 @@ export function listAuthorComments(db: DatabaseSync, author: AuthorKey): Comment
 }
 
 /** Comment volume per author — the zero-LLM-cost effort signal available right after a plain backfill. */
-export function commentVolumeByAuthor(db: DatabaseSync): { host: string | null; author_username: string; comment_count: number; mr_count: number }[] {
+export function commentVolumeByAuthor(db: DatabaseSync, projectIds?: number[]): { host: string | null; author_username: string; comment_count: number; mr_count: number }[] {
+  const ids = projectIds ? JSON.stringify(projectIds) : null;
   return db
     .prepare(
       `SELECT p.forge_host AS host, mr.author_username, COUNT(hrc.id) AS comment_count, COUNT(DISTINCT mr.id) AS mr_count
        FROM merge_requests mr
        JOIN projects p ON p.id = mr.project_id
        LEFT JOIN human_review_comments hrc ON hrc.merge_request_id = mr.id
+       WHERE ? IS NULL OR p.id IN (SELECT value FROM json_each(?))
        GROUP BY p.forge_host, mr.author_username
        ORDER BY comment_count DESC`,
     )
-    .all() as unknown as { host: string | null; author_username: string; comment_count: number; mr_count: number }[];
+    .all(ids, ids) as unknown as { host: string | null; author_username: string; comment_count: number; mr_count: number }[];
 }
 
 export interface InsightRow {
@@ -788,6 +794,8 @@ export interface InsightRow {
   insight_text: string;
   evidence_mr_ids_json: string;
   created_at: string;
+  /** Team data source it was imported from; null = made here. */
+  origin: string | null;
 }
 
 /**

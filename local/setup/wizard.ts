@@ -32,7 +32,7 @@ import { ZonesError } from "../../src/zones/zones.js";
 import { DEFAULT_RUBRIC_PATH } from "../paths.js";
 import { runInteractiveReview } from "../review/interactiveReview.js";
 import { openDb } from "../db/client.js";
-import { addSource, checkSource, pendingToSend, pullSource, shareProject, sourceFor, syncSource, type SourceStatus, type SyncResult } from "../sync/source.js";
+import { addSource, checkSource, displayUrl, getSource, pendingToSend, pullSource, shareProject, sourceFor, syncSource, type SourceStatus, type SyncResult } from "../sync/source.js";
 import type { ImportResult } from "../sync/records.js";
 import type { SourceConfig } from "../config/config.js";
 import { PROFILE_NAME, PROVIDER_PRESETS, saveForge, saveLlmProfile, currentWeights, missingSteps, normalizeWeights, presetFits, saveWeights, testForge, testLlmProfile, tokenHelpUrl, WEIGHT_PRESETS, type Step } from "./state.js";
@@ -247,8 +247,7 @@ const describeStatus = (st: SourceStatus) =>
       ? "up to date"
       : [st.incoming && `${st.incoming} update(s) from the team to get`, st.outgoing && `${st.outgoing} change(s) of yours to send`].filter(Boolean).join(" · ");
 
-async function checkAll(): Promise<{ source: SourceConfig; status: SourceStatus }[]> {
-  const sources = loadConfig().sources ?? [];
+async function checkAll(sources: SourceConfig[] = loadConfig().sources ?? []): Promise<{ source: SourceConfig; status: SourceStatus }[]> {
   if (sources.length === 0) return [];
   const s = spinner();
   s.start("Checking team data");
@@ -315,43 +314,72 @@ async function teamCheck(): Promise<void> {
   }
 }
 
+/** Connects a new team data repo; null when cancelled or it failed (the error is shown). */
+async function connectSource(): Promise<SourceConfig | null> {
+  note(
+    "A git repo your team shares for Ethos data: reviews, corrections, memory, conventions and zones.\nCreate an empty private repo for it (members need read + write), then paste its address.\nOnly projects you choose to share are ever sent, and gitleaks checks everything first.",
+    "Team data",
+  );
+  const url = await askLine<string>(text({ message: "Team data repo (git address)", placeholder: "git@gitlab.com:team/ethos-data.git", validate: (v) => (v?.trim() ? undefined : "Required") }));
+  const taken = new Set((loadConfig().sources ?? []).map((s) => s.name));
+  const name = await askLine<string>(
+    text({ message: "Short name for it", initialValue: taken.has("team") ? "" : "team", validate: (v) => (!/^[a-z0-9][a-z0-9-]*$/.test(v ?? "") ? "lowercase letters, digits, '-'" : taken.has(v!) ? "Already used" : undefined) }),
+  );
+  const member = loadConfig().member?.name ?? (await askLine<string>(text({ message: "Your name in team data", initialValue: userInfo().username })));
+  const s = spinner();
+  s.start("Cloning");
+  try {
+    const source = await addSource(name, url.trim(), member);
+    s.stop(`Connected ${name}`);
+    return source;
+  } catch (err) {
+    s.error("Not connected");
+    log.error((err as Error).message);
+    return null;
+  }
+}
+
 async function teamMenu(address: GitAddress): Promise<void> {
   const project = `${address.host}/${address.projectPath}`;
   const sources = loadConfig().sources ?? [];
-  if (sources.length === 0) {
-    note(
-      "A git repo your team shares for Ethos data: reviews, corrections, memory, conventions and zones.\nCreate an empty private repo for it (members need read + write), then paste its address.\nOnly projects you choose to share are ever sent, and gitleaks checks everything first.",
-      "Team data",
-    );
-    const url = await askLine<string>(text({ message: "Team data repo (git address)", placeholder: "git@gitlab.com:team/ethos-data.git", validate: (v) => (v?.trim() ? undefined : "Required") }));
-    const name = await askLine<string>(text({ message: "Short name for it", initialValue: "team", validate: (v) => (/^[a-z0-9][a-z0-9-]*$/.test(v ?? "") ? undefined : "lowercase letters, digits, '-'") }));
-    const member = loadConfig().member?.name ?? (await askLine<string>(text({ message: "Your name in team data", initialValue: userInfo().username })));
-    const s = spinner();
-    s.start("Cloning");
-    try {
-      await addSource(name, url.trim(), member);
-      s.stop(`Connected ${name}`);
-    } catch (err) {
-      s.error("Not connected");
-      log.error((err as Error).message);
-      return;
-    }
-  }
-  const source = (loadConfig().sources ?? [])[0]!;
-  const shared = sourceFor(address.host, address.projectPath);
-  if (!shared) {
-    if (await ask<boolean>(confirm({ message: `Share ${project} through ${source.name}? Its reviews, corrections, memory, conventions and zones go to that repo.`, initialValue: false }))) {
+  let source = sourceFor(address.host, address.projectPath);
+  if (!source) {
+    // Never preselected: with a company and a personal repo, a wrong default would leak.
+    const pick =
+      sources.length === 0
+        ? "new"
+        : await ask<string>(
+            select({
+              message: `${project} isn't shared. Share it through`,
+              options: [
+                ...sources.map((s) => ({ value: s.name, label: s.name, hint: displayUrl(s.url) })),
+                { value: "new", label: "Connect another team data repo" },
+                { value: "no", label: "Don't share it" },
+              ],
+            }),
+          );
+    const target = pick === "new" ? await connectSource() : sources.find((s) => s.name === pick);
+    if (pick === "new" && !target) return;
+    if (target && (await ask<boolean>(confirm({ message: `Share ${project} through ${target.name}? Its reviews, corrections, memory, conventions and zones go to that repo.`, initialValue: false })))) {
       try {
-        const { copied, kept } = await shareProject(source.name, address.host, address.projectPath);
+        const { copied, kept } = await shareProject(target.name, address.host, address.projectPath);
         if (copied.length) log.success(`Moved into team data: ${copied.join(", ")}`);
         if (kept.length) log.warn(`The team already has ${kept.join(", ")}: theirs is used. Yours stays in ~/.config/ethos.`);
+        source = getSource(target.name);
       } catch (err) {
         log.error((err as Error).message);
         return;
       }
     }
   }
-  const status = (await checkAll())[0]!.status;
+  // Not shared: still let a one-repo member get updates; with several, the start check covers each.
+  const all = loadConfig().sources ?? [];
+  source ??= all.length === 1 ? all[0] : undefined;
+  if (!source) {
+    if (all.length > 1) log.info("Each team data repo is offered at the start of every run, or run `ethos sync`.");
+    return;
+  }
+  const status = (await checkAll([source]))[0]!.status;
   const choice = await ask<string>(
     select({
       message: `${source.name}: ${describeStatus(status)}`,

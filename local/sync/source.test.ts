@@ -5,10 +5,11 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { loadConfig } from "../config/config.js";
 import { openDb } from "../db/client.js";
-import { upsertMergeRequest, upsertProject, upsertScore } from "../db/repo.js";
+import { insertCorrection, insertInsight, upsertMergeRequest, upsertProject, upsertScore } from "../db/repo.js";
+import { buildAuthorHistorySummary } from "../memory/context.js";
 import { userProjectDir } from "../paths.js";
-import { projectKey, sourceProjectDir } from "./records.js";
-import { addSource, checkSource, getSource, projectSettingsDir, pullSource, readManifest, shareProject, sourceDir, syncSource } from "./source.js";
+import { exportRecords, projectKey, sourceProjectDir } from "./records.js";
+import { addSource, checkSource, displayUrl, getSource, projectOwners, projectSettingsDir, pullSource, readManifest, shareProject, sourceDir, syncSource } from "./source.js";
 
 // Everything here runs in vitest.setup.ts's sandbox config/data dirs, against a local bare repo.
 const run = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8" });
@@ -93,5 +94,57 @@ describe("team data repo (git)", () => {
     await expect(syncSource(db, getSource("acme"))).rejects.toThrow(/Couldn't merge the team's changes/);
     expect(readFileSync(mine, "utf8")).toBe("# my edit\n");
     expect(existsSync(join(sourceDir("acme"), ".git", "rebase-merge"))).toBe(false);
+  });
+});
+
+describe("several team data repos", () => {
+  const db = openDb(":memory:");
+
+  it("a project belongs to one repo; another repo listing it can't write into it", async () => {
+    const home = join(tmp, "home.git");
+    execFileSync("git", ["init", "--quiet", "--bare", "-b", "main", home]);
+    await addSource("home", home);
+    expect(() => getSource()).toThrow(/Several team data repos/);
+
+    // Someone in the personal repo lists the company project too, and files a record for it.
+    const dir = sourceDir("home");
+    writeFileSync(join(dir, "ethos-source.yaml"), `projects:\n  - ${KEY}\n  - github.com/me/hobby\n`);
+    const mallory = openDb(":memory:");
+    review(mallory, "planted");
+    exportRecords(mallory, { dir, name: "home", member: "mallory", projects: new Set([KEY]) });
+    run(dir, "add", "-A");
+    run(dir, "commit", "--quiet", "-m", "plant");
+
+    const owner = projectOwners();
+    expect([owner(KEY), owner("github.com/me/hobby"), owner("github.com/me/other")]).toEqual(["acme", "home", null]);
+    expect((await pullSource(db, getSource("home"))).imported).toBe(0);
+    expect(db.prepare(`SELECT COUNT(*) AS n FROM scores`).get()).toEqual({ n: 0 });
+  });
+
+  it("host-wide memory from a repo is only used in that repo's projects", () => {
+    const work = upsertProject(db, { host: "git.corp.io", id: 1, pathWithNamespace: "g/app", name: "app" }); // acme's
+    const other = upsertProject(db, { host: "git.corp.io", id: 9, pathWithNamespace: "g/other", name: "other" }); // not shared
+    const mr = upsertMergeRequest(db, { projectId: work, mrIid: 7, authorUsername: "alice", sha: "s", title: "t", mergedAt: null, source: "live" }).id;
+    const alice = { host: "git.corp.io", username: "alice" };
+    const team = insertInsight(db, { authorUsername: "alice", host: "git.corp.io", projectId: null, category: null, insightText: "TEAM HABIT", evidenceMrIds: [] });
+    db.prepare(`UPDATE insights SET origin = 'acme' WHERE id = ?`).run(team);
+    insertInsight(db, { authorUsername: "alice", host: "git.corp.io", projectId: null, category: null, insightText: "MY HABIT FROM ACME WORK", evidenceMrIds: [mr] });
+
+    const inWork = buildAuthorHistorySummary(db, alice, work);
+    expect(inWork).toContain("TEAM HABIT");
+    expect(inWork).toContain("MY HABIT FROM ACME WORK");
+    expect(buildAuthorHistorySummary(db, alice, other)).toBe("No local memory yet for this author.");
+
+    // Pulled from 'home' before the project was shared through acme: no longer used.
+    const stale = insertInsight(db, { authorUsername: "alice", host: "git.corp.io", projectId: work, category: null, insightText: "STALE HOME RULE", evidenceMrIds: [] });
+    db.prepare(`UPDATE insights SET origin = 'home' WHERE id = ?`).run(stale);
+    const c = insertCorrection(db, { mergeRequestId: mr, category: null, originalScore: 10, correctedScore: 90, reason: "STALE HOME REASON" });
+    db.prepare(`UPDATE corrections SET origin = 'home' WHERE id = ?`).run(c);
+    expect(buildAuthorHistorySummary(db, alice, work)).not.toMatch(/STALE HOME/);
+  });
+
+  it("never shows a token kept in a repo URL", () => {
+    expect(displayUrl("https://oauth2:glpat-xyz@gitlab.com/t/data.git")).toBe("https://gitlab.com/t/data.git");
+    expect(displayUrl("git@gitlab.com:t/data.git")).toBe("git@gitlab.com:t/data.git");
   });
 });

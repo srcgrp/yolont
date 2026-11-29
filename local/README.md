@@ -36,7 +36,12 @@ ethos sync          # send yours + get the team's      ·   ethos sync --pull   
 ```
 
 Every `ethos` run checks the team repo first and tells you what's waiting in each direction.
-gitleaks checks everything before it's pushed. Details and limits: [TEAM_SYNC.md](../TEAM_SYNC.md).
+gitleaks checks everything before it's pushed.
+
+Several repos (e.g. company + personal) work side by side: each project is shared through one
+of them (`ethos source share <address> --source <name>`), `ethos sync` syncs them all, memory in a
+review only comes from that project's repo, and the panel has a source picker to view them merged
+or one at a time. Details and limits: [TEAM_SYNC.md](../TEAM_SYNC.md).
 
 Keys: **Esc** = back (leaves the current step without saving it and returns to the menu; in `setup` it skips to the next step; Esc on the menu exits), **Ctrl-C** = quit. Backspace only edits text.
 

@@ -255,7 +255,14 @@ async function request<T>(url: string, method = "GET", body?: unknown): Promise<
   return data as T;
 }
 
-const getJson = <T,>(url: string) => request<T>(url);
+/** The panel-wide source filter (team data repo name, "_local", or "" = all), sent on every read. */
+let activeSource = "";
+export const setActiveSource = (s: string) => {
+  activeSource = s;
+};
+const FILTERED = /^\/api\/(authors|reviews|findings|insights|projects|comment-volume)(\?|$)/;
+const withSource = (url: string) => (activeSource && FILTERED.test(url) ? `${url}${url.includes("?") ? "&" : "?"}source=${encodeURIComponent(activeSource)}` : url);
+const getJson = <T,>(url: string) => request<T>(withSource(url));
 const sendJson = <T = void,>(url: string, method: string, body?: unknown) => request<T>(url, method, body);
 
 const syncQs = (sync: boolean) => (sync ? "?sync=1" : "");
@@ -337,6 +344,7 @@ export const setupApi = {
 };
 
 export const api = {
+  sources: () => request<{ name: string; url: string }[]>("/api/sources"),
   authors: () => getJson<AuthorSummary[]>("/api/authors"),
   authorDetail: (a: AuthorKey) => getJson<AuthorDetail>(`/api/authors/${encodeURIComponent(a.username)}?host=${encodeURIComponent(a.host)}`),
   insights: (author?: string) => getJson<InsightEntry[]>(`/api/insights${author ? `?author=${encodeURIComponent(author)}` : ""}`),

@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { Zone, ZoneReport } from "../../src/zones/zones.js";
+import { insightSource, ownerOfProject, projectOwners } from "../sync/source.js";
 import { listAuthorCorrections, listDangerTaggedFindings, listInsights, listZoneHitsForProject, type AuthorKey } from "../db/repo.js";
 
 /**
@@ -8,10 +9,18 @@ import { listAuthorCorrections, listDangerTaggedFindings, listInsights, listZone
  * `corrections` (with their reasons) feed back into the LLM prompt for the next review,
  * which is the whole point of capturing them in the interactive TUI.
  */
-export function buildAuthorHistorySummary(db: DatabaseSync, author: AuthorKey, projectId?: number): string {
-  // host is strict here: this text goes into the prompt, so another host's memory must not.
-  const insights = listInsights(db, { host: author.host, username: author.username, projectId }).slice(0, 5);
-  const corrections = listAuthorCorrections(db, author, 5, projectId);
+export function buildAuthorHistorySummary(db: DatabaseSync, author: AuthorKey, projectId: number): string {
+  // This text goes into the prompt: host is strict, and a host-wide insight is used only when it
+  // belongs to this project's team data repo (company memory never colors a personal review).
+  const owner = projectOwners();
+  const here = ownerOfProject(db, projectId, owner);
+  const insights = listInsights(db, { host: author.host, username: author.username, projectId })
+    .filter((i) => insightSource(db, i, owner) === here)
+    .slice(0, 5);
+  // Imported from a repo that no longer owns this project (shared elsewhere since): left out.
+  const corrections = listAuthorCorrections(db, author, 20, projectId)
+    .filter((c) => !c.origin || c.origin === here)
+    .slice(0, 5);
 
   if (insights.length === 0 && corrections.length === 0) {
     return "No local memory yet for this author.";

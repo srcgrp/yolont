@@ -30,14 +30,14 @@ describe("authors keyed by (host, username)", () => {
   });
 
   it("one host's memory never reaches a review on the other host", () => {
-    const { db, work, workMr } = twoAlices();
+    const { db, work, home: homeProject, workMr } = twoAlices();
     insertInsight(db, { authorUsername: "alice", host: "git.corp.io", projectId: null, category: null, insightText: "COMPANY SECRET HABIT", evidenceMrIds: [workMr] });
     insertInsight(db, { authorUsername: null, host: "git.corp.io", projectId: work, category: null, insightText: "company project rule", evidenceMrIds: [workMr] });
     insertCorrection(db, { mergeRequestId: workMr, category: null, originalScore: 10, correctedScore: 90, reason: "company reason" });
 
-    const home = buildAuthorHistorySummary(db, { host: "github.com", username: "alice" });
+    const home = buildAuthorHistorySummary(db, { host: "github.com", username: "alice" }, homeProject);
     expect(home).toBe("No local memory yet for this author.");
-    expect(buildAuthorHistorySummary(db, { host: "git.corp.io", username: "alice" })).toContain("COMPANY SECRET HABIT");
+    expect(buildAuthorHistorySummary(db, { host: "git.corp.io", username: "alice" }, work)).toContain("COMPANY SECRET HABIT");
     // The panel's unfiltered Memory list still shows everything, labelled by host.
     expect(listInsights(db).map((i) => i.host)).toEqual(["git.corp.io", "git.corp.io"]);
   });

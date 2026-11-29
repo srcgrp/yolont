@@ -197,3 +197,17 @@ describe("project setup API", () => {
     expect(r.body).toContain("No token for x.example");
   });
 });
+
+describe("source filter", () => {
+  it("rejects an unknown source; with no repos everything is 'not shared'", async () => {
+    const { db, call } = await panel();
+    const projectId = upsertProject(db, { host: "git.example.com", id: 1, pathWithNamespace: "g/app", name: "app" });
+    const mr = upsertMergeRequest(db, { projectId, mrIid: 1, authorUsername: "alice", sha: "s", title: "t", mergedAt: null, source: "live" }).id;
+    upsertScore(db, { mergeRequestId: mr, scoredAt: new Date().toISOString(), finalScore: 50, categoryScores: { c: 50 }, findings: [], source: "llm_live", base: [{ name: "c", score: 50, weight: 100, available: true }] });
+    expect((await call("GET", "/api/reviews?source=nope")).statusCode).toBe(400);
+    expect(JSON.parse((await call("GET", "/api/reviews?source=_local")).body)).toHaveLength(1);
+    expect(JSON.parse((await call("GET", "/api/authors?source=_local")).body)).toHaveLength(1);
+    expect(JSON.parse((await call("GET", "/api/projects")).body)[0]).toMatchObject({ source: null });
+    expect(JSON.parse((await call("GET", "/api/sources")).body)).toEqual([]);
+  });
+});

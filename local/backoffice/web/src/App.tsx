@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { AuthorKey } from "./api.js";
+import { api, setActiveSource, type AuthorKey } from "./api.js";
 import { AuthorDetailPage } from "./pages/AuthorDetailPage.js";
 import { AuthorsPage } from "./pages/AuthorsPage.js";
 import { FindingsPage } from "./pages/FindingsPage.js";
@@ -24,6 +24,11 @@ type View =
 export function App() {
   const [view, setView] = useState<View>({ name: "authors" });
   const [unauthorized, setUnauthorized] = useState(false);
+  const [sources, setSources] = useState<{ name: string; url: string }[]>([]);
+  const [source, setSource] = useState("");
+  useEffect(() => {
+    api.sources().then(setSources, () => {});
+  }, []);
   useEffect(() => {
     const on = () => setUnauthorized(true);
     window.addEventListener("ethos-unauthorized", on);
@@ -42,6 +47,24 @@ export function App() {
     <div className="app">
       <nav className="nav">
         <h1>Ethos</h1>
+        {sources.length > 0 && (
+          <select
+            aria-label="Team data source"
+            value={source}
+            onChange={(e) => {
+              setActiveSource(e.target.value);
+              setSource(e.target.value);
+            }}
+          >
+            <option value="">All data</option>
+            {sources.map((s) => (
+              <option key={s.name} value={s.name} title={s.url}>
+                {s.name}
+              </option>
+            ))}
+            <option value="_local">Not shared</option>
+          </select>
+        )}
         <button className={view.name === "authors" || view.name === "author" ? "active" : ""} onClick={() => setView({ name: "authors" })}>
           Authors
         </button>
@@ -65,7 +88,7 @@ export function App() {
           Settings
         </button>
       </nav>
-      <main className="main">
+      <main className="main" key={source}>
         {view.name === "authors" && <AuthorsPage onSelectAuthor={(author) => setView({ name: "author", author })} />}
         {view.name === "author" && <AuthorDetailPage author={view.author} onBack={() => setView({ name: "authors" })} />}
         {view.name === "reviews" && <ReviewsPage onSelectReview={(mergeRequestId) => setView({ name: "review", mergeRequestId })} />}

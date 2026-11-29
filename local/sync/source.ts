@@ -22,6 +22,9 @@ export const SHARED_FILES = ["conventions.md", "zones.yaml", "zones.graph.json",
 
 const Manifest = z.object({ projects: z.array(z.string()).default([]) });
 
+/** A repo address for display: drops any `user:token@` from an https URL. */
+export const displayUrl = (url: string) => url.replace(/^([a-z+]+:\/\/)[^@/]*@/i, "$1");
+
 export const sourceDir = (name: string) => join(DATA_DIR, "sources", name);
 
 export class GitError extends Error {}
@@ -85,8 +88,10 @@ async function commit(dir: string, message: string): Promise<boolean> {
   return true;
 }
 
+/** A source by name; without a name only when there's exactly one, so data never goes to a guessed repo. */
 export function getSource(name?: string): SourceConfig {
   const sources = loadConfig().sources ?? [];
+  if (!name && sources.length > 1) throw new Error(`Several team data repos (${sources.map((s) => s.name).join(", ")}): pick one with --source <name>.`);
   const source = name ? sources.find((s) => s.name === name) : sources[0];
   if (!source) throw new Error(name ? `No source named '${name}'.` : "No team data repo yet: run `ethos source add <name> <git-url>`.");
   return source;
@@ -96,6 +101,46 @@ export function getSource(name?: string): SourceConfig {
 export function sourceFor(host: string, path: string): SourceConfig | undefined {
   const key = projectKey(bareHost(host), path);
   return (loadConfig().sources ?? []).find((s) => s.projects.includes(key) && readManifest(sourceDir(s.name)).has(key));
+}
+
+/**
+ * Which source owns a project, for import, prompt memory and the panel filter (one rule for all):
+ * the source you bound it to (only while that repo still lists it), else the only connected
+ * source whose manifest lists it, else null (local). Two repos listing an unbound project: local,
+ * so neither can write into it.
+ */
+export function projectOwners(sources: SourceConfig[] = loadConfig().sources ?? []): (key: ProjectKey) => string | null {
+  const repos = sources.map((s) => ({ name: s.name, bound: new Set(s.projects.map((p) => p.toLowerCase())), listed: readManifest(sourceDir(s.name)) }));
+  return (key) => {
+    const mine = repos.find((r) => r.bound.has(key));
+    if (mine) return mine.listed.has(key) ? mine.name : null;
+    const listing = repos.filter((r) => r.listed.has(key));
+    return listing.length === 1 ? listing[0]!.name : null;
+  };
+}
+
+/** Owner of a DB project row (null host = pre-host legacy row: local). */
+export function ownerOfProject(db: DatabaseSync, projectId: number, owner: (key: ProjectKey) => string | null): string | null {
+  const p = db.prepare(`SELECT forge_host, path_with_namespace FROM projects WHERE id = ?`).get(projectId) as { forge_host: string | null; path_with_namespace: string } | undefined;
+  return p?.forge_host ? owner(projectKey(bareHost(p.forge_host), p.path_with_namespace)) : null;
+}
+
+/**
+ * The source an insight belongs to: where it was imported from; for your own, where its project
+ * (or, for a host-wide one, every evidence MR's project) is owned. `false` = evidence spans sources.
+ */
+export function insightSource(
+  db: DatabaseSync,
+  i: { origin?: string | null; project_id: number | null; evidence_mr_ids_json: string },
+  owner: (key: ProjectKey) => string | null,
+): string | null | false {
+  if (i.origin) return i.origin;
+  if (i.project_id != null) return ownerOfProject(db, i.project_id, owner);
+  const mrProject = db.prepare(`SELECT project_id FROM merge_requests WHERE id = ?`);
+  const ids = (JSON.parse(i.evidence_mr_ids_json) as number[]).map((id) => (mrProject.get(id) as { project_id: number } | undefined)?.project_id);
+  const owners = new Set(ids.map((pid) => (pid == null ? null : ownerOfProject(db, pid, owner))));
+  if (owners.size === 0) return null;
+  return owners.size === 1 ? [...owners][0]! : false;
 }
 
 /** Where a project's conventions/zones/rubric live: its team data repo when shared, else the user dir. */
@@ -139,7 +184,10 @@ function scopes(source: SourceConfig): { exportScope: SyncScope; importScope: Sy
   const dir = sourceDir(source.name);
   const manifest = readManifest(dir);
   const mine = new Set(source.projects.map((p) => p.toLowerCase()).filter((p) => manifest.has(p)));
-  return { exportScope: { dir, name: source.name, member, projects: mine }, importScope: { dir, name: source.name, member, projects: manifest } };
+  // Import only what this source owns: a repo listing a project you share elsewhere gets nothing in.
+  const owner = projectOwners();
+  const owned = new Set([...manifest].filter((k) => owner(k) === source.name));
+  return { exportScope: { dir, name: source.name, member, projects: mine }, importScope: { dir, name: source.name, member, projects: owned } };
 }
 
 export interface SourceStatus {

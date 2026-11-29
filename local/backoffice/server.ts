@@ -1,10 +1,11 @@
 import fastifyStatic from "@fastify/static";
-import Fastify, { type FastifyInstance } from "fastify";
+import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { INSTALL_ROOT } from "../paths.js";
 import type { ForgeClient } from "../../src/forge/types.js";
+import { loadConfig } from "../config/config.js";
 import { openDb } from "../db/client.js";
 import {
   addFindingTag,
@@ -37,6 +38,7 @@ import {
 import { computeAuthorTrend } from "../memory/trend.js";
 import { syncFindingDecision, type Vote } from "../review/syncDecision.js";
 import { registerSettings } from "./settings.js";
+import { displayUrl, insightSource, ownerOfProject, projectOwners } from "../sync/source.js";
 
 const FINDING_TAGS = [
   "technical-debt",
@@ -106,8 +108,31 @@ export async function buildPanel(opts: PanelOptions): Promise<FastifyInstance> {
     return { ok: true, ...result };
   }
 
-  app.get("/api/authors", async () => {
-    return listAuthors(db).map((author) => ({ ...author, trend: computeAuthorTrend(db, author) }));
+  /**
+   * The panel's source filter (TEAM_SYNC.md): `?source=<team data repo>` or `_local` (not shared),
+   * by the same project ownership rule reviews use for memory. Unset = everything, merged.
+   */
+  type Filter = { projectIds: number[]; has: (projectId: number | null) => boolean; owner: (key: string) => string | null; name: string };
+  function sourceFilter(source: string | undefined, reply: FastifyReply): Filter | undefined | null {
+    if (!source) return undefined;
+    const name = source === "_local" ? null : source;
+    if (name !== null && !(loadConfig().sources ?? []).some((s) => s.name === name)) {
+      void reply.code(400).send({ error: `No team data repo named '${source}'` });
+      return null;
+    }
+    const owner = projectOwners();
+    const rows = db.prepare(`SELECT id FROM projects`).all() as { id: number }[];
+    const projectIds = rows.map((r) => r.id).filter((id) => ownerOfProject(db, id, owner) === name);
+    const set = new Set(projectIds);
+    return { projectIds, has: (id) => id != null && set.has(id), owner, name: source };
+  }
+
+  app.get("/api/sources", async () => (loadConfig().sources ?? []).map((s) => ({ name: s.name, url: displayUrl(s.url) })));
+
+  app.get<{ Querystring: { source?: string } }>("/api/authors", async (req, reply) => {
+    const f = sourceFilter(req.query.source, reply);
+    if (f === null) return reply;
+    return listAuthors(db, f?.projectIds).map((author) => ({ ...author, trend: computeAuthorTrend(db, author) }));
   });
 
   // A person is (host, username), so the host is required: the same username on another host
@@ -134,16 +159,35 @@ export async function buildPanel(opts: PanelOptions): Promise<FastifyInstance> {
     },
   );
 
-  app.get<{ Querystring: { author?: string; host?: string; project?: string } }>("/api/insights", async (req) => {
+  app.get<{ Querystring: { author?: string; host?: string; project?: string; source?: string } }>("/api/insights", async (req, reply) => {
     const { author, host, project } = req.query;
-    return listInsights(db, { username: author, host, projectId: project ? Number(project) : undefined });
+    const f = sourceFilter(req.query.source, reply);
+    if (f === null) return reply;
+    const rows = listInsights(db, { username: author, host, projectId: project ? Number(project) : undefined });
+    const want = f && (f.name === "_local" ? null : f.name);
+    return f ? rows.filter((i) => insightSource(db, i, f.owner) === want) : rows;
   });
 
-  app.get("/api/projects", async () => db.prepare("SELECT id, path_with_namespace, name, forge_host FROM projects ORDER BY path_with_namespace, forge_host").all());
+  app.get<{ Querystring: { source?: string } }>("/api/projects", async (req, reply) => {
+    const f = sourceFilter(req.query.source, reply);
+    if (f === null) return reply;
+    const owner = f?.owner ?? projectOwners();
+    const rows = db.prepare("SELECT id, path_with_namespace, name, forge_host FROM projects ORDER BY path_with_namespace, forge_host").all() as { id: number }[];
+    return rows.filter((p) => !f || f.has(p.id)).map((p) => ({ ...p, source: ownerOfProject(db, p.id, owner) }));
+  });
 
-  app.get("/api/comment-volume", async () => commentVolumeByAuthor(db));
+  app.get<{ Querystring: { source?: string } }>("/api/comment-volume", async (req, reply) => {
+    const f = sourceFilter(req.query.source, reply);
+    if (f === null) return reply;
+    return commentVolumeByAuthor(db, f?.projectIds);
+  });
 
-  app.get("/api/reviews", async () => listReviews(db));
+  app.get<{ Querystring: { source?: string } }>("/api/reviews", async (req, reply) => {
+    const f = sourceFilter(req.query.source, reply);
+    if (f === null) return reply;
+    const rows = listReviews(db);
+    return f ? rows.filter((r) => f.has(r.project_id)) : rows;
+  });
 
   app.get<{ Params: { id: string } }>("/api/reviews/:id", async (req, reply) => {
     const mergeRequestId = Number(req.params.id);
@@ -181,10 +225,13 @@ export async function buildPanel(opts: PanelOptions): Promise<FastifyInstance> {
     return { ok: true };
   });
 
-  app.get<{ Querystring: { project?: string; author?: string; authorHost?: string; tag?: string } }>("/api/findings", async (req, reply) => {
+  app.get<{ Querystring: { project?: string; author?: string; authorHost?: string; tag?: string; source?: string } }>("/api/findings", async (req, reply) => {
     const { project, author, authorHost, tag } = req.query;
     if (author && !authorHost) return reply.code(400).send({ error: "authorHost is required with author" });
-    return queryFindings(db, { projectId: project ? Number(project) : undefined, author: author && authorHost ? { host: authorHost, username: author } : undefined, tag });
+    const f = sourceFilter(req.query.source, reply);
+    if (f === null) return reply;
+    const rows = queryFindings(db, { projectId: project ? Number(project) : undefined, author: author && authorHost ? { host: authorHost, username: author } : undefined, tag });
+    return f ? rows.filter((r) => f.has(r.project_id)) : rows;
   });
 
   app.post<{
