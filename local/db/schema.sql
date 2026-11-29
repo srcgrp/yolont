@@ -179,3 +179,11 @@ CREATE TABLE IF NOT EXISTS zone_hits (
   UNIQUE (merge_request_id, zone_id)
 );
 CREATE INDEX IF NOT EXISTS idx_zone_hits_mr ON zone_hits (merge_request_id);
+
+-- Team sync: which uids this DB has written to a source, so an export only deletes a shared
+-- file for a row that was really deleted here (a fresh DB must not wipe the team repo).
+CREATE TABLE IF NOT EXISTS sync_exported (
+  uid TEXT PRIMARY KEY,
+  source TEXT NOT NULL,
+  path TEXT NOT NULL
+);

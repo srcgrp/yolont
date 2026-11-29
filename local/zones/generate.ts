@@ -3,8 +3,9 @@ import { join } from "node:path";
 import yaml from "js-yaml";
 import { globToRegExp, parseZones, type Zone } from "../../src/zones/zones.js";
 import { resolveProjectFiles } from "../conventions/resolve.js";
-import { userProjectDir, ZONE_TEMPLATES_DIR } from "../paths.js";
+import { ZONE_TEMPLATES_DIR } from "../paths.js";
 import { writeSetupState } from "../setup/state.js";
+import { projectSettingsDir } from "../sync/source.js";
 
 /**
  * Phase 4: a first zones.yaml from stack templates matched against the real file tree. Paths
@@ -72,7 +73,7 @@ export function saveZones(host: string, path: string, raw: string): string | nul
     skipZones(host, path);
     return null;
   }
-  const dir = userProjectDir(host, path);
+  const dir = projectSettingsDir(host, path);
   mkdirSync(dir, { recursive: true });
   const out = join(dir, "zones.yaml");
   writeFileSync(out, raw.endsWith("\n") ? raw : `${raw}\n`);
@@ -83,5 +84,5 @@ export const skipZones = (host: string, path: string) => writeSetupState(host, p
 
 export function currentZones(host: string, path: string): { path: string | null; fromRepo: boolean; graph: string | null } {
   const f = resolveProjectFiles(host, path);
-  return { path: f.zones, fromRepo: !!f.zones && !f.zones.startsWith(userProjectDir(host, path)), graph: f.zonesGraph };
+  return { path: f.zones, fromRepo: !!f.zones && !f.zones.startsWith(projectSettingsDir(host, path)), graph: f.zonesGraph };
 }

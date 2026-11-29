@@ -1,0 +1,164 @@
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
+import { describe, expect, it } from "vitest";
+import { openDb } from "../db/client.js";
+import { addFindingTag, deleteCorrection, insertCorrection, listFindingsForMr, listInsights, upsertFindingVote, upsertMergeRequest, upsertProject, upsertScore } from "../db/repo.js";
+import { exportRecords, importRecords, projectKey, sourceProjectDir, type SyncScope } from "./records.js";
+
+const WORK = projectKey("git.corp.io", "g/app");
+const base = [
+  { name: "conventions", score: 50, weight: 50, available: true },
+  { name: "tests", score: 50, weight: 50, available: true },
+];
+
+/** A review of g/app !1 in `db`, scored at `at`. */
+function review(db: DatabaseSync, at: string, host = "git.corp.io", path = "g/app"): number {
+  const projectId = upsertProject(db, { host, id: path === "g/app" ? 1 : 2, pathWithNamespace: path, name: path });
+  const mr = upsertMergeRequest(db, { projectId, mrIid: 1, authorUsername: "alice", sha: "s", title: "t", mergedAt: null, source: "live" }).id;
+  upsertScore(db, { mergeRequestId: mr, scoredAt: at, finalScore: 50, categoryScores: { conventions: 50, tests: 50 }, findings: [{ category: "conventions", severity: "major", issue: "bad name", file: "a.ts", line: 3 }], source: "llm_live", base });
+  return mr;
+}
+
+const finalScore = (db: DatabaseSync) => (db.prepare(`SELECT final_score FROM scores`).get() as { final_score: number } | undefined)?.final_score;
+
+function team() {
+  const dir = mkdtempSync(join(tmpdir(), "ethos-src-"));
+  const scope = (member: string, projects = [WORK]): SyncScope => ({ dir, name: "acme", member, projects: new Set(projects) });
+  return { dir, scope, a: openDb(":memory:"), b: openDb(":memory:") };
+}
+
+describe("team sync records", () => {
+  it("A shares a review, B sees it; B's correction changes A's total", () => {
+    const { a, b, scope } = team();
+    const mrA = review(a, "2026-11-01T00:00:00.000Z");
+    expect(exportRecords(a, scope("ma")).written).toHaveLength(1);
+    expect(importRecords(b, scope("mb"))).toMatchObject({ imported: 1, rejected: [] });
+    expect(finalScore(b)).toBe(50);
+    expect(listFindingsForMr(b, (b.prepare(`SELECT id FROM merge_requests`).get() as { id: number }).id)).toHaveLength(1);
+
+    const mrB = (b.prepare(`SELECT id FROM merge_requests`).get() as { id: number }).id;
+    insertCorrection(b, { mergeRequestId: mrB, category: "conventions", originalScore: 50, correctedScore: 90, reason: "fine" });
+    exportRecords(b, scope("mb"));
+    importRecords(a, scope("ma"));
+    expect(finalScore(a)).toBe(70);
+    void mrA;
+  });
+
+  it("keeps a correction's original time, so it only applies to the review it was made on", () => {
+    const { a, b, scope } = team();
+    review(a, "2026-11-10T00:00:00.000Z");
+    exportRecords(a, scope("ma"));
+    importRecords(b, scope("mb"));
+    const mrB = (b.prepare(`SELECT id FROM merge_requests`).get() as { id: number }).id;
+    insertCorrection(b, { mergeRequestId: mrB, category: "tests", originalScore: 50, correctedScore: 0, reason: "old" });
+    b.prepare(`UPDATE corrections SET created_at = '2026-11-01T00:00:00.000Z'`).run(); // made before this review
+    exportRecords(b, scope("mb"));
+    importRecords(a, scope("ma"));
+    expect((a.prepare(`SELECT created_at FROM corrections`).get() as { created_at: string }).created_at).toBe("2026-11-01T00:00:00.000Z");
+    expect(finalScore(a)).toBe(50);
+  });
+
+  it("deleting a shared record removes it for the team after a clean pull", () => {
+    const { a, b, scope } = team();
+    const mr = review(a, "2026-11-01T00:00:00.000Z");
+    const cid = insertCorrection(a, { mergeRequestId: mr, category: "conventions", originalScore: 50, correctedScore: 100, reason: "x" });
+    exportRecords(a, scope("ma"));
+    importRecords(b, scope("mb"), true);
+    expect(finalScore(b)).toBe(75);
+    deleteCorrection(a, cid);
+    expect(exportRecords(a, scope("ma")).deleted).toHaveLength(1);
+    expect(importRecords(b, scope("mb"), true).removed).toBe(1);
+    expect(finalScore(b)).toBe(50);
+  });
+
+  it("a fresh DB for the same member restores its records instead of deleting them", () => {
+    const { a, scope, dir } = team();
+    review(a, "2026-11-01T00:00:00.000Z");
+    exportRecords(a, scope("ma"));
+    const fresh = openDb(":memory:");
+    expect(exportRecords(fresh, scope("ma")).deleted).toEqual([]);
+    expect(importRecords(fresh, scope("ma"), true).restored).toBe(1);
+    expect((fresh.prepare(`SELECT origin FROM scores`).get() as { origin: string | null }).origin).toBeNull();
+    // Still the member's own: nothing to rewrite, nothing deleted.
+    expect(exportRecords(fresh, scope("ma"))).toEqual({ written: [], deleted: [] });
+    expect(readdirSync(join(sourceProjectDir(dir, WORK), "records", "ma"))).toHaveLength(1);
+  });
+
+  it("never exports a project that isn't bound, even if the team manifest lists it", () => {
+    const { a, scope, dir } = team();
+    review(a, "2026-11-01T00:00:00.000Z", "github.com", "me/personal");
+    // The caller passes only projects bound in both the manifest and the user's own config.
+    expect(exportRecords(a, scope("ma", [WORK])).written).toEqual([]);
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it("newest review per MR wins; a teammate never overwrites your own row by uid", () => {
+    const { a, b, scope } = team();
+    review(a, "2026-11-01T00:00:00.000Z");
+    review(b, "2026-11-05T00:00:00.000Z");
+    b.prepare(`UPDATE scores SET final_score = 99`).run();
+    exportRecords(a, scope("ma"));
+    exportRecords(b, scope("mb"));
+    expect(importRecords(b, scope("mb")).imported).toBe(0); // B's is newer: kept
+    expect(importRecords(a, scope("ma")).imported).toBe(1); // A takes B's newer review
+    expect((a.prepare(`SELECT origin FROM scores`).get() as { origin: string }).origin).toBe("acme");
+    // A's old review is no longer A's row, so its file goes.
+    expect(exportRecords(a, scope("ma")).deleted).toHaveLength(1);
+  });
+
+  it("syncs votes, tags and insights with their links", () => {
+    const { a, b, scope } = team();
+    const mr = review(a, "2026-11-01T00:00:00.000Z");
+    const fid = listFindingsForMr(a, mr)[0]!.id;
+    upsertFindingVote(a, fid, { vote: "down", note: "false positive", adjustScore: false });
+    addFindingTag(a, fid, "style");
+    exportRecords(a, scope("ma"));
+    expect(importRecords(b, scope("mb")).rejected).toEqual([]);
+    const v = b.prepare(`SELECT vote, insight_id FROM finding_votes`).get() as { vote: string; insight_id: number };
+    expect(v.vote).toBe("down");
+    expect(listInsights(b, { host: "git.corp.io" }).map((i) => i.id)).toEqual([v.insight_id]);
+    expect(b.prepare(`SELECT tag FROM finding_tags`).all()).toEqual([{ tag: "style" }]);
+    // Importing twice changes nothing.
+    expect(importRecords(b, scope("mb")).imported).toBe(0);
+  });
+
+  it("re-reviewing an MR a teammate reviewed makes the review yours, and it's shared", () => {
+    const { a, b, scope } = team();
+    review(a, "2026-11-01T00:00:00.000Z");
+    exportRecords(a, scope("ma"));
+    importRecords(b, scope("mb"));
+    review(b, "2026-11-09T00:00:00.000Z"); // B reviews the same MR again
+    expect((b.prepare(`SELECT origin, uid FROM scores`).get() as { origin: string | null; uid: string | null })).toEqual({ origin: null, uid: null });
+    expect(exportRecords(b, scope("mb")).written).toHaveLength(1);
+    expect(importRecords(b, scope("mb")).imported).toBe(0); // A's older file doesn't overwrite it
+    importRecords(a, scope("ma"));
+    expect((a.prepare(`SELECT scored_at, origin FROM scores`).get() as { scored_at: string; origin: string }).origin).toBe("acme");
+  });
+
+  it("a pull-only import doesn't bring back what you deleted; the next export removes it", () => {
+    const { a, scope } = team();
+    const mr = review(a, "2026-11-01T00:00:00.000Z");
+    const cid = insertCorrection(a, { mergeRequestId: mr, category: null, originalScore: 50, correctedScore: 80, reason: "x" });
+    exportRecords(a, scope("ma"));
+    deleteCorrection(a, cid);
+    expect(importRecords(a, scope("ma"), true).restored).toBe(0);
+    expect(a.prepare(`SELECT COUNT(*) AS n FROM corrections`).get()).toEqual({ n: 0 });
+    expect(exportRecords(a, scope("ma")).deleted).toHaveLength(1);
+  });
+
+  it("rejects files that don't belong where they sit", () => {
+    const { a, b, scope, dir } = team();
+    review(a, "2026-11-01T00:00:00.000Z");
+    exportRecords(a, scope("ma"));
+    const ownDir = join(sourceProjectDir(dir, WORK), "records", "ma");
+    const [file] = readdirSync(ownDir);
+    // Someone files a record under another member's folder / garbage JSON.
+    const other = join(sourceProjectDir(dir, WORK), "records", "mallory");
+    mkdirSync(other, { recursive: true });
+    copyFileSync(join(ownDir, file!), join(other, file!));
+    writeFileSync(join(other, "junk.json"), "{not json");
+    expect(importRecords(b, scope("mb")).rejected).toHaveLength(2);
+  });
+});

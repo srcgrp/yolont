@@ -134,6 +134,11 @@ export function upsertScore(
     `INSERT INTO scores (merge_request_id, scored_at, final_score, category_scores_json, findings_json, source, model_used, volume_factor, base_json)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(merge_request_id, source) DO UPDATE SET
+       -- Re-reviewing makes the row yours again: a teammate's imported row must not keep
+       -- their uid/origin, or your newer review would never be shared and their file would
+       -- overwrite it on the next import. Your own row keeps its uid (its file is rewritten).
+       uid = CASE WHEN origin IS NULL THEN uid ELSE NULL END,
+       origin = NULL,
        scored_at = excluded.scored_at,
        final_score = excluded.final_score,
        category_scores_json = excluded.category_scores_json,

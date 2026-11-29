@@ -20,6 +20,8 @@ import { applyConfigToEnv, CONFIG_PATH, forgeUrl, loadConfig, saveConfig } from 
 import { importEnv } from "./config/importEnv.js";
 import { CREDENTIALS_PATH, deleteSecret, getSecret, maskSecret, secretBackend, setSecret } from "./config/secrets.js";
 import { migrateLegacyState } from "./legacyMigrate.js";
+import { addSource, getSource, pullSource, shareProject, sourceDir, syncSource } from "./sync/source.js";
+import { parseGitAddress } from "../src/forge/index.js";
 import { bareHost } from "./paths.js";
 import { buildZoneGraph } from "./zones/graph.js";
 import { loadZones, renderZonesMermaid } from "../src/zones/zones.js";
@@ -89,7 +91,10 @@ async function main(): Promise<void> {
   if (command === "config") return runConfigCommand(rest);
   applyConfigToEnv(loadConfig());
   // ponytail: legacy data has no host, so it's assumed to belong to CI_SERVER_URL; drop with the DB host migration.
-  const migrated = migrateLegacyState(process.env.CI_SERVER_URL);
+  // Only into the default dirs: a sandbox (ETHOS_CONFIG_DIR / ETHOS_DATA_DIR, e.g. a fresh-setup
+  // test) must never get a copy of the old install-dir DB — it holds colleagues' review data.
+  const sandboxed = !!(process.env.ETHOS_CONFIG_DIR || process.env.ETHOS_DATA_DIR);
+  const migrated = sandboxed ? [] : migrateLegacyState(process.env.CI_SERVER_URL);
   if (migrated.length > 0) console.error(`[ethos] copied pre-Ethos data to the user dirs:\n${migrated.map((p) => `  ${p}`).join("\n")}`);
   // Must run before any upsertProject: a host-less legacy row never conflicts (NULL), so it'd be duplicated.
   if (process.env.CI_SERVER_URL) {
@@ -231,6 +236,46 @@ async function main(): Promise<void> {
       return;
     }
 
+    case "source": {
+      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { source: { type: "string" }, name: { type: "string" } } });
+      const [action, a, b] = positionals;
+      if (action === "add" && a && b) {
+        const source = await addSource(a, b, values.name);
+        console.log(`Connected '${source.name}' (${sourceDir(source.name)}). Share a project with: ethos source share <git address>`);
+        return;
+      }
+      if (action === "share" && a) {
+        const address = parseGitAddress(a, loadConfig().forges.filter((f) => f.type === "gitlab" && f.url).map(forgeUrl));
+        if (!address) throw new Error(`Not a git address: ${a}`);
+        const source = getSource(values.source);
+        const { copied, kept } = await shareProject(source.name, address.host, address.projectPath);
+        console.log(`${address.host}/${address.projectPath} is shared through '${source.name}'.${copied.length ? ` Moved in: ${copied.join(", ")}.` : ""}${kept.length ? ` The team's ${kept.join(", ")} kept (yours stays in the user dir).` : ""} Run \`ethos sync\` to send.`);
+        return;
+      }
+      if (action === "ls" || !action) {
+        const config = loadConfig();
+        if (!config.sources?.length) console.log("No team data repos. Add one: ethos source add <name> <git-url>");
+        for (const src of config.sources ?? []) console.log(`${src.name}  ${src.url}\n  you share: ${src.projects.join(", ") || "(nothing yet)"}`);
+        if (config.member) console.log(`\nYou are '${config.member.name}' (records folder ${config.member.id}).`);
+        return;
+      }
+      throw new Error("Usage: ethos source add <name> <git-url> [--name <your name>] | ethos source share <git address> [--source <name>] | ethos source ls");
+    }
+
+    case "sync": {
+      const { values } = parseArgs({ args: rest, options: { source: { type: "string" }, pull: { type: "boolean", default: false } } });
+      const source = getSource(values.source);
+      const db = openDb();
+      try {
+        const r: Awaited<ReturnType<typeof pullSource>> & { sent?: number; deletedShared?: number } = values.pull ? await pullSource(db, source) : await syncSource(db, source);
+        console.log(`[sync] ${source.name}: got ${r.imported}, removed ${r.removed}, restored ${r.restored}${r.sent !== undefined ? `, sent ${r.sent}, deleted ${r.deletedShared}` : ""}`);
+        for (const f of r.rejected) console.warn(`[sync] skipped (doesn't belong there): ${f}`);
+      } finally {
+        db.close();
+      }
+      return;
+    }
+
     default:
       console.log(
         [
@@ -247,6 +292,9 @@ async function main(): Promise<void> {
           "  ethos zones <group/project> [--host h]   (print the project's zone map as Mermaid)",
           "  ethos zones graph <group/project> --repo <checkout> [--host h]   (write zones.graph.json: files red zones import)",
           "  ethos config [show | import-env <path> | set-secret <name> | delete-secret <name>]",
+          "  ethos source add <name> <git-url> [--name <your name>]   (connect a team data repo: shared reviews, memory, conventions, zones)",
+          "  ethos source share <git address> [--source <name>]   (share one project's data through it)   ·   ethos source ls",
+          "  ethos sync [--pull] [--source <name>]   (send your records and get the team's; --pull only gets)",
           "",
           `Git host, token and LLM come from ${CONFIG_PATH} + the OS keychain (shell env overrides).`,
         ].join("\n"),

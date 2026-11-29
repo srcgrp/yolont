@@ -28,6 +28,8 @@ export function openDb(dbPath: string = DEFAULT_DB_PATH): DatabaseSync {
  * plain, additive `ALTER TABLE ... ADD COLUMN` steps (SQLite has no real migration
  * framework and this DB is a local cache, not something to over-engineer for).
  */
+export const SYNCED_TABLES = ["scores", "corrections", "insights", "finding_votes", "finding_tags"] as const;
+
 function migrate(db: DatabaseSync): void {
   const projectCols = db.prepare("PRAGMA table_info(projects)").all() as { name: string }[];
   if (!projectCols.some((c) => c.name === "forge_host")) {
@@ -66,7 +68,18 @@ function migrate(db: DatabaseSync): void {
     db.exec("ALTER TABLE scores ADD COLUMN base_json TEXT");
   }
 
-  widenFindingTagsCheck(db);
+  widenFindingTagsCheck(db); // rebuilds finding_tags from schema.sql, so the sync columns come after
+  // Team sync (TEAM_SYNC.md): uid = the record's id in a team data repo, origin = the source a
+  // row was imported from (NULL = made here).
+  for (const table of SYNCED_TABLES) {
+    const cols = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+    if (!cols.some((c) => c.name === "uid")) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN uid TEXT`);
+      db.exec(`ALTER TABLE ${table} ADD COLUMN origin TEXT`);
+    }
+    db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_${table}_uid ON ${table} (uid) WHERE uid IS NOT NULL`);
+  }
+
   backfillFindings(db);
   backfillInsightHosts(db);
 }

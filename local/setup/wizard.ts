@@ -1,7 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir, userInfo } from "node:os";
 import { emitKeypressEvents } from "node:readline";
 import { join, resolve } from "node:path";
 import { autocompleteMultiselect, confirm, intro, isCancel, log, multiselect, note, outro, password, select, spinner, text } from "@clack/prompts";
@@ -32,6 +31,10 @@ import { currentZones, draftZones, renderZonesYaml, saveZones, skipZones } from 
 import { ZonesError } from "../../src/zones/zones.js";
 import { DEFAULT_RUBRIC_PATH } from "../paths.js";
 import { runInteractiveReview } from "../review/interactiveReview.js";
+import { openDb } from "../db/client.js";
+import { addSource, checkSource, pendingToSend, pullSource, shareProject, sourceFor, syncSource, type SourceStatus, type SyncResult } from "../sync/source.js";
+import type { ImportResult } from "../sync/records.js";
+import type { SourceConfig } from "../config/config.js";
 import { PROFILE_NAME, PROVIDER_PRESETS, saveForge, saveLlmProfile, currentWeights, missingSteps, normalizeWeights, presetFits, saveWeights, testForge, testLlmProfile, tokenHelpUrl, WEIGHT_PRESETS, type Step } from "./state.js";
 
 /** Ctrl-C: leave Ethos. */
@@ -140,6 +143,9 @@ export async function runSetup(opts: SetupOptions): Promise<void> {
       return;
     }
 
+    // Team data first: pulled conventions/zones change what's missing below.
+    await orBack(() => teamCheck());
+
     // The git host comes first: every other step needs it. Esc here has nothing to go back to.
     const raw = opts.address ?? originAddress();
     const parsed = parseAddress(raw);
@@ -198,6 +204,7 @@ const STEP_LABELS: Record<Step, string> = { forge: "Git host & token", llm: "LLM
 async function mainMenu(ctx: { forge: ForgeClient; address: GitAddress }, opts: SetupOptions): Promise<void> {
   for (;;) {
     const missing = missingSteps({ host: ctx.address.host, projectPath: ctx.address.projectPath });
+    const teamLabel = await teamMenuLabel(ctx.address);
     let choice: string;
     try {
       choice = await ask(
@@ -206,6 +213,7 @@ async function mainMenu(ctx: { forge: ForgeClient; address: GitAddress }, opts: 
           options: [
             { value: "review", label: "Review an open MR/PR" },
             ...(Object.keys(STEP_LABELS) as Step[]).map((s) => ({ value: s, label: `${missing.includes(s) ? pc.red("✗") : pc.green("✓")} ${STEP_LABELS[s]}` })),
+            { value: "team", label: teamLabel },
             { value: "exit", label: "Exit" },
           ],
         }),
@@ -215,6 +223,10 @@ async function mainMenu(ctx: { forge: ForgeClient; address: GitAddress }, opts: 
       throw err;
     }
     if (choice === "exit") return;
+    if (choice === "team") {
+      await orBack(() => teamMenu(ctx.address));
+      continue;
+    }
     if (choice === "review") {
       await orBack(async () => {
         const mrIid = await pickChange(ctx.forge, ctx.address.projectPath);
@@ -224,6 +236,133 @@ async function mainMenu(ctx: { forge: ForgeClient; address: GitAddress }, opts: 
     }
     await orBack(() => runStep(choice as Step, ctx, true, opts));
   }
+}
+
+// ---- team data (TEAM_SYNC.md) ----
+
+const describeStatus = (st: SourceStatus) =>
+  st.error
+    ? pc.yellow(`couldn't reach it: ${st.error}`)
+    : st.incoming + st.outgoing === 0
+      ? "up to date"
+      : [st.incoming && `${st.incoming} update(s) from the team to get`, st.outgoing && `${st.outgoing} change(s) of yours to send`].filter(Boolean).join(" · ");
+
+async function checkAll(): Promise<{ source: SourceConfig; status: SourceStatus }[]> {
+  const sources = loadConfig().sources ?? [];
+  if (sources.length === 0) return [];
+  const s = spinner();
+  s.start("Checking team data");
+  const db = openDb();
+  try {
+    const out = [];
+    for (const source of sources) out.push({ source, status: await checkSource(db, source) });
+    s.stop("Team data checked");
+    return out;
+  } finally {
+    db.close();
+  }
+}
+
+/** Get and/or send, then say what happened. Errors are shown, never thrown: team data must not block a review. */
+async function runSync(source: SourceConfig, mode: "sync" | "pull"): Promise<void> {
+  const s = spinner();
+  s.start(mode === "sync" ? `Syncing ${source.name}` : `Getting updates from ${source.name}`);
+  const db = openDb();
+  try {
+    const r: ImportResult & Partial<SyncResult> = mode === "sync" ? await syncSource(db, source) : await pullSource(db, source);
+    const sent = r.sent !== undefined ? `, sent ${r.sent} record(s)${r.deletedShared ? `, removed ${r.deletedShared}` : ""}` : "";
+    s.stop(`${source.name}: got ${r.imported} record(s)${r.removed ? `, ${r.removed} removed` : ""}${r.restored ? `, restored ${r.restored} of yours` : ""}${sent}`);
+    if (r.rejected.length) log.warn(`Skipped ${r.rejected.length} file(s) that don't belong where they are (e.g. ${r.rejected[0]}).`);
+  } catch (err) {
+    s.error(`${source.name}: not synced`);
+    log.error((err as Error).message);
+  } finally {
+    db.close();
+  }
+}
+
+/** "Team data · 2 to send" — counted locally, so a review just done shows up without a fetch. */
+async function teamMenuLabel(address: GitAddress): Promise<string> {
+  const source = sourceFor(address.host, address.projectPath);
+  if (!source) return `Team data${pc.dim(" (not shared)")}`;
+  const db = openDb();
+  try {
+    const n = await pendingToSend(db, source);
+    return `Team data${n ? pc.yellow(` · ${n} to send`) : pc.dim(` · ${source.name}`)}`;
+  } catch {
+    return "Team data";
+  } finally {
+    db.close();
+  }
+}
+
+/** Every run: tell what's waiting in each team data repo, and offer to sync. */
+async function teamCheck(): Promise<void> {
+  for (const { source, status } of await checkAll()) {
+    log.info(`Team data ${pc.bold(source.name)}: ${describeStatus(status)}`);
+    if (status.error || status.incoming + status.outgoing === 0) continue;
+    const choice = await ask<string>(
+      select({
+        message: `Sync ${source.name} now?`,
+        options: [
+          { value: "sync", label: "Get updates and send mine" },
+          ...(status.incoming ? [{ value: "pull", label: "Only get the team's updates" }] : []),
+          { value: "later", label: "Later" },
+        ],
+      }),
+    );
+    if (choice !== "later") await runSync(source, choice as "sync" | "pull");
+  }
+}
+
+async function teamMenu(address: GitAddress): Promise<void> {
+  const project = `${address.host}/${address.projectPath}`;
+  const sources = loadConfig().sources ?? [];
+  if (sources.length === 0) {
+    note(
+      "A git repo your team shares for Ethos data: reviews, corrections, memory, conventions and zones.\nCreate an empty private repo for it (members need read + write), then paste its address.\nOnly projects you choose to share are ever sent, and gitleaks checks everything first.",
+      "Team data",
+    );
+    const url = await askLine<string>(text({ message: "Team data repo (git address)", placeholder: "git@gitlab.com:team/ethos-data.git", validate: (v) => (v?.trim() ? undefined : "Required") }));
+    const name = await askLine<string>(text({ message: "Short name for it", initialValue: "team", validate: (v) => (/^[a-z0-9][a-z0-9-]*$/.test(v ?? "") ? undefined : "lowercase letters, digits, '-'") }));
+    const member = loadConfig().member?.name ?? (await askLine<string>(text({ message: "Your name in team data", initialValue: userInfo().username })));
+    const s = spinner();
+    s.start("Cloning");
+    try {
+      await addSource(name, url.trim(), member);
+      s.stop(`Connected ${name}`);
+    } catch (err) {
+      s.error("Not connected");
+      log.error((err as Error).message);
+      return;
+    }
+  }
+  const source = (loadConfig().sources ?? [])[0]!;
+  const shared = sourceFor(address.host, address.projectPath);
+  if (!shared) {
+    if (await ask<boolean>(confirm({ message: `Share ${project} through ${source.name}? Its reviews, corrections, memory, conventions and zones go to that repo.`, initialValue: false }))) {
+      try {
+        const { copied, kept } = await shareProject(source.name, address.host, address.projectPath);
+        if (copied.length) log.success(`Moved into team data: ${copied.join(", ")}`);
+        if (kept.length) log.warn(`The team already has ${kept.join(", ")}: theirs is used. Yours stays in ~/.config/ethos.`);
+      } catch (err) {
+        log.error((err as Error).message);
+        return;
+      }
+    }
+  }
+  const status = (await checkAll())[0]!.status;
+  const choice = await ask<string>(
+    select({
+      message: `${source.name}: ${describeStatus(status)}`,
+      options: [
+        { value: "sync", label: "Get updates and send mine" },
+        { value: "pull", label: "Only get the team's updates" },
+        { value: "back", label: "Back" },
+      ],
+    }),
+  );
+  if (choice !== "back") await runSync(source, choice as "sync" | "pull");
 }
 
 function parseAddress(s: string | undefined): GitAddress | null {

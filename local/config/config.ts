@@ -23,17 +23,29 @@ const LlmProfileSchema = z.object({
   baseUrl: z.string().url().optional(),
 });
 
+const SourceSchema = z.object({
+  name: z.string().regex(/^[a-z0-9][a-z0-9-]*$/),
+  url: z.string().min(1),
+  projects: z.array(z.string()).default([]),
+});
+
 const ConfigSchema = z.object({
   forges: z.array(ForgeSchema).default([]),
   defaultForge: z.string().optional(),
   llmProfiles: z.array(LlmProfileSchema).default([]),
   defaultLlmProfile: z.string().optional(),
   jev: z.object({ model: z.string().optional(), threshold: z.number().min(0).max(1).optional(), disabled: z.boolean().optional() }).optional(),
+  /** Team sync (TEAM_SYNC.md): who you are in team data repos — your records folder. */
+  member: z.object({ id: z.string().regex(/^[a-z0-9-]+$/), name: z.string() }).optional(),
+  /** Team data repos. `projects` is YOUR list of what you share there ("host/path"): a project is
+   * only ever exported when both this list and the repo's manifest name it. */
+  sources: z.array(SourceSchema).optional(),
 });
 
 export type EthosConfig = z.infer<typeof ConfigSchema>;
 export type ForgeConfig = z.infer<typeof ForgeSchema>;
 export type LlmProfile = z.infer<typeof LlmProfileSchema>;
+export type SourceConfig = z.infer<typeof SourceSchema>;
 
 /** Never contains secrets — those go through secrets.ts, keyed `forge:<host>` / `llm:<name>` / `jev`. */
 export function loadConfig(path = CONFIG_PATH): EthosConfig {

@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { BUILTIN_CONVENTIONS_DIR, DEFAULT_CONVENTIONS_PATH, DEFAULT_RUBRIC_PATH, userProjectDir } from "../paths.js";
+import { BUILTIN_CONVENTIONS_DIR, DEFAULT_CONVENTIONS_PATH, DEFAULT_RUBRIC_PATH } from "../paths.js";
+import { projectSettingsDir } from "../sync/source.js";
 
 /** Built-in convention files to pick from when a project has none of its own. */
 export function listConventionFiles(): string[] {
@@ -60,11 +61,12 @@ export interface ProjectFiles {
 
 /**
  * Per-project config, first hit wins: the project's own committed `.ethos/` (team-reviewed,
- * also what CI reads) > the user's ~/.config/ethos/projects/<host>/<path>/ > built-in rubric.
+ * also what CI reads) > its team data repo when the project is shared there (TEAM_SYNC.md), else
+ * the user's ~/.config/ethos/projects/<host>/<path>/ > built-in rubric.
  * conventions/zones are null when nothing exists — callers decide the fallback.
  */
 export function resolveProjectFiles(host: string, pathWithNamespace: string, cwd?: string): ProjectFiles {
-  const dir = userProjectDir(host, pathWithNamespace);
+  const dir = projectSettingsDir(host, pathWithNamespace);
   const dirs = [repoEthosDir(pathWithNamespace, cwd), dir].filter((d): d is string => !!d);
   const find = (name: string) => dirs.map((d) => join(d, name)).find((p) => existsSync(p)) ?? null;
   return {

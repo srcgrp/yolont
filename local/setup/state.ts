@@ -10,6 +10,7 @@ import { deleteSecret, getSecret, setSecret } from "../config/secrets.js";
 import { resolveProjectFiles } from "../conventions/resolve.js";
 import { forgeToken } from "../forge.js";
 import { DEFAULT_RUBRIC_PATH, userProjectDir } from "../paths.js";
+import { projectSettingsDir } from "../sync/source.js";
 
 /**
  * Setup core shared by the TUI wizard and (Phase 5) the panel checklist: what's missing,
@@ -199,8 +200,8 @@ export function saveWeights(host: string, path: string, weights: Record<string, 
   for (const c of raw.categories) if (c.name in weights) c.weight = weights[c.name]!;
   if (threshold !== undefined) raw.threshold = threshold;
   RubricSchema.parse(raw); // must still sum to 100 etc. — never write a rubric the loader rejects
-  const out = join(userProjectDir(host, path), "rubric.yml");
-  mkdirSync(userProjectDir(host, path), { recursive: true });
+  const out = join(projectSettingsDir(host, path), "rubric.yml");
+  mkdirSync(projectSettingsDir(host, path), { recursive: true });
   writeFileSync(out, `# Ethos rubric for ${host}/${path} — weights set by \`ethos setup\`. Copy to .ethos/rubric.yml in the repo to share it.\n${yaml.dump(raw)}`);
   writeSetupState(host, path, { weights: "custom" });
   return out;
@@ -214,6 +215,6 @@ export function currentWeights(host: string, path: string): { weights: Record<st
     threshold: rubric.threshold,
     rubricPath,
     // Not the built-in and not ours: it's the repo's committed .ethos/rubric.yml, which wins.
-    fromRepo: rubricPath !== DEFAULT_RUBRIC_PATH && !rubricPath.startsWith(userProjectDir(host, path)),
+    fromRepo: rubricPath !== DEFAULT_RUBRIC_PATH && !rubricPath.startsWith(projectSettingsDir(host, path)),
   };
 }

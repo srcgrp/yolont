@@ -23,6 +23,21 @@ ethos conventions generate [--repo <checkout>]   # or: conventions edit
 ethos zones generate [--repo <checkout>]         # or: zones edit
 ```
 
+### Team data (share with your team)
+
+A git repo your team shares for Ethos data: reviews, corrections, memory, conventions and zones
+of the projects you choose. Create an empty private repo, then either use the menu entry
+**Team data** in `ethos`, or:
+
+```bash
+ethos source add team git@gitlab.com:team/ethos-data.git --name "Your Name"
+ethos source share https://gitlab.com/group/project   # only shared projects are ever sent
+ethos sync          # send yours + get the team's      ·   ethos sync --pull   only get
+```
+
+Every `ethos` run checks the team repo first and tells you what's waiting in each direction.
+gitleaks checks everything before it's pushed. Details and limits: [TEAM_SYNC.md](../TEAM_SYNC.md).
+
 Keys: **Esc** = back (leaves the current step without saving it and returns to the menu; in `setup` it skips to the next step; Esc on the menu exits), **Ctrl-C** = quit. Backspace only edits text.
 
 The steps:
