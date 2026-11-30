@@ -165,7 +165,7 @@ A global install starts instantly and works offline once installed. Use it once 
 ### From a checkout (contributors)
 
 ```bash
-git clone <this repo> yolont && cd yolont
+git clone https://github.com/srcgrp/yolont.git && cd yolont
 npm ci
 npm pack                          # builds the panel and the CLI, makes yolont-<version>.tgz
 npm install -g ./yolont-*.tgz
@@ -685,7 +685,7 @@ threads are mirrored as one reply per thread, edited in place, and 👎 resolves
 1. Add one LLM key as a repo secret (Settings → Secrets and variables → Actions), e.g.
    `ANTHROPIC_API_KEY`.
 2. Copy [`templates/yolont.github-workflow.yml`](../templates/yolont.github-workflow.yml) to
-   `.github/workflows/yolont.yml` and point `uses:` at this repo, **pinned to a tag or SHA**.
+   `.github/workflows/yolont.yml` and point `uses:` at `srcgrp/yolont`, **pinned to a tag or SHA**.
 3. Optionally commit `.yolont/conventions.md`, `.yolont/zones.yaml` and `.yolont/rubric.yml`.
 
 ```yaml
@@ -701,7 +701,7 @@ jobs:
     needs: [lint, test]          # only jobs in this same workflow are visible
     steps:
       - uses: actions/checkout@v4
-      - uses: <owner>/yolont@<tag-or-sha>
+      - uses: srcgrp/yolont@<tag-or-sha>
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           # YOLONT_CHANGE_TYPE: steer

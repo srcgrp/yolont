@@ -3,6 +3,14 @@
   "version": "0.1.0",
   "description": "Yolont: LLM pull request reviewer for GitHub and GitLab. Guided setup, team conventions, sensitive zones, a 0-100 score and a local panel.",
   "license": "FSL-1.1-ALv2",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/srcgrp/yolont.git"
+  },
+  "homepage": "https://github.com/srcgrp/yolont#readme",
+  "bugs": {
+    "url": "https://github.com/srcgrp/yolont/issues"
+  },
   "type": "module",
   "engines": {
     "node": ">=22.13"

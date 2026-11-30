@@ -25,7 +25,7 @@ jobs:
     # needs: [lint, test]  # only jobs in this same workflow are visible to the score
     steps:
       - uses: actions/checkout@v4
-      - uses: <owner>/yolont@main # pin a release tag or commit sha
+      - uses: srcgrp/yolont@main # pin a release tag or commit sha
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           # YOLONT_CHANGE_TYPE: label   # label (default) | steer (type-specific checks) | off
