@@ -17,7 +17,16 @@ checks it against *your* team's conventions and the parts of the codebase that b
 0–100, and posts one comment. Run it in a terminal, where you get the last word on every
 finding, or in CI, where it comments on every MR.
 
-This is the long version. For the short one, see the [README](../README.md).
+**In a hurry?**
+
+```bash
+cd ~/code/your-project
+npx yolont          # wizard: git host, LLM, conventions. Then pick a PR and review it.
+npx yolont panel    # browse reviews, authors and memory in your browser
+```
+
+The [README](../README.md) shows what each step looks like. This guide covers everything
+else.
 
 ---
 
@@ -292,9 +301,10 @@ What happens:
 4. **Change type.** Depending on [the mode](#9-change-type), you confirm or pick what kind of
    change this is.
 5. **LLM review.** One call covers all LLM categories.
-6. **You're the boss.** For each finding: **keep, edit, or drop**. Then *"Do you agree with the
-   score?"* If not, pick the category, give the score it deserves, and **say why**. That "why"
-   is what Yolont learns from (see [chapter 10](#10-memory-yolont-learns-from-you)).
+6. **You're the boss.** You see the score and every finding. *"Agree with the computed
+   score?"* If not, pick the categories (or the overall score) to correct, give the score each
+   one deserves, optionally fix its description, and **say why**. That "why" is what Yolont
+   learns from (see [chapter 10](#10-memory-yolont-learns-from-you)).
 7. **Post?** Default **no**. If yes, one summary comment goes up, plus one inline thread per
    finding that has a file and line. The author can reply right on the finding.
 8. **Sync.** If the project uses a memory repo with auto-sync on, your review is sent to it.
