@@ -3,7 +3,7 @@ import type { ForgeClient } from "../../src/forge/types.js";
 import { loadConfig } from "../config/config.js";
 import { getSecret } from "../config/secrets.js";
 import { openDb } from "../db/client.js";
-import { insertCorrection, upsertMergeRequest, upsertProject, upsertScore } from "../db/repo.js";
+import { insertCorrection, insertFindingDiscussion, upsertMergeRequest, upsertProject, upsertScore } from "../db/repo.js";
 import { buildPanel } from "./server.js";
 
 const TOKEN = "t0ken-for-tests-only-xxxxxxxx";
@@ -212,5 +212,46 @@ describe("source filter", () => {
     expect(JSON.parse((await call("GET", "/api/sync")).body)).toEqual([]);
     expect(JSON.parse((await call("POST", "/api/sync")).body)).toEqual([]);
     expect((await call("POST", "/api/sync?source=nope")).statusCode).toBe(400);
+  });
+});
+
+describe("review page: get latest replies", () => {
+  it("stores new replies, updates edited ones, skips mine and the bot's own note", async () => {
+    let body = "Good point, fixed in 3f2a";
+    const note = (id: number, authorUsername: string, text: string) => ({ id, authorUsername, body: text, system: false, createdAt: "2026-11-30T10:00:00Z" });
+    const forge: Partial<ForgeClient> = {
+      getCurrentUser: async () => ({ username: "me", id: 1 }),
+      listMrDiscussionThreads: async (project, mrIid) => {
+        expect([project, mrIid]).toEqual([42, 7]);
+        return [{ discussionId: "d1", notes: [note(100, "me", "finding"), note(101, "alice", body), note(102, "me", "thanks")] }];
+      },
+    };
+    const { db, call } = await panel(forge);
+    const projectId = upsertProject(db, { host: "git.example.com", id: 42, pathWithNamespace: "g/app", name: "app" });
+    const mr = upsertMergeRequest(db, { projectId, mrIid: 7, authorUsername: "alice", sha: "s", title: "fix", mergedAt: null, source: "live" });
+    insertFindingDiscussion(db, { mergeRequestId: mr.id, discussionId: "d1", category: "security", severity: "major", issue: "x", postedNoteId: 100 });
+    const replies = () => db.prepare(`SELECT note_id, body FROM finding_responses`).all();
+
+    const first = await call("POST", `/api/reviews/${mr.id}/sync-replies`);
+    expect(first.json()).toMatchObject({ tracked: 1, newReplies: 1, updatedReplies: 0, threads: 1 });
+    expect(replies()).toEqual([{ note_id: 101, body }]);
+
+    expect((await call("POST", `/api/reviews/${mr.id}/sync-replies`)).json()).toMatchObject({ newReplies: 0, updatedReplies: 0, threads: 0 });
+
+    body = "Fixed in 3f2a, and added a test";
+    expect((await call("POST", `/api/reviews/${mr.id}/sync-replies`)).json()).toMatchObject({ newReplies: 0, updatedReplies: 1, threads: 1 });
+    expect(replies()).toEqual([{ note_id: 101, body }]);
+
+    expect((await call("POST", "/api/reviews/999/sync-replies")).statusCode).toBe(404);
+  });
+
+  it("reports a git host error instead of failing silently", async () => {
+    const { db, call } = await panel({ getCurrentUser: async () => { throw new Error("401 Unauthorized"); } });
+    const projectId = upsertProject(db, { host: "git.example.com", id: 42, pathWithNamespace: "g/app", name: "app" });
+    const mr = upsertMergeRequest(db, { projectId, mrIid: 7, authorUsername: "alice", sha: "s", title: "fix", mergedAt: null, source: "live" });
+    insertFindingDiscussion(db, { mergeRequestId: mr.id, discussionId: "d1", category: "security", severity: "major", issue: "x", postedNoteId: 100 });
+    const res = await call("POST", `/api/reviews/${mr.id}/sync-replies`);
+    expect(res.statusCode).toBe(502);
+    expect(res.json().error).toContain("401 Unauthorized");
   });
 });

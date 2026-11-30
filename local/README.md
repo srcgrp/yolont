@@ -130,7 +130,7 @@ about colleagues.
   reply directly on that specific finding. The mapping is recorded in the local DB
   (`finding_discussions` table) so `sync-replies` can find it again later.
 
-- **`sync-replies <project-id> <mr-iid>`** — pulls contributor replies off the finding
+- **`sync-replies <MR/PR URL>`** (or the panel review page's **Get latest replies** button) — pulls contributor replies, new and edited, off the finding
   threads a prior `review` posted, into the local DB (`finding_responses` table).
   Read+DB only, no LLM cost, safe to rerun (already-synced replies are skipped). Errors
   if the MR has no tracked finding threads yet (run `review` and post first).

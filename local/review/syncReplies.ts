@@ -1,3 +1,4 @@
+import type { DatabaseSync } from "node:sqlite";
 import { changeLabel, type ForgeClient, type ProjectRef } from "../../src/forge/types.js";
 import { openDb } from "../db/client.js";
 import { findProjectId, getMergeRequestByProjectAndIid, insertFindingResponse, listFindingDiscussionsForMr } from "../db/repo.js";
@@ -8,59 +9,58 @@ export interface SyncRepliesOptions {
   mrIid: number;
 }
 
+export interface SyncRepliesResult {
+  /** Finding threads this review posted. 0 = nothing to sync (the review wasn't posted). */
+  tracked: number;
+  newReplies: number;
+  updatedReplies: number;
+  /** Threads that got a new or edited reply. */
+  threads: number;
+}
+
 /**
- * Pulls back contributor replies on finding threads posted by `review` (see
- * insertFindingDiscussion in interactiveReview.ts). Read+DB only — no LLM cost; turning
- * the collected replies into insights is a separate, explicit `distill` run.
+ * Pulls contributor replies (new and edited) on the finding threads `review` posted for one
+ * MR. Read + DB only, no LLM cost; turning replies into insights is a separate `distill`.
+ * Shared by `yolont sync-replies` and the panel's review page.
  */
+export async function syncRepliesForMr(db: DatabaseSync, forge: ForgeClient, forgeProject: ProjectRef, mrIid: number, mergeRequestId: number): Promise<SyncRepliesResult> {
+  const tracked = listFindingDiscussionsForMr(db, mergeRequestId);
+  const result: SyncRepliesResult = { tracked: tracked.length, newReplies: 0, updatedReplies: 0, threads: 0 };
+  if (tracked.length === 0) return result;
+
+  const me = await forge.getCurrentUser();
+  const threadsById = new Map((await forge.listMrDiscussionThreads(forgeProject, mrIid)).map((t) => [t.discussionId, t.notes]));
+  for (const t of tracked) {
+    const replies = (threadsById.get(t.discussion_id) ?? []).filter((n) => n.id !== t.posted_note_id && n.authorUsername !== me.username);
+    let changed = false;
+    for (const reply of replies) {
+      const outcome = insertFindingResponse(db, { findingDiscussionId: t.id, noteId: reply.id, authorUsername: reply.authorUsername, body: reply.body, createdAt: reply.createdAt });
+      if (outcome === "new") result.newReplies++;
+      if (outcome === "updated") result.updatedReplies++;
+      if (outcome) changed = true;
+    }
+    if (changed) result.threads++;
+  }
+  return result;
+}
+
+export const describeSyncReplies = (r: SyncRepliesResult): string =>
+  r.tracked === 0
+    ? "This review has no posted finding threads, so there are no replies to get."
+    : `${r.newReplies} new repl${r.newReplies === 1 ? "y" : "ies"}${r.updatedReplies ? `, ${r.updatedReplies} edited` : ""} across ${r.threads} of ${r.tracked} finding thread(s).`;
+
+/** `yolont sync-replies <MR/PR URL>`. */
 export async function runSyncReplies(opts: SyncRepliesOptions): Promise<void> {
   const db = openDb();
-  const client = opts.forge;
-  // A path ("owner/repo") from a URL must become the numeric id the DB is keyed by.
-  const forgeId = typeof opts.project === "number" || /^\d+$/.test(opts.project) ? opts.project : (await client.getProject(opts.project)).id;
-
-  const dbProjectId = findProjectId(db, client.host, forgeId);
-  const mrRow = dbProjectId === undefined ? undefined : getMergeRequestByProjectAndIid(db, dbProjectId, opts.mrIid);
-  if (!mrRow) {
-    throw new Error(`No tracked findings for ${client.host} project ${opts.project} ${changeLabel(client.type, opts.mrIid)} — run 'review' and post it first.`);
-  }
-
-  const trackedDiscussions = listFindingDiscussionsForMr(db, mrRow.id);
-  if (trackedDiscussions.length === 0) {
-    console.log(`[sync-replies] no finding threads tracked for this MR yet — nothing to sync.`);
+  try {
+    const client = opts.forge;
+    // A path ("owner/repo") from a URL must become the numeric id the DB is keyed by.
+    const forgeId = typeof opts.project === "number" || /^\d+$/.test(opts.project) ? opts.project : (await client.getProject(opts.project)).id;
+    const dbProjectId = findProjectId(db, client.host, forgeId);
+    const mrRow = dbProjectId === undefined ? undefined : getMergeRequestByProjectAndIid(db, dbProjectId, opts.mrIid);
+    if (!mrRow) throw new Error(`No tracked findings for ${client.host} project ${opts.project} ${changeLabel(client.type, opts.mrIid)} — run 'review' and post it first.`);
+    console.log(`[sync-replies] ${describeSyncReplies(await syncRepliesForMr(db, client, forgeId, opts.mrIid, mrRow.id))}`);
+  } finally {
     db.close();
-    return;
   }
-
-  const me = await client.getCurrentUser();
-  const threads = await client.listMrDiscussionThreads(forgeId, opts.mrIid);
-  const threadsById = new Map(threads.map((t) => [t.discussionId, t.notes]));
-
-  let newReplies = 0;
-  let threadsWithReplies = 0;
-
-  for (const tracked of trackedDiscussions) {
-    const notes = threadsById.get(tracked.discussion_id) ?? [];
-    const replies = notes.filter((n) => n.id !== tracked.posted_note_id && n.authorUsername !== me.username);
-    if (replies.length === 0) continue;
-
-    let threadHasNewReply = false;
-    for (const reply of replies) {
-      const inserted = insertFindingResponse(db, {
-        findingDiscussionId: tracked.id,
-        noteId: reply.id,
-        authorUsername: reply.authorUsername,
-        body: reply.body,
-        createdAt: reply.createdAt,
-      });
-      if (inserted) {
-        newReplies++;
-        threadHasNewReply = true;
-      }
-    }
-    if (threadHasNewReply) threadsWithReplies++;
-  }
-
-  console.log(`[sync-replies] ${newReplies} repl${newReplies === 1 ? "y" : "ies"} across ${threadsWithReplies} finding thread(s).`);
-  db.close();
 }

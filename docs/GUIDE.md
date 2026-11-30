@@ -564,8 +564,9 @@ train it.
 1. **Review**, and correct the score when it's wrong. *"Security 60 → 90: this endpoint is
    internal-only behind the gateway."* **The reason is what matters.** A bare number teaches
    nothing.
-2. **Sync replies** (optional). If you posted findings as threads and the author replied:
-   `yolont sync-replies <url>`. Replies are collected, with no LLM cost.
+2. **Get replies** (optional). If you posted findings as threads and the author replied, click
+   **Get latest replies** on that review's page in the panel, or run
+   `yolont sync-replies <url>`. New and edited replies are collected, with no LLM cost.
 3. **Distill** when a batch has piled up (around 5–10 corrections per author):
    `yolont distill --author alice --project 123`. One LLM call turns corrections and replies
    into a few short **insights**. A plain "fixed it" reply teaches nothing. A reply that shows
@@ -670,7 +671,7 @@ intended).
 | Page | What's there |
 |---|---|
 | **Reviews** | Every review, with score, author, change type, filters, and average score per type |
-| **Review detail** | Findings, their threads and replies, 👍/👎, nearby mined human comments |
+| **Review detail** | Findings with the authors' replies (**Get latest replies** fetches new and edited ones), 👍/👎, nearby mined human comments |
 | **Findings** | All findings across reviews |
 | **Authors** | Per-author trends, comment volume, history |
 | **Memory** | Corrections and insights, and which repo each one belongs to |

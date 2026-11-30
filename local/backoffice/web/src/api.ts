@@ -358,6 +358,8 @@ export const api = {
   reviews: () => getJson<ReviewSummary[]>("/api/reviews"),
   reviewDetail: (mergeRequestId: number) => getJson<ReviewDetail>(`/api/reviews/${mergeRequestId}`),
   deleteReview: (mergeRequestId: number) => sendJson(`/api/reviews/${mergeRequestId}`, "DELETE"),
+  syncReplies: (mergeRequestId: number) =>
+    sendJson<{ tracked: number; newReplies: number; updatedReplies: number; threads: number; summary: string }>(`/api/reviews/${mergeRequestId}/sync-replies`, "POST"),
   deleteScore: (scoreId: number) => sendJson(`/api/scores/${scoreId}`, "DELETE"),
   updateCorrection: (id: number, patch: CorrectionPatch) => sendJson(`/api/corrections/${id}`, "PATCH", patch),
   deleteCorrection: (id: number) => sendJson(`/api/corrections/${id}`, "DELETE"),

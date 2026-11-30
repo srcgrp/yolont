@@ -12,6 +12,7 @@ export function ReviewDetailPage({ mergeRequestId, onBack }: { mergeRequestId: n
   const [error, setError] = useState<string | null>(null);
   // On by default: a finding only has a GitLab thread because someone chose to post it.
   const [syncToGitlab, setSyncToGitlab] = useState(true);
+  const [replySync, setReplySync] = useState<{ busy: boolean; message?: string; error?: boolean }>({ busy: false });
 
   function load() {
     api.reviewDetail(mergeRequestId).then(setDetail).catch((err) => setError(String(err)));
@@ -27,6 +28,17 @@ export function ReviewDetailPage({ mergeRequestId, onBack }: { mergeRequestId: n
     if (!confirm(`Delete this whole review — MR !${detail!.mr.mr_iid}? This removes its score(s), corrections, and mined comments.`)) return;
     await api.deleteReview(mergeRequestId);
     onBack();
+  }
+
+  async function handleSyncReplies() {
+    setReplySync({ busy: true });
+    try {
+      const r = await api.syncReplies(mergeRequestId);
+      setReplySync({ busy: false, message: r.summary });
+      load();
+    } catch (err) {
+      setReplySync({ busy: false, message: err instanceof Error ? err.message : String(err), error: true });
+    }
   }
 
   async function handleDeleteScore(scoreId: number) {
@@ -47,9 +59,17 @@ export function ReviewDetailPage({ mergeRequestId, onBack }: { mergeRequestId: n
         Author: {detail.mr.author_username} · sha {detail.mr.sha.slice(0, 8)}
         {detail.mr.merged_at ? ` · merged ${new Date(detail.mr.merged_at).toLocaleString()}` : ""}
       </p>
-      <button className="btn danger" onClick={handleDeleteReview}>
-        Delete entire review
-      </button>
+      <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+        {hasThreads && (
+          <button className="btn" onClick={handleSyncReplies} disabled={replySync.busy} title="Get the authors' new and edited replies on the findings you posted">
+            {replySync.busy ? "Getting replies…" : "Get latest replies"}
+          </button>
+        )}
+        <button className="btn danger" onClick={handleDeleteReview}>
+          Delete entire review
+        </button>
+      </div>
+      {replySync.message && <p style={{ fontSize: 13, color: replySync.error ? "#e57373" : "#8b8f98" }}>{replySync.message}</p>}
 
       <h3 style={{ marginTop: 24 }}>Scores ({detail.scores.length})</h3>
       {hasThreads && (

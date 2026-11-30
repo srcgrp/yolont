@@ -624,18 +624,21 @@ export function listFindingDiscussionsForMr(db: DatabaseSync, mergeRequestId: nu
 }
 
 /** Returns true if this reply was newly inserted (false if already synced — note_id is unique). */
+/** Stores a reply on a finding thread. An edited reply (same note, new text) is updated. */
 export function insertFindingResponse(
   db: DatabaseSync,
   r: { findingDiscussionId: number; noteId: number; authorUsername: string; body: string; createdAt: string },
-): boolean {
-  const result = db
-    .prepare(
-      `INSERT INTO finding_responses (finding_discussion_id, note_id, author_username, body, created_at)
-       VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT(note_id) DO NOTHING`,
-    )
-    .run(r.findingDiscussionId, r.noteId, r.authorUsername, r.body, r.createdAt);
-  return Number(result.changes) > 0;
+): "new" | "updated" | null {
+  const prev = db.prepare(`SELECT body FROM finding_responses WHERE note_id = ?`).get(r.noteId) as { body: string } | undefined;
+  if (prev) {
+    if (prev.body === r.body) return null;
+    db.prepare(`UPDATE finding_responses SET body = ? WHERE note_id = ?`).run(r.body, r.noteId);
+    return "updated";
+  }
+  db.prepare(
+    `INSERT INTO finding_responses (finding_discussion_id, note_id, author_username, body, created_at) VALUES (?, ?, ?, ?, ?)`,
+  ).run(r.findingDiscussionId, r.noteId, r.authorUsername, r.body, r.createdAt);
+  return "new";
 }
 
 export interface FindingResponseRow {

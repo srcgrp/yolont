@@ -1,4 +1,5 @@
 import fastifyStatic from "@fastify/static";
+import { describeSyncReplies, syncRepliesForMr } from "../review/syncReplies.js";
 import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
@@ -233,6 +234,24 @@ export async function buildPanel(opts: PanelOptions): Promise<FastifyInstance> {
       findings: listFindingsForMr(db, mergeRequestId),
       zoneHits: listZoneHitsForMr(db, mergeRequestId),
     };
+  });
+
+  /** Gets the authors' new and edited replies on this review's posted finding threads. */
+  app.post<{ Params: { id: string } }>("/api/reviews/:id/sync-replies", async (req, reply) => {
+    const mr = getMergeRequestById(db, Number(req.params.id));
+    if (!mr) return reply.code(404).send({ error: "not found" });
+    const project = db.prepare(`SELECT forge_host, forge_project_id FROM projects WHERE id = ?`).get(mr.project_id) as
+      | { forge_host: string | null; forge_project_id: string | null }
+      | undefined;
+    if (!project?.forge_host || !project.forge_project_id) return reply.code(400).send({ error: "This review's git host isn't known, so replies can't be fetched." });
+    if (!opts.forgeFor) return reply.code(400).send({ error: "No git host configured" });
+    try {
+      const ref = /^\d+$/.test(project.forge_project_id) ? Number(project.forge_project_id) : project.forge_project_id;
+      const result = await syncRepliesForMr(db, opts.forgeFor(project.forge_host), ref, mr.mr_iid, mr.id);
+      return { ...result, summary: describeSyncReplies(result) };
+    } catch (err) {
+      return reply.code(502).send({ error: `Couldn't get replies from ${project.forge_host}: ${(err as Error).message}` });
+    }
   });
 
   app.get<{ Querystring: { project?: string } }>("/api/zones", async (req, reply) => {
