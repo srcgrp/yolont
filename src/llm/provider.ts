@@ -1,6 +1,7 @@
 import { CHANGE_TYPES, changeTypePromptSection, type ChangeType } from "../changeType.js";
 import type { ZoneHit } from "../zones/zones.js";
 import type { LlmReviewResponse } from "./schema.js";
+import { numberDiffLines } from "../git.js";
 
 export interface ReviewCategorySpec {
   name: string;
@@ -124,7 +125,7 @@ export function buildReviewJsonSchema(categoryNames: string[], zoneIds: string[]
                 properties: {
                   severity: { type: "string", enum: ["minor", "major", "critical"] },
                   file: { type: "string" },
-                  line: { type: "number" },
+                  line: { type: "number", description: "The number printed at the start of the diff line the issue is on (new-file numbering)." },
                   issue: { type: "string" },
                   suggestion: { type: "string" },
                 },
@@ -155,8 +156,9 @@ Author history (context only — do not penalize for past MRs, only for issues p
 ${input.authorHistorySummary}
 
 ${input.zones?.length ? `${buildZonesPromptSection(input.zones)}\n` : ""}${input.truncated ? "NOTE: this diff was truncated to fit size limits; review only what is shown.\n" : ""}
-Diff:
-${input.diff}
+Diff (each added "+" or unchanged " " line starts with its line number in the new file; removed "-" lines have none).
+For a finding's "line", copy that number exactly from the line the issue is on, preferably a "+" line. Never count lines yourself.
+${numberDiffLines(input.diff)}
 `;
 }
 

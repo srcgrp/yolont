@@ -623,7 +623,6 @@ export function listFindingDiscussionsForMr(db: DatabaseSync, mergeRequestId: nu
     .all(mergeRequestId) as unknown as FindingDiscussionRow[];
 }
 
-/** Returns true if this reply was newly inserted (false if already synced — note_id is unique). */
 /** Stores a reply on a finding thread. An edited reply (same note, new text) is updated. */
 export function insertFindingResponse(
   db: DatabaseSync,

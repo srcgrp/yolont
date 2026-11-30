@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { omitGeneratedFiles, resolveDiffPosition, truncateDiff } from "../src/git.js";
+import { numberDiffLines, omitGeneratedFiles, resolveDiffPosition, truncateDiff } from "../src/git.js";
 
 const lockfileDiff = `diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
 index 1111111..2222222 100644
@@ -104,5 +104,70 @@ describe("truncateDiff", () => {
     // Size stats describe the whole diff, not the truncated slice.
     expect(result.stats).toEqual(truncateDiff(realCodeDiff, 10_000).stats);
     expect(result.stats.files).toBe(1);
+  });
+});
+
+describe("numberDiffLines", () => {
+  const diff = [
+    "diff --git a/src/a.ts b/src/a.ts",
+    "--- a/src/a.ts",
+    "+++ b/src/a.ts",
+    "@@ -10,4 +10,5 @@ export function a() {",
+    " const x = 1;",
+    "-const y = 2;",
+    "+const y = 3;",
+    "+const z = 4;",
+    " return x;",
+    "@@ -40,2 +41,3 @@",
+    " end();",
+    "+added();",
+    "\\ No newline at end of file",
+    "diff --git a/b.md b/b.md",
+    "new file mode 100644",
+    "--- /dev/null",
+    "+++ b/b.md",
+    "@@ -0,0 +1,2 @@",
+    "+# B",
+    "+text",
+  ].join("\n");
+
+  it("numbers added and unchanged lines with their new-file line, leaves headers and removals unnumbered", () => {
+    expect(numberDiffLines(diff).split("\n")).toEqual([
+      "diff --git a/src/a.ts b/src/a.ts",
+      "--- a/src/a.ts",
+      "+++ b/src/a.ts",
+      "@@ -10,4 +10,5 @@ export function a() {",
+      "   10  const x = 1;",
+      "      -const y = 2;",
+      "   11 +const y = 3;",
+      "   12 +const z = 4;",
+      "   13  return x;",
+      "@@ -40,2 +41,3 @@",
+      "   41  end();",
+      "   42 +added();",
+      "      \\ No newline at end of file",
+      "diff --git a/b.md b/b.md",
+      "new file mode 100644",
+      "--- /dev/null",
+      "+++ b/b.md",
+      "@@ -0,0 +1,2 @@",
+      "    1 +# B",
+      "    2 +text",
+    ]);
+  });
+
+  it("every number shown to the LLM is a line the PR comment lands on, with the same text", () => {
+    let file = "";
+    for (const line of numberDiffLines(diff).split("\n")) {
+      const header = line.match(/^diff --git a\/\S+ b\/(\S+)/);
+      if (header) file = header[1]!;
+      const numbered = line.match(/^ {0,4}(\d+) ([+ ])(.*)$/);
+      if (!numbered) continue;
+      const n = Number(numbered[1]);
+      const pos = resolveDiffPosition(diff, file, n);
+      expect(pos, `${file}:${n}`).not.toBeNull();
+      expect(pos!.newLine).toBe(n);
+      expect(numbered[2] === "+" ? pos!.oldLine : typeof pos!.oldLine, `${file}:${n}`).toBe(numbered[2] === "+" ? undefined : "number");
+    }
   });
 });

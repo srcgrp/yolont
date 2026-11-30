@@ -160,6 +160,37 @@ export function resolveDiffPosition(diffText: string, filePath: string, newLine:
   return null;
 }
 
+/**
+ * The diff as the LLM sees it: every added (+) and unchanged line starts with its new-file
+ * line number, removed (-) lines get a blank gutter. Models miscount when they have to
+ * work line numbers out from the @@ headers, and a miscounted finding lands on the wrong line
+ * of the PR (resolveDiffPosition only checks that the line is somewhere in the diff).
+ */
+export function numberDiffLines(diffText: string): string {
+  let newLineNum = 0;
+  let inHunk = false;
+  const blank = " ".repeat(6);
+  return diffText
+    .split("\n")
+    .map((line) => {
+      if (line.startsWith("diff --git ")) {
+        inHunk = false;
+        return line;
+      }
+      const hunkHeader = line.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+      if (hunkHeader) {
+        newLineNum = Number(hunkHeader[1]);
+        inHunk = true;
+        return line;
+      }
+      if (!inHunk) return line;
+      if (line.startsWith("+") || line.startsWith(" ")) return `${String(newLineNum++).padStart(5)} ${line}`;
+      if (line.startsWith("-") || line.startsWith("\\")) return `${blank}${line}`;
+      return line;
+    })
+    .join("\n");
+}
+
 export function truncateDiff(text: string, maxBytes: number): DiffResult {
   const { text: filtered, omittedFiles } = omitGeneratedFiles(text);
   const stats = computeDiffStats(filtered);
