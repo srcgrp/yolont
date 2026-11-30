@@ -602,6 +602,22 @@ function parseAddress(s: string | undefined): GitAddress | null {
 
 // ---- step 1: forge ----
 
+/**
+ * "fetch failed" alone hides why: the real reason (DNS, timeout, TLS refused, proxy) is in
+ * `cause`. Network failures also get a hint, since a VPN or proxy is the usual culprit.
+ */
+export function describeFetchError(err: unknown): string {
+  const e = err as Error & { cause?: { code?: string; message?: string } };
+  const cause = e.cause?.code ?? e.cause?.message;
+  if (!cause) return e.message;
+  const hint =
+    /ENOTFOUND|EAI_AGAIN/.test(cause) ? "the host name doesn't resolve" :
+    /ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT/.test(cause) ? "no answer (blocked, or needs a VPN?)" :
+    /ECONNREFUSED|ECONNRESET/.test(cause) ? "the connection was refused or dropped" :
+    /SSL|TLS|CERT/i.test(cause) ? "the secure connection was refused (often a VPN/proxy or a region block)" : "";
+  return `${e.message} (${cause}${hint ? `: ${hint}` : ""}). Can you open the host in a browser from this machine?`;
+}
+
 async function forgeStep(detected: GitAddress | null, raw: string | undefined, change: boolean): Promise<{ forge: ForgeClient; address: GitAddress }> {
   let address = detected;
   let last = raw ?? "";
@@ -649,7 +665,7 @@ async function forgeStep(detected: GitAddress | null, raw: string | undefined, c
       const ok = await testForge(forge, address.projectPath);
       s.stop(`Signed in as ${pc.bold(ok.username)} · ${ok.pathWithNamespace}`);
     } catch (err) {
-      s.stop(pc.red(`Check failed: ${(err as Error).message}`));
+      s.stop(pc.red(`Check failed: ${describeFetchError(err)}`));
       const next = await ask(
         select({
           message: "What now?",

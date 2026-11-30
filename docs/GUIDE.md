@@ -17,6 +17,8 @@ checks it against *your* team's conventions and the parts of the codebase that b
 0–100, and posts one comment. Run it in a terminal, where you get the last word on every
 finding, or in CI, where it comments on every MR.
 
+Website: **[srcgrp.dev/yolont](https://srcgrp.dev/yolont)** · Code: [github.com/srcgrp/yolont](https://github.com/srcgrp/yolont)
+
 **In a hurry?**
 
 ```bash
