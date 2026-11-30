@@ -4,6 +4,8 @@
 rules, looks harder where mistakes hurt, scores every MR/PR 0–100, and learns when you tell it
 it's wrong.
 
+🌐 **[srcgrp.dev/yolont](https://srcgrp.dev/yolont)** · 📖 [Guide](docs/GUIDE.md) · 📦 [npm](https://www.npmjs.com/package/yolont)
+
 ```bash
 cd ~/code/your-project
 npx yolont
