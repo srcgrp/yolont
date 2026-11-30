@@ -1,4 +1,4 @@
-# Ethos zone template: generic (applied to every stack, after the stack's own template).
+# Yolont zone template: generic (applied to every stack, after the stack's own template).
 zones:
   - id: entrypoints
     level: red

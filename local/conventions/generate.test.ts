@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { loadConfig, saveConfig } from "../config/config.js";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -141,17 +142,20 @@ describe("generated output + saving", () => {
     expect(parseGenerated("# just the file").conventions).toBe("# just the file\n");
   });
 
-  it("refuses over 100 lines; saved file is what resolveProjectFiles picks up", () => {
-    expect(() => saveConventions("github.com", "o/big", "x\n".repeat(101))).toThrow(/101 lines/);
-    const out = saveConventions("github.com", "o/ok", "x\n".repeat(100));
+  it("refuses over the limit (300, or conventionsMaxLines); saved file is what resolveProjectFiles picks up", () => {
+    expect(() => saveConventions("github.com", "o/big", "x\n".repeat(301))).toThrow(/301 lines; the limit is 300/);
+    const out = saveConventions("github.com", "o/ok", "x\n".repeat(300));
     expect(currentConventions("github.com", "o/ok")).toEqual({ path: out, fromRepo: false });
+    saveConfig({ ...loadConfig(), conventionsMaxLines: 50 });
+    expect(() => saveConventions("github.com", "o/ok", "x\n".repeat(51))).toThrow(/limit is 50/);
+    saveConfig({ ...loadConfig(), conventionsMaxLines: undefined });
   });
 });
 
 describe.skipIf(!has)("localSource", () => {
   it("lists tracked files and refuses to follow symlinks", async () => {
-    const repo = mkdtempSync(join(tmpdir(), "ethos-repo-"));
-    const outside = mkdtempSync(join(tmpdir(), "ethos-outside-"));
+    const repo = mkdtempSync(join(tmpdir(), "yolont-repo-"));
+    const outside = mkdtempSync(join(tmpdir(), "yolont-outside-"));
     writeFileSync(join(outside, "id"), "PRIVATE");
     mkdirSync(join(repo, "src"));
     writeFileSync(join(repo, "src", "a.ts"), "export const a = 1;\n");

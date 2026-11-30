@@ -19,6 +19,8 @@ export interface RenderInput {
   trend: HistoryTrend;
   record: AuthorHistoryRecord;
   zones?: ZoneReport;
+  /** "Refactor (title prefix "refactor:")" */
+  changeType?: string;
 }
 
 const LEVEL_EMOJI = { red: "🔴", amber: "🟡", green: "🟢" } as const;
@@ -35,6 +37,7 @@ export function renderComment(input: RenderInput): string {
   lines.push(`## ${headerEmoji} PR Score: ${input.finalScore} / 100`);
   lines.push("");
   lines.push(`**Status:** ${badge} (threshold ${input.threshold}${input.gate ? "" : " — not gating this pipeline"})`);
+  if (input.changeType) lines.push("", `**Type:** ${escapeHtml(input.changeType)}`);
   if (input.truncatedDiff) {
     lines.push("");
     lines.push("_Diff truncated to fit the configured size limit — review is based on the truncated content._");
@@ -113,7 +116,7 @@ export function renderComment(input: RenderInput): string {
   return lines.join("\n");
 }
 
-/** Informational only — zone verdicts never feed the score (see PERF_ZONES.md). */
+/** Informational only — zone verdicts never feed the score. */
 function renderZonesSection(report: ZoneReport): string[] {
   const lines = ["### Zones", "", renderZonesMermaid(report.zones, report.hits), ""];
   for (const { zone, files, viaImport } of report.hits) {
@@ -130,11 +133,11 @@ export const JSON_DATA_START = "<!-- pr-score-json:start -->";
 export const JSON_DATA_END = "<!-- pr-score-json:end -->";
 
 export function renderSkippedComment(reason: string): string {
-  return `${PR_SCORE_MARKER}\n## ⚪ Ethos skipped\n\n${reason}`;
+  return `${PR_SCORE_MARKER}\n## ⚪ Yolont skipped\n\n${reason}`;
 }
 
 export function renderFastFailComment(reason: string): string {
-  return `${PR_SCORE_MARKER}\n## 🔴 Ethos: build broken\n\n${reason}\n\nLLM review skipped to save cost — fix the build first.`;
+  return `${PR_SCORE_MARKER}\n## 🔴 Yolont: build broken\n\n${reason}\n\nLLM review skipped to save cost — fix the build first.`;
 }
 
 export function renderSecretsBlockedComment(findings: SecretFindingSummary[]): string {
@@ -143,7 +146,7 @@ export function renderSecretsBlockedComment(findings: SecretFindingSummary[]): s
   // find what tripped the scan.
   const list = findings.map((f) => `- \`${f.ruleId}\` in ${f.file}${f.line ? `:${f.line}` : ""}`).join("\n");
   return (
-    `${PR_SCORE_MARKER}\n## 🔴 Ethos: secrets detected\n\n` +
+    `${PR_SCORE_MARKER}\n## 🔴 Yolont: secrets detected\n\n` +
     `${findings.length} potential secret(s) found in this diff. The diff was never sent to the LLM.\n\n` +
     `${list}\n\n` +
     `This is a hard failure independent of the rubric's \`gate\` setting — remove the secret(s) and rotate them, then push again.`
@@ -158,16 +161,16 @@ export interface SecretFindingSummary {
 
 export function renderErrorComment(context: string, message: string): string {
   return (
-    `${PR_SCORE_MARKER}\n## ⚪ Ethos: error (${context})\n\n` +
+    `${PR_SCORE_MARKER}\n## ⚪ Yolont: error (${context})\n\n` +
     `${message}\n\nThis is a tooling failure, not a review — never treat this as a silent pass or fail on its own.`
   );
 }
 
 export function renderSecretsScanFailedComment(errorMessage: string): string {
   return (
-    `${PR_SCORE_MARKER}\n## 🔴 Ethos: secret scan could not run\n\n` +
+    `${PR_SCORE_MARKER}\n## 🔴 Yolont: secret scan could not run\n\n` +
     `gitleaks failed to run (\`${errorMessage}\`) — this is a tooling problem, **not** a confirmed secret. ` +
-    `The diff was not sent to the LLM out of caution. Check the Ethos image/runner setup and retry.`
+    `The diff was not sent to the LLM out of caution. Check the Yolont image/runner setup and retry.`
   );
 }
 

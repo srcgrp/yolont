@@ -30,7 +30,7 @@ export function forgeFor(hostOrUrl: string, typeHint?: ForgeType, env: NodeJS.Pr
   if (!type) throw new Error(`Unknown git host ${host} — pass a full MR/PR URL so its type can be detected.`);
 
   const token = forgeToken(host, type, env);
-  if (!token) throw new Error(`No token for ${host}. Save one with \`ethos config set-secret forge:${host}\`${host === "github.com" ? " (or set GITHUB_TOKEN)" : ""}.`);
+  if (!token) throw new Error(`No token for ${host}. Save one with \`yolont config set-secret forge:${host}\`${host === "github.com" ? " (or set GITHUB_TOKEN)" : ""}.`);
 
   if (!saved) {
     // Remember host→type only; tokens are never saved implicitly.
@@ -45,7 +45,7 @@ export function forgeFor(hostOrUrl: string, typeHint?: ForgeType, env: NodeJS.Pr
 /** The forge `<project-id> <mr-iid>` style commands use: config default, else CI_SERVER_URL. */
 export function defaultForgeHost(env: NodeJS.ProcessEnv = process.env): string {
   const host = loadConfig().defaultForge ?? (env.CI_SERVER_URL ? bareHost(env.CI_SERVER_URL) : undefined);
-  if (!host) throw new Error("No default git host — use an MR/PR URL, or run `ethos config import-env`.");
+  if (!host) throw new Error("No default git host — use an MR/PR URL, or run `yolont config import-env`.");
   return host;
 }
 

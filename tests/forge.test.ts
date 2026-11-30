@@ -64,6 +64,22 @@ describe("GitHubForge", () => {
     expect(calls[0]!.headers.Authorization).toBe("Bearer t");
   });
 
+  it("opens a memory PR once, then only updates its description", async () => {
+    let open: { number: number; html_url: string }[] = [];
+    const { fn, calls } = stubFetch([
+      ["GET /pulls", () => ({ json: open })],
+      ["POST /pulls", () => ((open = [{ number: 4, html_url: "https://github.com/t/mem/pull/4" }]), { json: open[0] })],
+      ["PATCH /pulls/4", () => ({ json: {} })],
+    ]);
+    const gh = new GitHubForge({ token: "t", fetch: fn });
+    const opts = { sourceBranch: "yolont/saeed-1a2b", targetBranch: "main", title: "Yolont memory: Saeed", description: "v1" };
+    expect(await gh.openOrUpdateChangeRequest("t/mem", opts)).toEqual({ url: "https://github.com/t/mem/pull/4", created: true });
+    expect(await gh.openOrUpdateChangeRequest("t/mem", { ...opts, description: "v2" })).toEqual({ url: "https://github.com/t/mem/pull/4", created: false });
+    expect(decodeURIComponent(calls[0]!.url)).toContain("head=t:yolont/saeed-1a2b&base=main");
+    expect(calls[1]!.body).toEqual({ title: "Yolont memory: Saeed", head: "yolont/saeed-1a2b", base: "main", body: "v1" });
+    expect(calls.at(-1)).toMatchObject({ method: "PATCH", body: { body: "v2" } });
+  });
+
   it("scopes the author search to one repo when asked", async () => {
     const { fn, calls } = stubFetch([["GET /search/issues", () => ({ json: { items: [] } })]]);
     await new GitHubForge({ token: "t", fetch: fn }).listAuthorMergeRequests("dev", 20, "o/r");

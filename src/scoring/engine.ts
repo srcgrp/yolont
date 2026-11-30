@@ -2,7 +2,7 @@ import type { VolumeScaling } from "../rubric/schema.js";
 import type { CategoryResult, Finding, FinalScoreResult, ScoredCategory, SeverityPenalties } from "./types.js";
 
 /**
- * The LLM's own `score` field is advisory only (PRD R-5) — the real category
+ * The LLM's own `score` field is advisory only — the real category
  * score is always recomputed here from findings + severity, so a model can
  * never freehand the number.
  */

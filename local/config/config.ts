@@ -27,6 +27,10 @@ const SourceSchema = z.object({
   name: z.string().regex(/^[a-z0-9][a-z0-9-]*$/),
   url: z.string().min(1),
   projects: z.array(z.string()).default([]),
+  /** Git host, kept only when the address has none (a local path). Projects on other hosts can't use it. */
+  host: z.string().optional(),
+  /** Sync on its own after each review and when the panel starts. */
+  autoSync: z.boolean().default(true),
 });
 
 const ConfigSchema = z.object({
@@ -35,29 +39,37 @@ const ConfigSchema = z.object({
   llmProfiles: z.array(LlmProfileSchema).default([]),
   defaultLlmProfile: z.string().optional(),
   jev: z.object({ model: z.string().optional(), threshold: z.number().min(0).max(1).optional(), disabled: z.boolean().optional() }).optional(),
-  /** Team sync (TEAM_SYNC.md): who you are in team data repos — your records folder. */
+  /** Memory repos: who you are in team data repos — your records folder. */
   member: z.object({ id: z.string().regex(/^[a-z0-9-]+$/), name: z.string() }).optional(),
   /** Team data repos. `projects` is YOUR list of what you share there ("host/path"): a project is
    * only ever exported when both this list and the repo's manifest name it. */
   sources: z.array(SourceSchema).optional(),
+  /** Wizard look: Nerd Font icons ("nerd") or plain text. Asked once. */
+  icons: z.enum(["nerd", "plain"]).optional(),
+  /** Save limit for conventions files (default 300 lines; they go into every review prompt). */
+  conventionsMaxLines: z.number().int().min(20).max(2000).optional(),
+  /** Change type (src/changeType.ts): off, label (named with the review) or steer (settled first, then type-specific checks). */
+  changeType: z.enum(["off", "label", "steer"]).optional(),
+  /** Projects ("host/path") you chose to keep on your own memory only, so the wizard doesn't ask again. */
+  localProjects: z.array(z.string()).optional(),
 });
 
-export type EthosConfig = z.infer<typeof ConfigSchema>;
+export type YolontConfig = z.infer<typeof ConfigSchema>;
 export type ForgeConfig = z.infer<typeof ForgeSchema>;
 export type LlmProfile = z.infer<typeof LlmProfileSchema>;
 export type SourceConfig = z.infer<typeof SourceSchema>;
 
 /** Never contains secrets — those go through secrets.ts, keyed `forge:<host>` / `llm:<name>` / `jev`. */
-export function loadConfig(path = CONFIG_PATH): EthosConfig {
+export function loadConfig(path = CONFIG_PATH): YolontConfig {
   if (!existsSync(path)) return ConfigSchema.parse({});
   const parsed = ConfigSchema.safeParse(yaml.load(readFileSync(path, "utf8")) ?? {});
   if (!parsed.success) throw new Error(`Invalid ${path}: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
   return parsed.data;
 }
 
-export function saveConfig(config: EthosConfig, path = CONFIG_PATH): void {
+export function saveConfig(config: YolontConfig, path = CONFIG_PATH): void {
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, `# Ethos config — no secrets here (see \`ethos config show\` for where they live).\n${yaml.dump(ConfigSchema.parse(config))}`);
+  writeFileSync(path, `# Yolont config — no secrets here (see \`yolont config show\` for where they live).\n${yaml.dump(ConfigSchema.parse(config))}`);
 }
 
 /** Any of these in the shell selects an LLM provider directly (createLlmProvider), bypassing profiles. */
@@ -70,7 +82,7 @@ export const forgeUrl = (f: ForgeConfig) => f.url ?? `https://${f.host}`;
  * the existing code reads, from config + secrets, **only where unset** — shell env and
  * CI variables always win. Returns the names it filled, for `config show`.
  */
-export function applyConfigToEnv(config: EthosConfig, env: NodeJS.ProcessEnv = process.env): string[] {
+export function applyConfigToEnv(config: YolontConfig, env: NodeJS.ProcessEnv = process.env): string[] {
   const filled: string[] = [];
   const put = (k: string, v: string | undefined) => {
     if (v !== undefined && v !== "" && !env[k]) {

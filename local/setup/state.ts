@@ -72,8 +72,8 @@ export async function testForge(forge: ForgeClient, project: ProjectRef): Promis
 
 /** Where to create a token, prefilled where the forge supports it. */
 export function tokenHelpUrl(type: "gitlab" | "github", host: string, baseUrl?: string): string {
-  if (type === "github") return `https://${host}/settings/tokens/new?scopes=repo&description=Ethos`;
-  return `${(baseUrl ?? `https://${host}`).replace(/\/$/, "")}/-/user_settings/personal_access_tokens?name=Ethos&scopes=api`;
+  if (type === "github") return `https://${host}/settings/tokens/new?scopes=repo&description=Yolont`;
+  return `${(baseUrl ?? `https://${host}`).replace(/\/$/, "")}/-/user_settings/personal_access_tokens?name=Yolont&scopes=api`;
 }
 
 /** Records host→type (and the token when given — only ever on an explicit save). First forge becomes the default. */
@@ -187,7 +187,7 @@ export function normalizeWeights(weights: Record<string, number>): Record<string
 /**
  * `null` = keep the built-in rubric (remembered, not re-asked). Otherwise writes the project's
  * own rubric.yml — the current rubric with new weights — to the user project dir, where
- * resolveProjectFiles picks it up. Commit it as .ethos/rubric.yml to share it with the team/CI.
+ * resolveProjectFiles picks it up. Commit it as .yolont/rubric.yml to share it with the team/CI.
  * ponytail: a copy, so later changes to the built-in rubric's other fields don't flow into it.
  */
 export function saveWeights(host: string, path: string, weights: Record<string, number> | null, threshold?: number): string | null {
@@ -202,7 +202,7 @@ export function saveWeights(host: string, path: string, weights: Record<string, 
   RubricSchema.parse(raw); // must still sum to 100 etc. — never write a rubric the loader rejects
   const out = join(projectSettingsDir(host, path), "rubric.yml");
   mkdirSync(projectSettingsDir(host, path), { recursive: true });
-  writeFileSync(out, `# Ethos rubric for ${host}/${path} — weights set by \`ethos setup\`. Copy to .ethos/rubric.yml in the repo to share it.\n${yaml.dump(raw)}`);
+  writeFileSync(out, `# Yolont rubric for ${host}/${path} — weights set by \`yolont setup\`. Copy to .yolont/rubric.yml in the repo to share it.\n${yaml.dump(raw)}`);
   writeSetupState(host, path, { weights: "custom" });
   return out;
 }
@@ -214,7 +214,7 @@ export function currentWeights(host: string, path: string): { weights: Record<st
     weights: Object.fromEntries(rubric.categories.map((c) => [c.name, c.weight])),
     threshold: rubric.threshold,
     rubricPath,
-    // Not the built-in and not ours: it's the repo's committed .ethos/rubric.yml, which wins.
+    // Not the built-in and not ours: it's the repo's committed .yolont/rubric.yml, which wins.
     fromRepo: rubricPath !== DEFAULT_RUBRIC_PATH && !rubricPath.startsWith(projectSettingsDir(host, path)),
   };
 }

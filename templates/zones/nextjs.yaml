@@ -1,4 +1,4 @@
-# Ethos zone template: Next.js (app/ or pages/ router).
+# Yolont zone template: Next.js (app/ or pages/ router).
 zones:
   - id: root-layout
     level: red

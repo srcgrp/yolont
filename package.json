@@ -1,7 +1,7 @@
 {
-  "name": "ethos",
+  "name": "yolont",
   "version": "0.1.0",
-  "description": "Ethos: LLM pull request reviewer for GitHub and GitLab. Guided setup, team conventions, sensitive zones, a 0-100 score and a local panel.",
+  "description": "Yolont: LLM pull request reviewer for GitHub and GitLab. Guided setup, team conventions, sensitive zones, a 0-100 score and a local panel.",
   "license": "FSL-1.1-ALv2",
   "type": "module",
   "engines": {
@@ -40,7 +40,7 @@
     "esbuild@0.28.2": true
   },
   "bin": {
-    "ethos": "dist/cli.js"
+    "yolont": "dist/cli.js"
   },
   "files": [
     "dist/cli.js",
@@ -52,7 +52,8 @@
     "action.yml",
     ".pr-reviewer/rubric.yml",
     "LICENSE.md",
-    "README.md"
+    "README.md",
+    "docs/"
   ],
   "keywords": [
     "code-review",

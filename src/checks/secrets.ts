@@ -30,7 +30,7 @@ interface GitleaksReportEntry {
 
 /** Runs gitleaks against the raw diff text. Never throws — a scan failure fails closed (treated as a hit). */
 export async function scanDiffForSecrets(diffText: string): Promise<SecretsScanResult> {
-  const dir = await mkdtemp(join(tmpdir(), "ethos-gitleaks-"));
+  const dir = await mkdtemp(join(tmpdir(), "yolont-gitleaks-"));
   const sourceFile = join(dir, "diff.patch");
   const reportFile = join(dir, "report.json");
 

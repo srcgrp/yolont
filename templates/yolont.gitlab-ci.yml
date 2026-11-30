@@ -1,0 +1,40 @@
+# Yolont MR review job for GitLab CI.
+#
+# Use it from any GitLab project:
+#
+#   include:
+#     - project: '<group>/yolont'      # where you host this repo and its image
+#       ref: main
+#       file: 'templates/yolont.gitlab-ci.yml'
+#
+# Required CI/CD variables (Settings > CI/CD > Variables, masked + protected):
+#   GITLAB_API_TOKEN   project/group access token with scope `api` (reads the MR, posts the comment)
+#   One LLM key:       ANTHROPIC_API_KEY, OPENCODE_ZEN_API_KEY, or OLLAMA_URL (self-hosted)
+#
+# Optional:
+#   YOLONT_IMAGE        image to run (default below; pin a tag for stable runs)
+#   RUBRIC_PATH        default .yolont/rubric.yml
+#   CONVENTIONS_PATH   default .yolont/conventions.md
+#   ZONES_PATH         default .yolont/zones.yaml
+#   YOLONT_CHANGE_TYPE  label (default) | steer (type-specific checks) | off
+#   ZONES_GRAPH_PATH   default .yolont/zones.graph.json
+#   MINIO_ENDPOINT, MINIO_ACCESS_KEY, MINIO_SECRET_KEY, MINIO_BUCKET
+#                      cache author history (without it Yolont rescans past MR comments)
+#
+# The .yolont/ files are read from the MR's own checkout, so an MR can change its own rubric.
+# Keep `allow_failure: true` (informational) unless you protect .yolont/ with CODEOWNERS.
+
+variables:
+  YOLONT_IMAGE: "${CI_REGISTRY}/<group>/yolont/yolont:latest"
+  YOLONT_GIT_DEPTH: "50"
+
+yolont:
+  stage: test
+  image: "$YOLONT_IMAGE"
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+  allow_failure: true # informational by default (rubric `gate:`); set false to gate merges
+  before_script:
+    - git fetch --depth="$YOLONT_GIT_DEPTH" origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+  script:
+    - node /opt/yolont/index.js

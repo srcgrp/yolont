@@ -81,7 +81,7 @@ export class GitHubForge implements ForgeClient {
         Authorization: `Bearer ${this.token}`,
         Accept: accept,
         "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "ethos",
+        "User-Agent": "yolont",
         ...(body !== undefined && { "Content-Type": "application/json" }),
       },
       body: body !== undefined ? JSON.stringify(body) : undefined,
@@ -169,7 +169,7 @@ export class GitHubForge implements ForgeClient {
       await this.json("POST", `/repos/${await this.repo(project)}/issues/${mrIid}/labels`, { labels: [PR_SCORE_LABEL] });
       return true;
     } catch (err) {
-      console.warn(`[ethos] could not add '${PR_SCORE_LABEL}' label: ${(err as Error).message}`);
+      console.warn(`[yolont] could not add '${PR_SCORE_LABEL}' label: ${(err as Error).message}`);
       return false;
     }
   }
@@ -319,6 +319,19 @@ export class GitHubForge implements ForgeClient {
       if (err instanceof GitHubError && err.status === 404) return null;
       throw err;
     }
+  }
+
+
+  async openOrUpdateChangeRequest(project: ProjectRef, opts: { sourceBranch: string; targetBranch: string; title: string; description: string }): Promise<{ url: string; created: boolean }> {
+    const repo = await this.repo(project);
+    const owner = repo.split("/")[0]!;
+    const open = await this.json<{ number: number; html_url: string }[]>("GET", `/repos/${repo}/pulls?state=open&head=${encodeURIComponent(`${owner}:${opts.sourceBranch}`)}&base=${encodeURIComponent(opts.targetBranch)}`);
+    if (open[0]) {
+      await this.json("PATCH", `/repos/${repo}/pulls/${open[0].number}`, { body: opts.description });
+      return { url: open[0].html_url, created: false };
+    }
+    const pr = await this.json<{ html_url: string }>("POST", `/repos/${repo}/pulls`, { title: opts.title, head: opts.sourceBranch, base: opts.targetBranch, body: opts.description });
+    return { url: pr.html_url, created: true };
   }
 }
 

@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { loadConfig } from "../config/config.js";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ForgeClient, ProjectRef } from "../../src/forge/types.js";
@@ -13,9 +14,14 @@ import { projectSettingsDir } from "../sync/source.js";
  * from a crawl of a local checkout or the forge API. Nothing leaves the machine before the exact
  * prompt passes a gitleaks scan.
  */
-export const CONVENTIONS_MAX_LINES = 100;
-/** Asked of the model, leaving room for edits under the hard cap. */
-const TARGET_LINES = 90;
+/**
+ * Save limit for a conventions file (they go into every review prompt: ~300 lines ≈ 3–4k
+ * tokens). `conventionsMaxLines` in config.yaml changes it. CI reads a repo's file at any length.
+ */
+export const DEFAULT_CONVENTIONS_MAX_LINES = 300;
+export const conventionsMaxLines = () => loadConfig().conventionsMaxLines ?? DEFAULT_CONVENTIONS_MAX_LINES;
+/** Asked of the model, leaving room for edits under the cap. */
+const targetLines = () => Math.floor(conventionsMaxLines() * 0.8);
 const MAX_FILE_CHARS = 6000;
 const MAX_TOTAL_CHARS = 60000;
 
@@ -163,7 +169,7 @@ const DENY = [
   /\.(png|jpe?g|gif|webp|ico|svg|bmp|tiff?|woff2?|ttf|otf|eot|pdf|zip|gz|tgz|bz2|7z|rar|jar|war|class|exe|dll|so|dylib|o|a|wasm|mp[34]|mov|avi|webm|wav|ogg|sqlite|db|bin|parquet)$/i,
 ];
 
-const INSTRUCTIONS = /^(\.ethos\/conventions\.md|AGENTS\.md|CLAUDE\.md|\.cursorrules|\.cursor\/rules\/.+|\.github\/copilot-instructions\.md|CONVENTIONS\.md|(docs\/)?(CONTRIBUTING|STYLEGUIDE|STYLE_GUIDE)[^/]*)$/i;
+const INSTRUCTIONS = /^(\.yolont\/conventions\.md|AGENTS\.md|CLAUDE\.md|\.cursorrules|\.cursor\/rules\/.+|\.github\/copilot-instructions\.md|CONVENTIONS\.md|(docs\/)?(CONTRIBUTING|STYLEGUIDE|STYLE_GUIDE)[^/]*)$/i;
 const README = /^README[^/]*$/i;
 const CONFIGS = /^(\.editorconfig|\.eslintrc[^/]*|eslint\.config\.[^/]+|\.prettierrc[^/]*|prettier\.config\.[^/]+|biome\.jsonc?|tsconfig\.json|\.golangci\.ya?ml|ruff\.toml|pyproject\.toml|setup\.cfg|\.rubocop\.yml|rustfmt\.toml|\.stylelintrc[^/]*|package\.json|go\.mod|Cargo\.toml|\.github\/pull_request_template\.md)$/i;
 const SOURCE = /\.(ts|tsx|js|jsx|mjs|vue|svelte|go|py|rs|rb|php|java|kt|cs|swift|scala)$/i;
@@ -254,13 +260,13 @@ export async function readSections(source: CrawlSource, picked: string[]): Promi
 /** The exact prompt sent, plus each file's 1-based line range in it (to map gitleaks hits back). */
 export function renderPrompt(project: string, stack: string[], tree: string, sections: Section[]): { prompt: string; ranges: { path: string; start: number; end: number }[] } {
   const example = readFileSync(DEFAULT_CONVENTIONS_PATH, "utf8");
-  const head = `You write the team conventions file for the code-review bot Ethos. The file is fed to an LLM reviewer that grades pull requests on "conventions" and "maintainability", so every rule must be checkable against a diff.
+  const head = `You write the team conventions file for the code-review bot Yolont. The file is fed to an LLM reviewer that grades pull requests on "conventions" and "maintainability", so every rule must be checkable against a diff.
 
 Project: ${project}
 Detected stack: ${stack.join(", ") || "unknown"}
 
 Rules for the file:
-- At most ${TARGET_LINES} lines of Markdown. Hard limit.
+- At most ${targetLines()} lines of Markdown (hard limit). Shorter is better: only rules a reviewer can check in a diff.
 - Only rules the evidence below supports: instruction files (AGENTS.md, CONTRIBUTING, …), lint/format configs, and patterns visible in the sampled code. Don't invent rules or restate generic advice ("write clean code").
 - Specific and example-driven: name real directories, helpers, naming patterns and test layout from this repo.
 - Where a tool enforces something (formatter, linter), say so in one line instead of listing its rules.
@@ -366,7 +372,8 @@ export const lineCount = (text: string) => (text.trimEnd() ? text.trimEnd().spli
 /** Writes the project's conventions.md (user dir, or its team data repo when shared). Over the cap is refused, never truncated. */
 export function saveConventions(host: string, path: string, text: string): string {
   const n = lineCount(text);
-  if (n > CONVENTIONS_MAX_LINES) throw new Error(`Conventions are ${n} lines; the limit is ${CONVENTIONS_MAX_LINES}.`);
+  const max = conventionsMaxLines();
+  if (n > max) throw new Error(`Conventions are ${n} lines; the limit is ${max} (conventionsMaxLines in config.yaml).`);
   const dir = projectSettingsDir(host, path);
   mkdirSync(dir, { recursive: true });
   const out = join(dir, "conventions.md");
@@ -374,7 +381,7 @@ export function saveConventions(host: string, path: string, text: string): strin
   return out;
 }
 
-/** Where this project's conventions come from now. `fromRepo`: the committed .ethos/ file, which shadows ours. */
+/** Where this project's conventions come from now. `fromRepo`: the committed .yolont/ file, which shadows ours. */
 export function currentConventions(host: string, path: string): { path: string | null; fromRepo: boolean } {
   const p = resolveProjectFiles(host, path).conventions;
   return { path: p, fromRepo: !!p && !p.startsWith(projectSettingsDir(host, path)) };

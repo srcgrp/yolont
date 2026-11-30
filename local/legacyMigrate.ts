@@ -7,7 +7,7 @@ import { DATA_DIR, DB_PATH, INSTALL_ROOT, SESSIONS_PATH, userProjectDir } from "
 const MARKER = join(DATA_DIR, ".legacy-migrated");
 
 /**
- * One-time copy of pre-Ethos state that lived in the install dir (local/data/, and per-project
+ * One-time copy of pre-Yolont state that lived in the install dir (local/data/, and per-project
  * conventions/<slug>.md + zones/<slug>.*) into the user dirs. Copies, never moves, so a failed
  * run loses nothing. The marker stops it re-copying a file the user later deleted on purpose.
  * `host` = the GitLab host the old data belongs to (old data had no host); without it only

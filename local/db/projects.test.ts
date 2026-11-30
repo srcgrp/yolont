@@ -19,8 +19,8 @@ describe("projects keyed by forge host", () => {
     expect(mr(a)).not.toBe(mr(b));
   });
 
-  it("migrates a pre-Ethos DB in place: id kept as forge id, host stamped once, no duplicate on next upsert", () => {
-    const path = join(mkdtempSync(join(tmpdir(), "ethos-db-")), "old.db");
+  it("migrates a pre-Yolont DB in place: id kept as forge id, host stamped once, no duplicate on next upsert", () => {
+    const path = join(mkdtempSync(join(tmpdir(), "yolont-db-")), "old.db");
     const old = new DatabaseSync(path);
     old.exec("CREATE TABLE projects (id INTEGER PRIMARY KEY, path_with_namespace TEXT NOT NULL, name TEXT NOT NULL); INSERT INTO projects VALUES (123, 'g/app', 'app');");
     old.close();

@@ -19,12 +19,13 @@ RUN apk add --no-cache git curl tar \
 
 # No WORKDIR/ENTRYPOINT here on purpose: GitLab CI's docker executor runs
 # `script:` from $CI_PROJECT_DIR regardless of the image's own workdir, and
-# Ethos needs to run with that dir as its cwd (git diff and .ethos/ live in
+# Yolont needs to run with that dir as its cwd (git diff and .yolont/ live in
 # the *target* repo being reviewed, not this image). The GitHub Action sets
 # its own entrypoint in action.yml.
-COPY --from=builder /build/dist/index.js /opt/ethos/index.js
-# Built-in defaults, used when the reviewed repo has no .ethos/ files.
-COPY .pr-reviewer/rubric.yml /opt/ethos/rubric.yml
-COPY conventions/default.md /opt/ethos/conventions.md
+COPY --from=builder /build/dist/index.js /opt/yolont/index.js
+# Built-in defaults, used when the reviewed repo has no .yolont/ files.
+COPY .pr-reviewer/rubric.yml /opt/yolont/rubric.yml
+COPY conventions/default.md /opt/yolont/conventions.md
 # Old path, kept for pipelines that still run `node /opt/pr-score/index.js`.
-RUN mkdir -p /opt/pr-score && ln -s /opt/ethos/index.js /opt/pr-score/index.js
+# Old paths (pr-score, then Ethos) keep working for pipelines that still use them.
+RUN mkdir -p /opt/pr-score /opt/ethos && ln -s /opt/yolont/index.js /opt/pr-score/index.js && ln -s /opt/yolont/index.js /opt/ethos/index.js

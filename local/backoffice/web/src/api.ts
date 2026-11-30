@@ -123,6 +123,8 @@ export interface ReviewSummary {
   source: string;
   final_score: number;
   scored_at: string;
+  /** feature, bugfix, refactor, … (null = not classified) */
+  change_type: string | null;
   correction_count: number;
 }
 
@@ -214,7 +216,7 @@ function accessToken(): string {
   const fromUrl = new URLSearchParams(location.search).get("token");
   if (fromUrl) {
     try {
-      sessionStorage.setItem("ethos-token", fromUrl);
+      sessionStorage.setItem("yolont-token", fromUrl);
     } catch {
       /* storage blocked: the in-memory copy below still works for this page load */
     }
@@ -222,7 +224,7 @@ function accessToken(): string {
     memToken = fromUrl;
   }
   try {
-    return memToken ?? sessionStorage.getItem("ethos-token") ?? "";
+    return memToken ?? sessionStorage.getItem("yolont-token") ?? "";
   } catch {
     return memToken ?? "";
   }
@@ -249,7 +251,7 @@ async function request<T>(url: string, method = "GET", body?: unknown): Promise<
   });
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
-    if (res.status === 401) window.dispatchEvent(new Event("ethos-unauthorized"));
+    if (res.status === 401) window.dispatchEvent(new Event("yolont-unauthorized"));
     throw new ApiError(typeof data.error === "string" ? data.error : `${url}: ${res.status}`, res.status, data);
   }
   return data as T;
@@ -345,6 +347,8 @@ export const setupApi = {
 
 export const api = {
   sources: () => request<{ name: string; url: string }[]>("/api/sources"),
+  syncStatus: () => request<{ name: string; toSend: number | null; waiting: number; last: { at: string; summary: string; error: boolean } | null }[]>("/api/sync"),
+  syncNow: () => sendJson<{ name: string; summary: string; error: string | null }[]>("/api/sync", "POST"),
   authors: () => getJson<AuthorSummary[]>("/api/authors"),
   authorDetail: (a: AuthorKey) => getJson<AuthorDetail>(`/api/authors/${encodeURIComponent(a.username)}?host=${encodeURIComponent(a.host)}`),
   insights: (author?: string) => getJson<InsightEntry[]>(`/api/insights${author ? `?author=${encodeURIComponent(author)}` : ""}`),

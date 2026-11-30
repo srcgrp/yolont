@@ -63,7 +63,7 @@ describe("computeFinalScore", () => {
     { name: "pr_hygiene", weight: 10, available: true, score: 100, findings: [] },
   ];
 
-  it("computes the weighted sum from the PRD example category scores (final=90, pass at threshold 80)", () => {
+  it("computes the weighted sum from a worked example's category scores (final=90, pass at threshold 80)", () => {
     // 100*.25 + 80*.15 + 70*.20 + 90*.15 + 100*.15 + 100*.10 = 89.5 -> rounds to 90
     const result = computeFinalScore(baseCategories, 80);
     expect(result.finalScore).toBe(90);

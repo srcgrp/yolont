@@ -46,7 +46,7 @@ export function buildAuthorHistorySummary(db: DatabaseSync, author: AuthorKey, p
 export const FLAGGED_DANGER_ZONE_ID = "flagged-danger";
 
 /**
- * Closes the zones memory loop for one project (see PERF_ZONES.md):
+ * Closes the zones memory loop for one project:
  * - files whose earlier findings a reviewer tagged `danger-zone` become a synthetic red
  *   zone, matched against this diff in code like any YAML zone — so it works even for a
  *   project with no zones file yet;

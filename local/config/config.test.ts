@@ -1,9 +1,9 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { applyConfigToEnv, loadConfig, reapplyConfigToEnv, saveConfig, type EthosConfig } from "./config.js";
+import { applyConfigToEnv, loadConfig, reapplyConfigToEnv, saveConfig, type YolontConfig } from "./config.js";
 import { importEnv } from "./importEnv.js";
 
-const empty = (): EthosConfig => loadConfig("/nonexistent/config.yaml");
+const empty = (): YolontConfig => loadConfig("/nonexistent/config.yaml");
 
 describe("importEnv", () => {
   it("maps forge + token, keeps LLM precedence order for the default, ignores per-run CI vars", () => {
@@ -37,7 +37,7 @@ describe("importEnv", () => {
 });
 
 describe("applyConfigToEnv", () => {
-  const config: EthosConfig = {
+  const config: YolontConfig = {
     forges: [{ host: "git.example.com", type: "gitlab" }],
     llmProfiles: [{ name: "zen", provider: "openai-compatible", model: "m", baseUrl: "https://gw.test/v1" }],
   };
@@ -51,7 +51,7 @@ describe("applyConfigToEnv", () => {
   });
 
   it("round-trips through config.yaml", () => {
-    const path = `${process.env.ETHOS_CONFIG_DIR}/rt.yaml`;
+    const path = `${process.env.YOLONT_CONFIG_DIR}/rt.yaml`;
     saveConfig(config, path);
     expect(readFileSync(path, "utf8")).not.toMatch(/key|token/i);
     expect(loadConfig(path)).toEqual(config);
@@ -59,9 +59,9 @@ describe("applyConfigToEnv", () => {
 });
 
 describe("secrets file fallback", () => {
-  it("encrypts with ETHOS_PASSPHRASE, refuses without it, and stays 0600", async () => {
-    vi.stubEnv("ETHOS_NO_KEYCHAIN", "1");
-    vi.stubEnv("ETHOS_PASSPHRASE", "correct horse");
+  it("encrypts with YOLONT_PASSPHRASE, refuses without it, and stays 0600", async () => {
+    vi.stubEnv("YOLONT_NO_KEYCHAIN", "1");
+    vi.stubEnv("YOLONT_PASSPHRASE", "correct horse");
     vi.resetModules();
     const s = await import("./secrets.js");
     s.setSecret("forge:h", "glpat-secret");
@@ -71,8 +71,8 @@ describe("secrets file fallback", () => {
     const { statSync } = await import("node:fs");
     if (process.platform !== "win32") expect(statSync(s.CREDENTIALS_PATH).mode & 0o777).toBe(0o600);
 
-    vi.stubEnv("ETHOS_PASSPHRASE", "wrong");
-    expect(() => s.getSecret("forge:h")).toThrow(/wrong ETHOS_PASSPHRASE/);
+    vi.stubEnv("YOLONT_PASSPHRASE", "wrong");
+    expect(() => s.getSecret("forge:h")).toThrow(/wrong YOLONT_PASSPHRASE/);
     (await import("node:fs")).rmSync(s.CREDENTIALS_PATH); // later tests read secrets without a passphrase
     vi.unstubAllEnvs();
   });

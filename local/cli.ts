@@ -20,14 +20,14 @@ import { applyConfigToEnv, CONFIG_PATH, forgeUrl, loadConfig, saveConfig } from 
 import { importEnv } from "./config/importEnv.js";
 import { CREDENTIALS_PATH, deleteSecret, getSecret, maskSecret, secretBackend, setSecret } from "./config/secrets.js";
 import { migrateLegacyState } from "./legacyMigrate.js";
-import { addSource, displayUrl, getSource, pullSource, shareProject, sourceDir, syncSource } from "./sync/source.js";
+import { addSource, describeRun, displayUrl, getSource, keepLocal, pendingToSend, removeSource, reviewMode, shareProject, sourceDir, sourceFor, sourceHost, sourcesForHost, stopUsing, syncAll } from "./sync/source.js";
 import { parseGitAddress } from "../src/forge/index.js";
 import { bareHost } from "./paths.js";
 import { buildZoneGraph } from "./zones/graph.js";
 import { loadZones, renderZonesMermaid } from "../src/zones/zones.js";
 
-// Precedence: shell env > ~/.config/ethos (config.yaml + secrets). An old .env is moved in
-// once with `ethos config import-env <path>`.
+// Precedence: shell env > ~/.config/yolont (config.yaml + secrets). An old .env is moved in
+// once with `yolont config import-env <path>`.
 
 /** `<MR/PR URL>` or legacy `<project-id> <mr-iid>` (on the default forge). */
 function changeArgs(positionals: string[], usage: string): { forge: ForgeClient; project: ProjectRef; mrIid: number } {
@@ -45,12 +45,12 @@ function projectArg(arg: string | undefined, host: string | undefined, usage: st
   return { forge: forgeFor(host ?? defaultForgeHost()), project: /^\d+$/.test(arg) ? Number(arg) : arg };
 }
 
-/** `ethos config …` — inspect and fill ~/.config/ethos. The setup wizard (Phase 2) builds on this. */
+/** `yolont config …` — inspect and fill ~/.config/yolont. The setup wizard (Phase 2) builds on this. */
 async function runConfigCommand(args: string[]): Promise<void> {
   const [sub, arg] = args;
   const config = loadConfig();
   if (sub === "import-env") {
-    if (!arg) throw new Error("Usage: ethos config import-env <path to .env>");
+    if (!arg) throw new Error("Usage: yolont config import-env <path to .env>");
     const path = resolve(arg);
     if (!existsSync(path)) throw new Error(`No env file at ${path}`);
     const { config: next, secrets, skipped } = importEnv(parseEnv(readFileSync(path, "utf8")), config);
@@ -58,11 +58,11 @@ async function runConfigCommand(args: string[]): Promise<void> {
     saveConfig(next);
     console.log(`Wrote ${CONFIG_PATH}; ${Object.keys(secrets).length} secret(s) saved to ${secretBackend()}.`);
     for (const s of skipped) console.log(`  skipped: ${s}`);
-    console.log(`Secrets are now in ${secretBackend()}: delete ${path} once \`ethos config show\` looks right.`);
+    console.log(`Secrets are now in ${secretBackend()}: delete ${path} once \`yolont config show\` looks right.`);
     return;
   }
   if (sub === "set-secret" || sub === "delete-secret") {
-    if (!arg) throw new Error(`Usage: ethos config ${sub} <forge:<host> | llm:<profile> | jev>`);
+    if (!arg) throw new Error(`Usage: yolont config ${sub} <forge:<host> | llm:<profile> | jev>`);
     if (sub === "delete-secret") {
       deleteSecret(arg);
       console.log(`Deleted ${arg}.`);
@@ -74,7 +74,7 @@ async function runConfigCommand(args: string[]): Promise<void> {
     console.log(`Saved ${arg} to ${secretBackend()}.`);
     return;
   }
-  if (sub && sub !== "show") throw new Error("Usage: ethos config [show | import-env <path> | set-secret <name> | delete-secret <name>]");
+  if (sub && sub !== "show") throw new Error("Usage: yolont config [show | import-env <path> | set-secret <name> | delete-secret <name>]");
 
   console.log(`Config:  ${CONFIG_PATH}${existsSync(CONFIG_PATH) ? "" : " (not created yet)"}`);
   console.log(`Secrets: ${secretBackend()}${secretBackend() === "keychain" ? "" : ` — ${CREDENTIALS_PATH}`}`);
@@ -91,20 +91,20 @@ async function main(): Promise<void> {
   if (command === "config") return runConfigCommand(rest);
   applyConfigToEnv(loadConfig());
   // ponytail: legacy data has no host, so it's assumed to belong to CI_SERVER_URL; drop with the DB host migration.
-  // Only into the default dirs: a sandbox (ETHOS_CONFIG_DIR / ETHOS_DATA_DIR, e.g. a fresh-setup
+  // Only into the default dirs: a sandbox (YOLONT_CONFIG_DIR / YOLONT_DATA_DIR, e.g. a fresh-setup
   // test) must never get a copy of the old install-dir DB — it holds colleagues' review data.
-  const sandboxed = !!(process.env.ETHOS_CONFIG_DIR || process.env.ETHOS_DATA_DIR);
+  const sandboxed = !!(process.env.YOLONT_CONFIG_DIR || process.env.YOLONT_DATA_DIR);
   const migrated = sandboxed ? [] : migrateLegacyState(process.env.CI_SERVER_URL);
-  if (migrated.length > 0) console.error(`[ethos] copied pre-Ethos data to the user dirs:\n${migrated.map((p) => `  ${p}`).join("\n")}`);
+  if (migrated.length > 0) console.error(`[yolont] copied pre-Yolont data to the user dirs:\n${migrated.map((p) => `  ${p}`).join("\n")}`);
   // Must run before any upsertProject: a host-less legacy row never conflicts (NULL), so it'd be duplicated.
   if (process.env.CI_SERVER_URL) {
     const db = openDb();
     const stamped = stampLegacyProjectHost(db, process.env.CI_SERVER_URL);
     db.close();
-    if (stamped > 0) console.error(`[ethos] ${stamped} pre-Ethos project(s) assigned to ${process.env.CI_SERVER_URL}.`);
+    if (stamped > 0) console.error(`[yolont] ${stamped} pre-Yolont project(s) assigned to ${process.env.CI_SERVER_URL}.`);
   }
 
-  // Bare `ethos` in a terminal: ask for whatever setup is missing, then pick a PR to review.
+  // Bare `yolont` in a terminal: ask for whatever setup is missing, then pick a PR to review.
   if (!command && process.stdin.isTTY) return runSetup({ review: true });
 
   switch (command) {
@@ -121,7 +121,7 @@ async function main(): Promise<void> {
     case "conventions": {
       const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { repo: { type: "string" } } });
       const action = positionals[0];
-      if (action !== "generate" && action !== "edit") throw new Error("Usage: ethos conventions generate|edit [<git address | MR/PR URL>] [--repo <checkout>]");
+      if (action !== "generate" && action !== "edit") throw new Error("Usage: yolont conventions generate|edit [<git address | MR/PR URL>] [--repo <checkout>]");
       if (!process.stdin.isTTY) throw new Error("conventions is interactive — run it in a terminal.");
       await runSetup({ address: positionals[1], steps: ["conventions"], conventions: action, repo: values.repo && resolve(values.repo) });
       return;
@@ -139,7 +139,7 @@ async function main(): Promise<void> {
         },
       });
       await runBackfill({
-        ...projectArg(positionals[0], values.host, "ethos backfill <project-id | group/project> [--host h] [--max-mrs 1000] [--with-llm] [--zones]"),
+        ...projectArg(positionals[0], values.host, "yolont backfill <project-id | group/project> [--host h] [--max-mrs 1000] [--with-llm] [--zones]"),
         maxMrs: Number(values["max-mrs"]),
         withLlm: Boolean(values["with-llm"]),
         zones: Boolean(values.zones),
@@ -156,13 +156,13 @@ async function main(): Promise<void> {
           focus: { type: "string" },
         },
       });
-      // No target: same as bare `ethos` — setup check, then the open-PR picker.
+      // No target: same as bare `yolont` — setup check, then the open-PR picker.
       if (positionals.length === 0) {
-        if (!process.stdin.isTTY) throw new Error('Usage: ethos review <MR/PR URL> | <project-id> <mr-iid> [--pipeline-id N] [--focus "..."]');
+        if (!process.stdin.isTTY) throw new Error('Usage: yolont review <MR/PR URL> | <project-id> <mr-iid> [--pipeline-id N] [--focus "..."]');
         return runSetup({ review: true });
       }
       await runInteractiveReview({
-        ...changeArgs(positionals, 'ethos review <MR/PR URL> | <project-id> <mr-iid> [--pipeline-id N] [--focus "..."]'),
+        ...changeArgs(positionals, 'yolont review <MR/PR URL> | <project-id> <mr-iid> [--pipeline-id N] [--focus "..."]'),
         pipelineId: values["pipeline-id"] ? Number(values["pipeline-id"]) : undefined,
         reviewerFocus: values.focus,
       });
@@ -171,7 +171,7 @@ async function main(): Promise<void> {
 
     case "sync-replies": {
       const { positionals } = parseArgs({ args: rest, allowPositionals: true, options: {} });
-      await runSyncReplies(changeArgs(positionals, "ethos sync-replies <MR/PR URL> | <project-id> <mr-iid>"));
+      await runSyncReplies(changeArgs(positionals, "yolont sync-replies <MR/PR URL> | <project-id> <mr-iid>"));
       return;
     }
 
@@ -185,7 +185,7 @@ async function main(): Promise<void> {
         },
       });
       const db = openDb();
-      // --project is the forge's project id (as everywhere on the CLI); memory is keyed by Ethos's own id.
+      // --project is the forge's project id (as everywhere on the CLI); memory is keyed by Yolont's own id.
       const projectId = values.project ? findProjectId(db, values.host ?? defaultForgeHost(), values.project) : undefined;
       if (values.project && projectId === undefined) throw new Error(`Project ${values.project} isn't in the DB yet — review or backfill it first.`);
       const author = values.author ? { host: bareHost(values.host ?? defaultForgeHost()), username: values.author } : undefined;
@@ -217,11 +217,11 @@ async function main(): Promise<void> {
       const graphMode = positionals[0] === "graph";
       const projectPath = graphMode ? positionals[1] : positionals[0];
       if (!projectPath || (graphMode && !values.repo)) {
-        throw new Error("Usage: ethos zones <group/project> | ethos zones graph <group/project> --repo <checkout>");
+        throw new Error("Usage: yolont zones <group/project> | yolont zones graph <group/project> --repo <checkout>");
       }
       const files = resolveProjectFiles(values.host ?? defaultForgeHost(), projectPath);
       const zones = files.zones ? loadZones(files.zones) : null;
-      if (!zones) throw new Error(`No zones.yaml in .ethos/ or ${files.dir}`);
+      if (!zones) throw new Error(`No zones.yaml in .yolont/ or ${files.dir}`);
       if (!graphMode) {
         console.log(renderZonesMermaid(zones));
         return;
@@ -232,34 +232,76 @@ async function main(): Promise<void> {
       const out = join(files.dir, "zones.graph.json");
       writeFileSync(out, `${JSON.stringify(graph, null, 2)}\n`);
       for (const [id, files] of Object.entries(graph.reachable)) console.log(`  ${id}: ${files.length} file(s) reachable via import`);
-      console.log(`[zones] wrote ${out}${graph.sha ? ` (@ ${graph.sha.slice(0, 8)})` : ""} — for CI, commit it to the target repo as .ethos/zones.graph.json`);
+      console.log(`[zones] wrote ${out}${graph.sha ? ` (@ ${graph.sha.slice(0, 8)})` : ""} — for CI, commit it to the target repo as .yolont/zones.graph.json`);
       return;
     }
 
     case "source": {
-      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { source: { type: "string" }, name: { type: "string" } } });
+      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { source: { type: "string" }, name: { type: "string" }, host: { type: "string" }, force: { type: "boolean", default: false } } });
       const [action, a, b] = positionals;
+      const addressOf = (raw: string) => {
+        const address = parseGitAddress(raw, loadConfig().forges.filter((f) => f.type === "gitlab" && f.url).map(forgeUrl));
+        if (!address) throw new Error(`Not a git address: ${raw}`);
+        return address;
+      };
       if (action === "add" && a && b) {
-        const source = await addSource(a, b, values.name);
-        console.log(`Connected '${source.name}' (${sourceDir(source.name)}). Share a project with: ethos source share <git address>`);
+        const source = await addSource(a, b, values.name, values.host);
+        console.log(`Connected memory repo '${source.name}' (${sourceDir(source.name)}). Use it for a project with: yolont source use <git address> --source ${source.name}`);
         return;
       }
-      if (action === "share" && a) {
-        const address = parseGitAddress(a, loadConfig().forges.filter((f) => f.type === "gitlab" && f.url).map(forgeUrl));
-        if (!address) throw new Error(`Not a git address: ${a}`);
-        const source = getSource(values.source);
-        const { copied, kept } = await shareProject(source.name, address.host, address.projectPath);
-        console.log(`${address.host}/${address.projectPath} is shared through '${source.name}'.${copied.length ? ` Moved in: ${copied.join(", ")}.` : ""}${kept.length ? ` The team's ${kept.join(", ")} kept (yours stays in the user dir).` : ""} Run \`ethos sync\` to send.`);
+      if ((action === "use" || action === "share") && a) {
+        const address = addressOf(a);
+        // Pick by name, or the only repo on the project's host: never one from another host.
+        const onHost = sourcesForHost(address.host);
+        if (!values.source && onHost.length !== 1) throw new Error(onHost.length ? `Several memory repos on ${address.host} (${onHost.map((s) => s.name).join(", ")}): pick one with --source <name>.` : `No memory repo on ${address.host} yet: yolont source add <name> <git-url>.`);
+        const source = values.source ? getSource(values.source) : onHost[0]!;
+        const db = openDb();
+        try {
+          const current = sourceFor(address.host, address.projectPath);
+          if (current?.name === source.name) {
+            console.log(`${address.host}/${address.projectPath} already uses '${source.name}'.`);
+            return;
+          }
+          if (current) stopUsing(db, address.host, address.projectPath);
+          const { copied, kept } = await shareProject(source.name, address.host, address.projectPath);
+          console.log(`${address.host}/${address.projectPath} now uses memory repo '${source.name}'${current ? ` (was '${current.name}')` : ""}.${copied.length ? ` Moved in: ${copied.join(", ")}.` : ""}${kept.length ? ` The repo's ${kept.join(", ")} kept (yours stays in the user dir).` : ""} Run \`yolont sync\` to get and send.`);
+        } finally {
+          db.close();
+        }
+        return;
+      }
+      if (action === "stop" && a) {
+        const address = addressOf(a);
+        const db = openDb();
+        try {
+          const was = stopUsing(db, address.host, address.projectPath);
+          keepLocal(address.host, address.projectPath);
+          console.log(was ? `${address.host}/${address.projectPath} no longer uses '${was}'; only your own memory from now on.` : "That project doesn't use a memory repo.");
+        } finally {
+          db.close();
+        }
+        return;
+      }
+      if (action === "rm" && a) {
+        const db = openDb();
+        try {
+          const unsent = await pendingToSend(db, getSource(a)).catch(() => 0);
+          if (unsent && !values.force) throw new Error(`'${a}' has ${unsent} change(s) of yours that were never sent; run \`yolont sync --source ${a}\` first, or pass --force to drop them.`);
+          removeSource(db, a);
+          console.log(`Removed memory repo '${a}' from this machine (its local copy and what came from it). The repo itself is untouched.`);
+        } finally {
+          db.close();
+        }
         return;
       }
       if (action === "ls" || !action) {
         const config = loadConfig();
-        if (!config.sources?.length) console.log("No team data repos. Add one: ethos source add <name> <git-url>");
-        for (const src of config.sources ?? []) console.log(`${src.name}  ${displayUrl(src.url)}\n  you share: ${src.projects.join(", ") || "(nothing yet)"}`);
+        if (!config.sources?.length) console.log("No memory repos. Add one: yolont source add <name> <git-url>");
+        for (const src of config.sources ?? []) console.log(`${src.name}  ${displayUrl(src.url)}  (${sourceHost(src) ?? "?"}${reviewMode(sourceDir(src.name)) ? ", merge requests" : ", direct push"})\n  used by: ${src.projects.map((p) => (p.split("/")[0] === sourceHost(src) ? p : `${p} (ignored: not on ${sourceHost(src) ?? "its host"})`)).join(", ") || "(nothing yet)"}`);
         if (config.member) console.log(`\nYou are '${config.member.name}' (records folder ${config.member.id}).`);
         return;
       }
-      throw new Error("Usage: ethos source add <name> <git-url> [--name <your name>] | ethos source share <git address> [--source <name>] | ethos source ls");
+      throw new Error("Usage: yolont source add <name> <git-url> [--name <your name>] [--host <git host>] | yolont source use <git address> [--source <name>] | yolont source stop <git address> | yolont source rm <name> [--force] | yolont source ls");
     }
 
     case "sync": {
@@ -270,15 +312,10 @@ async function main(): Promise<void> {
       const db = openDb();
       let failed = 0;
       try {
-        for (const source of sources) {
-          try {
-            const r: Awaited<ReturnType<typeof pullSource>> & { sent?: number; deletedShared?: number } = values.pull ? await pullSource(db, source) : await syncSource(db, source);
-            console.log(`[sync] ${source.name}: got ${r.imported}, removed ${r.removed}, restored ${r.restored}${r.sent !== undefined ? `, sent ${r.sent}, deleted ${r.deletedShared}` : ""}`);
-            for (const f of r.rejected) console.warn(`[sync] skipped (doesn't belong there): ${f}`);
-          } catch (err) {
-            failed++;
-            console.error(`[sync] ${source.name}: ${(err as Error).message}`);
-          }
+        for (const run of await syncAll(db, values.pull ? "pull" : "sync", sources)) {
+          if (run.error) failed++;
+          (run.error ? console.error : console.log)(`[sync] ${describeRun(run)}`);
+          for (const f of run.result?.rejected ?? []) console.warn(`[sync] skipped (doesn't belong there): ${f}`);
         }
       } finally {
         db.close();
@@ -290,22 +327,23 @@ async function main(): Promise<void> {
     default:
       console.log(
         [
-          "Ethos — usage:",
-          "  ethos   (no args)   guided: set up whatever is missing, then pick an open MR/PR to review",
-          "  ethos conventions generate|edit [<git address | MR/PR URL>] [--repo <checkout>]   (LLM drafts from the repo; you approve/edit; max 100 lines)",
-          "  ethos setup [<git address | MR/PR URL>] [--step forge|llm|conventions|zones|weights]   (re-run setup; every step shows the saved value first)",
-          "  ethos review <MR/PR URL> [--pipeline-id N] [--focus \"...\"]   (or <project-id> <mr-iid> on the default host)",
-          "  ethos sync-replies <MR/PR URL>   (or <project-id> <mr-iid>)",
-          "  ethos backfill <project-id | group/project> [--host h] [--max-mrs 1000] [--with-llm] [--zones]   (--zones: match MRs to the project's zones.yaml, no LLM)",
-          "  ethos distill [--author <username>] [--project <project-id>] [--host h]",
-          "  ethos panel [--port 4173]   (alias: dashboard; prints a URL with a per-start access token)",
-          "  ethos zones generate|edit [<git address | MR/PR URL>] [--repo <checkout>]   (draft zones from the stack's template; edit / skip)",
-          "  ethos zones <group/project> [--host h]   (print the project's zone map as Mermaid)",
-          "  ethos zones graph <group/project> --repo <checkout> [--host h]   (write zones.graph.json: files red zones import)",
-          "  ethos config [show | import-env <path> | set-secret <name> | delete-secret <name>]",
-          "  ethos source add <name> <git-url> [--name <your name>]   (connect a team data repo: shared reviews, memory, conventions, zones)",
-          "  ethos source share <git address> [--source <name>]   (share one project's data through it; --source needed once you have several)   ·   ethos source ls",
-          "  ethos sync [--pull] [--source <name>]   (send your records and get the team's, every repo unless --source; --pull only gets)",
+          "Yolont — usage:",
+          "  yolont   (no args)   guided: set up whatever is missing, then pick an open MR/PR to review",
+          "  yolont conventions generate|edit [<git address | MR/PR URL>] [--repo <checkout>]   (LLM drafts from the repo; you approve/edit; max 300 lines, conventionsMaxLines in config.yaml)",
+          "  yolont setup [<git address | MR/PR URL>] [--step forge|llm|conventions|zones|weights]   (re-run setup; every step shows the saved value first)",
+          "  yolont review <MR/PR URL> [--pipeline-id N] [--focus \"...\"]   (or <project-id> <mr-iid> on the default host)",
+          "  yolont sync-replies <MR/PR URL>   (or <project-id> <mr-iid>)",
+          "  yolont backfill <project-id | group/project> [--host h] [--max-mrs 1000] [--with-llm] [--zones]   (--zones: match MRs to the project's zones.yaml, no LLM)",
+          "  yolont distill [--author <username>] [--project <project-id>] [--host h]",
+          "  yolont panel [--port 4173]   (alias: dashboard; prints a URL with a per-start access token)",
+          "  yolont zones generate|edit [<git address | MR/PR URL>] [--repo <checkout>]   (draft zones from the stack's template; edit / skip)",
+          "  yolont zones <group/project> [--host h]   (print the project's zone map as Mermaid)",
+          "  yolont zones graph <group/project> --repo <checkout> [--host h]   (write zones.graph.json: files red zones import)",
+          "  yolont config [show | import-env <path> | set-secret <name> | delete-secret <name>]",
+          "  yolont source add <name> <git-url> [--name <your name>] [--host <git host>]   (connect a memory repo: shared reviews, memory, conventions, zones)",
+          "  yolont source use <git address> [--source <name>]   (a project uses one memory repo, on its own git host; switches if it had another)",
+          "  yolont source stop <git address>   ·   yolont source rm <name> [--force]   ·   yolont source ls",
+          "  yolont sync [--pull] [--source <name>]   (send your records and get the team's, every repo unless --source; --pull only gets)",
           "",
           `Git host, token and LLM come from ${CONFIG_PATH} + the OS keychain (shell env overrides).`,
         ].join("\n"),
@@ -315,6 +353,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
-  console.error(`[ethos] ${(err as Error).message}`);
+  console.error(`[yolont] ${(err as Error).message}`);
   process.exitCode = 1;
 });

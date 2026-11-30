@@ -1,7 +1,7 @@
 {
-  "name": "ethos-local",
+  "name": "yolont-local",
   "version": "0.1.0",
-  "description": "Local Ethos tooling: mining, interactive review, memory distillation, backoffice. Never bundled into the CI artifact (see ../src).",
+  "description": "Local Yolont tooling: mining, interactive review, memory distillation, backoffice. Never bundled into the CI artifact (see ../src).",
   "private": true,
   "license": "FSL-1.1-ALv2",
   "type": "module",

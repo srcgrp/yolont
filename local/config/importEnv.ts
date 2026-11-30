@@ -1,20 +1,20 @@
-import type { EthosConfig, LlmProfile } from "./config.js";
+import type { YolontConfig, LlmProfile } from "./config.js";
 
 export interface EnvImport {
-  config: EthosConfig;
+  config: YolontConfig;
   /** secret name -> value, to hand to setSecret. */
   secrets: Record<string, string>;
   skipped: string[];
 }
 
 /**
- * Maps a pre-Ethos .env onto config + secrets, merged into `base` (same host/profile name
+ * Maps a pre-Yolont .env onto config + secrets, merged into `base` (same host/profile name
  * replaces). Per-run CI vars (CI_PROJECT_ID, CI_MERGE_REQUEST_IID, …) are not config and are
  * ignored. Profiles are added in createLlmProvider's precedence order, and the first one
  * becomes the default, so the provider that ran before the import still runs after it.
  */
-export function importEnv(env: Record<string, string | undefined>, base: EthosConfig): EnvImport {
-  const config: EthosConfig = structuredClone(base);
+export function importEnv(env: Record<string, string | undefined>, base: YolontConfig): EnvImport {
+  const config: YolontConfig = structuredClone(base);
   const secrets: Record<string, string> = {};
   const skipped: string[] = [];
   const val = (k: string) => (env[k]?.trim() ? env[k]!.trim() : undefined);

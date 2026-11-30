@@ -1,4 +1,4 @@
-# Ethos zone template: React single-page app.
+# Yolont zone template: React single-page app.
 zones:
   - id: bootstrap
     level: red

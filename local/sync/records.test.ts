@@ -1,4 +1,4 @@
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -24,7 +24,7 @@ function review(db: DatabaseSync, at: string, host = "git.corp.io", path = "g/ap
 const finalScore = (db: DatabaseSync) => (db.prepare(`SELECT final_score FROM scores`).get() as { final_score: number } | undefined)?.final_score;
 
 function team() {
-  const dir = mkdtempSync(join(tmpdir(), "ethos-src-"));
+  const dir = mkdtempSync(join(tmpdir(), "yolont-src-"));
   const scope = (member: string, projects = [WORK]): SyncScope => ({ dir, name: "acme", member, projects: new Set(projects) });
   return { dir, scope, a: openDb(":memory:"), b: openDb(":memory:") };
 }
@@ -33,9 +33,11 @@ describe("team sync records", () => {
   it("A shares a review, B sees it; B's correction changes A's total", () => {
     const { a, b, scope } = team();
     const mrA = review(a, "2026-11-01T00:00:00.000Z");
+    a.exec(`UPDATE scores SET change_type = 'refactor'`);
     expect(exportRecords(a, scope("ma")).written).toHaveLength(1);
     expect(importRecords(b, scope("mb"))).toMatchObject({ imported: 1, rejected: [] });
     expect(finalScore(b)).toBe(50);
+    expect(b.prepare(`SELECT change_type FROM scores`).get()).toEqual({ change_type: "refactor" });
     expect(listFindingsForMr(b, (b.prepare(`SELECT id FROM merge_requests`).get() as { id: number }).id)).toHaveLength(1);
 
     const mrB = (b.prepare(`SELECT id FROM merge_requests`).get() as { id: number }).id;
@@ -84,6 +86,15 @@ describe("team sync records", () => {
     // Still the member's own: nothing to rewrite, nothing deleted.
     expect(exportRecords(fresh, scope("ma"))).toEqual({ written: [], deleted: [] });
     expect(readdirSync(join(sourceProjectDir(dir, WORK), "records", "ma"))).toHaveLength(1);
+  });
+
+  it("an untyped review's file has no changeType key, so old files aren't rewritten", () => {
+    const { a, scope, dir } = team();
+    review(a, "2026-11-01T00:00:00.000Z");
+    exportRecords(a, scope("ma"));
+    const [file] = readdirSync(join(sourceProjectDir(dir, WORK), "records", "ma"));
+    expect(readFileSync(join(sourceProjectDir(dir, WORK), "records", "ma", file!), "utf8")).not.toContain("changeType");
+    expect(exportRecords(a, scope("ma")).written).toEqual([]);
   });
 
   it("never exports a project that isn't bound, even if the team manifest lists it", () => {

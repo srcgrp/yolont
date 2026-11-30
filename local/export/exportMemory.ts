@@ -20,7 +20,7 @@ import type { AuthorHistory, AuthorHistoryRecord } from "../../src/history/types
  *   2. `listInsights(db, { host, username })` → attach as `insights` on the most recent record only
  *      (a snapshot of current understanding, not duplicated across every record).
  *   3. Return `{ author, records }`, capped to HISTORY_CAP like the CI path does.
- *   4. Caller (a future `local ethos export` command) PUTs the JSON to MinIO directly,
+ *   4. Caller (a future `local yolont export` command) PUTs the JSON to MinIO directly,
  *      reusing src/history/minioStore.ts's MinioHistoryStore.
  */
 export function exportAuthorHistory(_db: DatabaseSync, _authorUsername: string): AuthorHistory {

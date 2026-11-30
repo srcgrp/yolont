@@ -7,7 +7,7 @@ import { computeReachable, type Zone, type ZoneGraph } from "../../src/zones/zon
 const CODE_FILE = /\.[cm]?[jt]sx?$/;
 
 /**
- * Offline step (PERF_ZONES.md phase 4): needs a checkout of the *target* project, which
+ * Offline step: needs a checkout of the *target* project, which
  * review time doesn't have locally — so it's run once by hand and written next to the
  * YAML. madge stays a local-only dependency; CI just reads the JSON it produced.
  */

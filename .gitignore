@@ -7,4 +7,13 @@ junit.xml
 # local/ — data-gathering tooling, never part of the CI artifact
 local/data/
 local/backoffice/web/dist/
-ethos-*.tgz
+yolont-*.tgz
+
+# Personal plans and notes: kept on this machine, never committed.
+PRD*.md
+OPEN_SOURCE.md
+TEAM_SYNC.md
+PERF_ZONES.md
+DESIGN.md
+/plans/
+*.local.md

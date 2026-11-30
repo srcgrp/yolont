@@ -1,12 +1,14 @@
-# Ethos
+# Yolont
 
-LLM pull request reviewer for **GitHub and GitLab**. Ethos reviews an MR/PR against your
+LLM pull request reviewer for **GitHub and GitLab**. Yolont reviews an MR/PR against your
 team's conventions and sensitive code zones, gives it a 0–100 score, and posts one comment.
 It's informational by default: it posts a score and blocks nothing unless you turn gating on.
 
+📖 **[The full guide](docs/GUIDE.md)**: every feature, every command, and why it's called Yolont.
+
 Two ways to run it:
 
-- **On your machine:** the `ethos` CLI. A guided setup asks for the git host, the LLM,
+- **On your machine:** the `yolont` CLI. A guided setup asks for the git host, the LLM,
   conventions, zones and weights. Then you review an open PR interactively: keep, edit or
   drop each finding before anything is posted. A local panel shows reviews, authors, memory
   and settings.
@@ -14,7 +16,7 @@ Two ways to run it:
 
 ## How a review works
 
-1. Loads the rubric, conventions and zones. A repo's `.ethos/` folder wins over your user
+1. Loads the rubric, conventions and zones. A repo's `.yolont/` folder wins over your user
    settings, which win over the built-ins.
 2. Takes the diff from local `git diff`, falling back to the forge API.
 3. Runs `gitleaks` on the diff. A hit means the diff is never sent to an LLM and the job
@@ -31,25 +33,25 @@ Two ways to run it:
 Needs Node 22.13+ and [gitleaks](https://github.com/gitleaks/gitleaks#installing) on `PATH`.
 
 ```bash
-# until the npm package is published, install from a checkout:
-git clone <this repo> ethos && cd ethos && npm ci && npm pack && npm install -g ./ethos-*.tgz
-
 cd ~/code/your-project     # any checkout, or anywhere and paste the repo address
-ethos                      # guided setup, then pick an open MR/PR to review
-ethos panel                # local web panel (prints a URL with a one-time token)
+npx yolont                  # no install: guided setup, then pick an open MR/PR to review
+npx yolont panel            # local web panel (prints a URL with a one-time token)
+
+npm install -g yolont       # or install it, then drop the `npx`
+yolont
 ```
 
-`ethos --help` lists every command. [local/README.md](local/README.md) covers the
+`yolont --help` lists every command. [local/README.md](local/README.md) covers the
 wizard, where settings live, and the panel.
 
 ## Quickstart: GitHub Action
 
 1. Add one LLM key as a repository secret (Settings → Secrets and variables → Actions),
    e.g. `ANTHROPIC_API_KEY`.
-2. Copy [templates/ethos.github-workflow.yml](templates/ethos.github-workflow.yml) to
-   `.github/workflows/ethos.yml` and set `uses:` to where this repo lives.
-3. Optionally commit `.ethos/conventions.md`, `.ethos/zones.yaml` and `.ethos/rubric.yml`
-   (the CLI's setup writes them for you to copy). Without them Ethos uses its built-in
+2. Copy [templates/yolont.github-workflow.yml](templates/yolont.github-workflow.yml) to
+   `.github/workflows/yolont.yml` and set `uses:` to where this repo lives.
+3. Optionally commit `.yolont/conventions.md`, `.yolont/zones.yaml` and `.yolont/rubric.yml`
+   (the CLI's setup writes them for you to copy). Without them Yolont uses its built-in
    rubric and generic conventions, and zones are off.
 
 The job token posts the comment. The workflow needs these permissions:
@@ -62,14 +64,14 @@ The job token posts the comment. The workflow needs these permissions:
 | `actions: read` | job results (lint, tests) feed the score |
 
 **Fork PRs:** GitHub gives `pull_request` runs from forks no secrets and a read-only token,
-so Ethos skips them with a message. On a public repo that takes fork PRs, use
-`on: pull_request_target` instead (commented out in the template). Ethos then reads the PR
+so Yolont skips them with a message. On a public repo that takes fork PRs, use
+`on: pull_request_target` instead (commented out in the template). Yolont then reads the PR
 only through the API and never runs its code. Keep the default `actions/checkout`, which
 checks out your base branch, and the rubric and conventions come from your branch, not from
 the PR. Very large PRs may exceed GitHub's diff API limit.
 
 Only jobs in the same workflow are visible to the score. Put lint and tests in that
-workflow and have the Ethos job `needs:` them.
+workflow and have the Yolont job `needs:` them.
 
 ## Quickstart: GitLab CI
 
@@ -80,9 +82,9 @@ workflow and have the Ethos job `needs:` them.
 
 ```yaml
 include:
-  - project: '<group>/ethos'
+  - project: '<group>/yolont'
     ref: main
-    file: 'templates/ethos.gitlab-ci.yml'
+    file: 'templates/yolont.gitlab-ci.yml'
 ```
 
 A group token sees the author's MRs across every project in the group, so author history
@@ -116,11 +118,22 @@ Set one of these. The first one set wins:
 | `OLLAMA_URL` (+ `OLLAMA_MODEL`) | self-hosted, fully offline |
 
 Optional: `MINIO_ENDPOINT`, `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY` and `MINIO_BUCKET` cache
-author history. Without them, Ethos rebuilds history from its past comments.
+author history. Without them, Yolont rebuilds history from its past comments.
+
+`YOLONT_CHANGE_TYPE` sets how the change type (feature, bugfix, refactor, performance, tests, docs,
+chore, ci, revert, mixed) is used, and it's shown on the comment:
+- `label` (default): the review call also names the type. The review is unchanged; no extra cost.
+- `steer`: the type is settled first, from the title prefix (`fix:`), branch (`feat/…`) or labels,
+  else one small extra LLM call, and the review gets that type's checks (a refactor must not
+  change behavior, a bug fix needs a regression test, …). Scores and weights don't change.
+- `off`.
+
+Locally the same choice is the wizard menu's **Change type**, and you confirm the suggested type
+during each review.
 
 ## Rubric
 
-`.ethos/rubric.yml` (built-in default: [.pr-reviewer/rubric.yml](.pr-reviewer/rubric.yml)):
+`.yolont/rubric.yml` (built-in default: [.pr-reviewer/rubric.yml](.pr-reviewer/rubric.yml)):
 
 - `threshold`: the passing score.
 - `gate`: `false` (the default) only posts. Set it to `true` **and** make the CI job blocking
@@ -137,10 +150,10 @@ among the rest. The comment shows this.
 - `gitleaks` runs before any LLM call. If it finds a secret, or can't run, the diff is not
   sent.
 - Tokens and keys come from CI variables or the keychain and are never logged.
-- In CI, `.ethos/` is read from the checked-out code. With `pull_request` (GitHub) or a
+- In CI, `.yolont/` is read from the checked-out code. With `pull_request` (GitHub) or a
   GitLab MR pipeline, that's the MR's own code, so an MR can change its own rubric. If you
-  gate merges, protect `.ethos/` with CODEOWNERS, or use `pull_request_target` on GitHub.
-- On GitHub, only comments from a bot or a repo member count as earlier Ethos comments.
+  gate merges, protect `.yolont/` with CODEOWNERS, or use `pull_request_target` on GitHub.
+- On GitHub, only comments from a bot or a repo member count as earlier Yolont comments.
   Pasting the marker into a comment doesn't fake one.
 - The local panel listens on `127.0.0.1` only and needs the per-start token. It never
   returns saved secrets.
@@ -160,12 +173,12 @@ To dry-run the CI entry against a real MR, fill in a copy of `.env.example` and 
 
 On GitLab, the local diff first fetches `CI_MERGE_REQUEST_DIFF_BASE_SHA` directly. This
 needs `uploadpack.allowReachableSHA1InWant`, which is on at gitlab.com but often off on
-self-hosted instances. Without it, Ethos fetches the target branch at depth 50, so the merge
-base must be within that range. If the diff can't be built locally, Ethos uses the API diff.
+self-hosted instances. Without it, Yolont fetches the target branch at depth 50, so the merge
+base must be within that range. If the diff can't be built locally, Yolont uses the API diff.
 
 ## License
 
-Ethos is **source-available** under the [Functional Source License 1.1 (FSL-1.1-ALv2)](LICENSE.md),
+Yolont is **source-available** under the [Functional Source License 1.1 (FSL-1.1-ALv2)](LICENSE.md),
 not an OSI open-source license. You may use, modify and redistribute it for any purpose
 except offering a competing commercial product or service. Internal use at your company,
 education and research are all fine. Two years after each version is released, that version

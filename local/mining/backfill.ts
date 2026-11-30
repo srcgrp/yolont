@@ -47,7 +47,7 @@ export async function runBackfill(opts: BackfillOptions): Promise<void> {
   // --zones requires the file; --with-llm picks zones up whenever the project has one.
   const zonesPath = projectFiles.zones;
   const zones = (opts.zones || opts.withLlm) && zonesPath ? loadZones(zonesPath) : null;
-  if (opts.zones && !zones) throw new Error(`--zones: no zones.yaml in .ethos/ or ${projectFiles.dir}`);
+  if (opts.zones && !zones) throw new Error(`--zones: no zones.yaml in .yolont/ or ${projectFiles.dir}`);
   // ponytail: today's graph applied to old MRs — files imported by red code now may not have been then. Fine for a heatmap.
   const graph = zones && projectFiles.zonesGraph ? loadZoneGraph(projectFiles.zonesGraph) : null;
 

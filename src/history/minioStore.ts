@@ -56,7 +56,7 @@ export class MinioHistoryStore {
         }),
       );
     } catch (err) {
-      console.error(`[ethos] MinIO write failed for author '${author}': ${(err as Error).message}`);
+      console.error(`[yolont] MinIO write failed for author '${author}': ${(err as Error).message}`);
     }
   }
 }

@@ -1,4 +1,4 @@
-name: Ethos PR review
+name: Yolont PR review
 description: Scores a pull request 0-100 (deterministic checks + LLM rubric) and posts one summary comment.
 author: Saeed Akasteh
 branding:
@@ -14,8 +14,8 @@ runs:
   using: docker
   image: Dockerfile
   # git refuses a workspace owned by another uid ("dubious ownership"), which would silently
-  # push Ethos onto the API diff; mark it safe first.
+  # push Yolont onto the API diff; mark it safe first.
   entrypoint: sh
   args:
     - -c
-    - git config --global --add safe.directory "$GITHUB_WORKSPACE" && exec node /opt/ethos/index.js
+    - git config --global --add safe.directory "$GITHUB_WORKSPACE" && exec node /opt/yolont/index.js

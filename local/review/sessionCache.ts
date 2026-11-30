@@ -6,6 +6,8 @@ import { SESSIONS_PATH as CACHE_PATH } from "../paths.js";
 
 const MAX_SESSIONS = 3;
 
+import type { ChangeType } from "../../src/changeType.js";
+
 export interface CachedReviewSession {
   projectId: number;
   mrIid: number;
@@ -19,6 +21,8 @@ export interface CachedReviewSession {
   volumeFactor?: number;
   reviewerFocus?: string;
   zoneReport?: ZoneReport;
+  /** Settled change type (src/changeType.ts) and why. */
+  changeType?: { type: ChangeType; reason: string } | null;
 }
 
 function key(projectId: number, mrIid: number, sha: string): string {

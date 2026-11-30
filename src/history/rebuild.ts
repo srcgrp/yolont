@@ -23,7 +23,7 @@ export function extractEmbeddedRecord(noteBody: string): AuthorHistoryRecord | n
 }
 
 /**
- * Reconstructs an author's history straight from their past Ethos MR
+ * Reconstructs an author's history straight from their past Yolont MR
  * comments via the GitLab API. This is the durable source of truth; MinIO
  * (minioStore.ts) is just a cache in front of this to avoid re-scanning on
  * every run.

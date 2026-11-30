@@ -152,7 +152,7 @@ describe("project setup API", () => {
   it("saves conventions with the line cap, zones validated, empty zones = skip", async () => {
     const { call } = await panel(forge);
     const q = { host: "git.example.com", path: "g/p" };
-    expect((await call("PUT", "/api/setup/conventions", { ...q, text: "x\n".repeat(101) })).statusCode).toBe(400);
+    expect((await call("PUT", "/api/setup/conventions", { ...q, text: "x\n".repeat(301) })).statusCode).toBe(400);
     expect((await call("PUT", "/api/setup/conventions", { ...q, text: "# ok\n" })).statusCode).toBe(200);
     expect((await call("PUT", "/api/setup/zones", { ...q, text: "zones: [" })).statusCode).toBe(400);
     expect(JSON.parse((await call("PUT", "/api/setup/zones", { ...q, text: "zones: []\n" })).body).skipped).toBe(true);
@@ -209,5 +209,8 @@ describe("source filter", () => {
     expect(JSON.parse((await call("GET", "/api/authors?source=_local")).body)).toHaveLength(1);
     expect(JSON.parse((await call("GET", "/api/projects")).body)[0]).toMatchObject({ source: null });
     expect(JSON.parse((await call("GET", "/api/sources")).body)).toEqual([]);
+    expect(JSON.parse((await call("GET", "/api/sync")).body)).toEqual([]);
+    expect(JSON.parse((await call("POST", "/api/sync")).body)).toEqual([]);
+    expect((await call("POST", "/api/sync?source=nope")).statusCode).toBe(400);
   });
 });

@@ -1,11 +1,11 @@
-# Deprecated: use templates/ethos.gitlab-ci.yml. Kept unchanged for pipelines that include this file.
+# Deprecated: use templates/yolont.gitlab-ci.yml. Kept unchanged for pipelines that include this file.
 #
 # Includable PR-Score job template.
 #
 # Usage from any other GitLab project:
 #
 #   include:
-#     - project: '<group>/ethos'
+#     - project: '<group>/yolont'
 #       ref: main
 #       file: 'templates/pr-score.gitlab-ci.yml'
 #
@@ -21,13 +21,13 @@
 #
 # Optional overrides:
 #   PR_SCORE_IMAGE     - defaults below; override to pin a specific tag
-#   RUBRIC_PATH         - defaults to .ethos/rubric.yml (else .pr-reviewer/rubric.yml) in the target repo
-#   CONVENTIONS_PATH    - defaults to .ethos/conventions.md (else CONVENTIONS.md) in the target repo
-#   ZONES_PATH          - defaults to .ethos/zones.yaml (else .pr-reviewer/zones.yml) (optional; see PERF_ZONES.md)
-#   ZONES_GRAPH_PATH    - defaults to .ethos/zones.graph.json (else .pr-reviewer/...) (optional; output of `cli.ts zones graph`)
+#   RUBRIC_PATH         - defaults to .yolont/rubric.yml (else .pr-reviewer/rubric.yml) in the target repo
+#   CONVENTIONS_PATH    - defaults to .yolont/conventions.md (else CONVENTIONS.md) in the target repo
+#   ZONES_PATH          - defaults to .yolont/zones.yaml (else .pr-reviewer/zones.yml) (optional)
+#   ZONES_GRAPH_PATH    - defaults to .yolont/zones.graph.json (else .pr-reviewer/...) (optional; output of `cli.ts zones graph`)
 
 variables:
-  PR_SCORE_IMAGE: "${CI_REGISTRY}/<group>/ethos/pr-score:latest"
+  PR_SCORE_IMAGE: "${CI_REGISTRY}/<group>/yolont/pr-score:latest"
   PR_SCORE_GIT_DEPTH: "50"
 
 pr-score:

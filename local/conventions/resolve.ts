@@ -12,7 +12,7 @@ export function listConventionFiles(): string[] {
     .map((f) => join(BUILTIN_CONVENTIONS_DIR, f));
 }
 
-/** "group/app" -> "group-app" — the pre-Ethos flat file naming (legacy migration only). */
+/** "group/app" -> "group-app" — the pre-Yolont flat file naming (legacy migration only). */
 export function slugifyProjectPath(pathWithNamespace: string): string {
   return pathWithNamespace
     .toLowerCase()
@@ -34,14 +34,14 @@ function git(args: string[]): string | null {
   }
 }
 
-/** `<checkout>/.ethos` when cwd is a checkout of this very project (origin matches), else null.
+/** `<checkout>/.yolont` when cwd is a checkout of this very project (origin matches), else null.
  * The match check matters: reviewing project A from inside a checkout of B must not use B's config. */
-export function repoEthosDir(pathWithNamespace: string, cwd = process.cwd()): string | null {
+export function repoYolontDir(pathWithNamespace: string, cwd = process.cwd()): string | null {
   const top = git(["-C", cwd, "rev-parse", "--show-toplevel"]);
   const origin = top && git(["-C", top, "remote", "get-url", "origin"]);
   if (!top || !origin || remoteProjectPath(origin) !== pathWithNamespace.toLowerCase()) return null;
-  const dir = join(top, ".ethos");
-  return existsSync(dir) ? dir : null;
+  // .ethos/ = the folder's name before the rename; still read.
+  return [join(top, ".yolont"), join(top, ".ethos")].find((d) => existsSync(d)) ?? null;
 }
 
 /** cwd is a checkout of this project (origin matches) with `sha` checked out at HEAD. */
@@ -60,14 +60,14 @@ export interface ProjectFiles {
 }
 
 /**
- * Per-project config, first hit wins: the project's own committed `.ethos/` (team-reviewed,
- * also what CI reads) > its team data repo when the project is shared there (TEAM_SYNC.md), else
- * the user's ~/.config/ethos/projects/<host>/<path>/ > built-in rubric.
+ * Per-project config, first hit wins: the project's own committed `.yolont/` (team-reviewed,
+ * also what CI reads) > its team data repo when the project is shared there, else
+ * the user's ~/.config/yolont/projects/<host>/<path>/ > built-in rubric.
  * conventions/zones are null when nothing exists — callers decide the fallback.
  */
 export function resolveProjectFiles(host: string, pathWithNamespace: string, cwd?: string): ProjectFiles {
   const dir = projectSettingsDir(host, pathWithNamespace);
-  const dirs = [repoEthosDir(pathWithNamespace, cwd), dir].filter((d): d is string => !!d);
+  const dirs = [repoYolontDir(pathWithNamespace, cwd), dir].filter((d): d is string => !!d);
   const find = (name: string) => dirs.map((d) => join(d, name)).find((p) => existsSync(p)) ?? null;
   return {
     dir,

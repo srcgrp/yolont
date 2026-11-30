@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { ZoneVerdict } from "../llm/schema.js";
 
 /**
- * Zones (see PERF_ZONES.md): parts of a project rated by how costly a mistake there is —
+ * Zones: parts of a project rated by how costly a mistake there is —
  * red = runs on every start/request/render or is hard to undo, green = rarely runs. Matching changed files to
  * zones is done here in code; the LLM only gives a verdict on the zones that matched.
  */
@@ -120,7 +120,7 @@ export function matchZones(zones: Zone[], files: string[], graph?: ZoneGraph | n
   return hits.sort((a, b) => LEVEL_RANK[a.zone.level] - LEVEL_RANK[b.zone.level]);
 }
 
-/** Offline-generated import reachability (local `ethos zones graph`): zone id → repo files its files transitively import. */
+/** Offline-generated import reachability (local `yolont zones graph`): zone id → repo files its files transitively import. */
 export const ZoneGraphSchema = z.object({
   generated_at: z.string(),
   sha: z.string().nullable(),

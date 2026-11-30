@@ -2,7 +2,7 @@ import { LlmReviewResponseSchema, type LlmReviewResponse } from "./schema.js";
 import { LlmParseError, buildReviewJsonSchema, buildReviewPrompt, type LLMProvider, type ReviewInput } from "./provider.js";
 
 /**
- * Local/self-hosted fallback (PRD R-9). Not the default — only used when
+ * Local/self-hosted fallback. Not the default — only used when
  * OLLAMA_URL is set and no ANTHROPIC_API_KEY is present. Same schema contract
  * as AnthropicProvider via Ollama's structured-output `format` parameter.
  */

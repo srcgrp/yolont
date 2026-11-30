@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { describeChangeType, guessForSteer, hintFromMr, parseChangeTypeMode, type ChangeTypeGuess } from "./changeType.js";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { scanDiffForSecrets } from "./checks/secrets.js";
@@ -31,19 +32,19 @@ async function main(): Promise<number> {
 
   const detected = detectCi(env);
   if (!detected.ok) {
-    console.log(`[ethos] ${detected.reason}`);
+    console.log(`[yolont] ${detected.reason}`);
     return 0;
   }
   const { project: projectId, mrIid, pipelineId, baseSha, apiDiffOnly, projectWebUrl } = detected.ctx;
-  // .ethos/ is the current layout; the .pr-reviewer/ + CONVENTIONS.md names still work for older repos.
-  // Last resort: the built-ins shipped next to the bundle (/opt/ethos/ in the image, the repo
-  // root for a `node dist/index.js` dry run), so a repo without .ethos/ still gets reviewed.
+  // .yolont/ is the current layout; the .pr-reviewer/ + CONVENTIONS.md names still work for older repos.
+  // Last resort: the built-ins shipped next to the bundle (/opt/yolont/ in the image, the repo
+  // root for a `node dist/index.js` dry run), so a repo without .yolont/ still gets reviewed.
   const firstExisting = (...paths: string[]) => paths.find((p) => existsSync(p)) ?? paths[0]!;
   const builtin = (inImage: string, inRepo: string) => [fileURLToPath(new URL(inImage, import.meta.url)), fileURLToPath(new URL(inRepo, import.meta.url))];
-  const rubricPath = env.RUBRIC_PATH ?? firstExisting(".ethos/rubric.yml", ".pr-reviewer/rubric.yml", ...builtin("rubric.yml", "../.pr-reviewer/rubric.yml"));
-  const conventionsPath = env.CONVENTIONS_PATH ?? firstExisting(".ethos/conventions.md", "CONVENTIONS.md", ...builtin("conventions.md", "../conventions/default.md"));
-  const zonesPath = env.ZONES_PATH ?? firstExisting(".ethos/zones.yaml", ".pr-reviewer/zones.yml");
-  const zonesGraphPath = env.ZONES_GRAPH_PATH ?? firstExisting(".ethos/zones.graph.json", ".pr-reviewer/zones.graph.json");
+  const rubricPath = env.RUBRIC_PATH ?? firstExisting(".yolont/rubric.yml", ".ethos/rubric.yml", ".pr-reviewer/rubric.yml", ...builtin("rubric.yml", "../.pr-reviewer/rubric.yml"));
+  const conventionsPath = env.CONVENTIONS_PATH ?? firstExisting(".yolont/conventions.md", ".ethos/conventions.md", "CONVENTIONS.md", ...builtin("conventions.md", "../conventions/default.md"));
+  const zonesPath = env.ZONES_PATH ?? firstExisting(".yolont/zones.yaml", ".ethos/zones.yaml", ".pr-reviewer/zones.yml");
+  const zonesGraphPath = env.ZONES_GRAPH_PATH ?? firstExisting(".yolont/zones.graph.json", ".ethos/zones.graph.json", ".pr-reviewer/zones.graph.json");
 
   const forge = createForge(detected.ctx.forge);
   const mr = await forge.getMergeRequest(projectId, mrIid);
@@ -54,7 +55,7 @@ async function main(): Promise<number> {
   } catch (err) {
     if (err instanceof RubricError) {
       await forge.upsertPrScoreNote(projectId, mrIid, renderErrorComment("rubric", err.message));
-      console.error(`[ethos] ${err.message}`);
+      console.error(`[yolont] ${err.message}`);
       return 1;
     }
     throw err;
@@ -63,7 +64,7 @@ async function main(): Promise<number> {
   const skip = evaluateSkipRules(mr);
   if (skip.skip) {
     await forge.upsertPrScoreNote(projectId, mrIid, renderSkippedComment(skip.reason ?? "Skipped."));
-    console.log(`[ethos] ${skip.reason}`);
+    console.log(`[yolont] ${skip.reason}`);
     return 0;
   }
 
@@ -83,11 +84,11 @@ async function main(): Promise<number> {
     try {
       const text = await forge.getMrDiffText(projectId, mrIid);
       diff = truncateDiff(text, rubric.max_diff_bytes);
-      console.log(`[ethos] Using the ${forge.type === "github" ? "GitHub" : "GitLab"} API diff (${(localErr as Error).message}).`);
+      console.log(`[yolont] Using the ${forge.type === "github" ? "GitHub" : "GitLab"} API diff (${(localErr as Error).message}).`);
     } catch (apiErr) {
       const message = `local: ${(localErr as Error).message}; API: ${(apiErr as Error).message}`;
       await forge.upsertPrScoreNote(projectId, mrIid, renderErrorComment("diff", message));
-      console.error(`[ethos] ${message}`);
+      console.error(`[yolont] ${message}`);
       return 1;
     }
   }
@@ -100,12 +101,12 @@ async function main(): Promise<number> {
     // missing/broken gitleaks layer in the image doesn't fail every MR in the repo.
     // The LLM is still skipped out of caution (never send an unscanned diff externally).
     await forge.upsertPrScoreNote(projectId, mrIid, renderSecretsScanFailedComment(secretsResult.scannerError ?? "unknown error"));
-    console.error(`[ethos] gitleaks could not run: ${secretsResult.scannerError}`);
+    console.error(`[yolont] gitleaks could not run: ${secretsResult.scannerError}`);
     return 0;
   }
   if (secretsResult.findings.length > 0) {
     await forge.upsertPrScoreNote(projectId, mrIid, renderSecretsBlockedComment(secretsResult.findings));
-    console.error(`[ethos] Secrets detected (${secretsResult.findings.length}) — failing closed.`);
+    console.error(`[yolont] Secrets detected (${secretsResult.findings.length}) — failing closed.`);
     return 1;
   }
 
@@ -138,13 +139,16 @@ async function main(): Promise<number> {
   try {
     const zones = loadZones(zonesPath);
     if (zones) zoneReport = { zones, hits: matchZones(zones, diff.files, loadZoneGraph(zonesGraphPath)), verdicts: [] };
-    else console.log(`[ethos] No zones file at ${zonesPath} — zones off.`);
+    else console.log(`[yolont] No zones file at ${zonesPath} — zones off.`);
   } catch (err) {
-    console.error(`[ethos] ${(err as Error).message} — continuing without zones.`);
+    console.error(`[yolont] ${(err as Error).message} — continuing without zones.`);
   }
 
   const llmCategories = rubric.categories.filter((c) => c.type === "llm" || c.type === "hybrid");
   let llmOutcome: LlmOutcome;
+  // No one to confirm in CI: steer trusts the hints or the classifier; label asks the review call.
+  const typeMode = parseChangeTypeMode(env.YOLONT_CHANGE_TYPE ?? env.ETHOS_CHANGE_TYPE);
+  let changeType: ChangeTypeGuess | null = typeMode === "label" ? hintFromMr(mr) : null;
 
   if (buildBroken) {
     llmOutcome = { status: "skipped", reason: "build/lint job failed this pipeline" };
@@ -161,6 +165,7 @@ async function main(): Promise<number> {
       }));
 
       const authorHistorySummary = summarizeHistoryForPrompt(history);
+      if (typeMode === "steer") changeType = await guessForSteer((p) => provider.complete(p), mr, diff.text, diff.files);
       const response = await withRetry(() =>
         provider.review({
           diff: diff.text,
@@ -169,9 +174,12 @@ async function main(): Promise<number> {
           categories: categorySpecs,
           authorHistorySummary,
           zones: zoneReport?.hits,
+          changeType: typeMode === "steer" ? changeType?.type : undefined,
+          askChangeType: typeMode === "label" && !changeType,
         }),
       );
       if (zoneReport) zoneReport.verdicts = keepKnownVerdicts(response.zone_verdicts, zoneReport.hits);
+      if (typeMode === "label" && !changeType && response.change_type) changeType = { ...response.change_type, from: "llm" };
 
       const requestedNames = new Set(categorySpecs.map((c) => c.name));
       for (const c of response.categories) {
@@ -180,7 +188,7 @@ async function main(): Promise<number> {
           // requested names, but that's a request-time hint, not a runtime guarantee for
           // every model — an unrecognized name here silently drops that category's score
           // in resolveLlmComponent, so it's worth a loud log even though we still proceed.
-          console.error(`[ethos] LLM returned unrecognized category name '${c.category}' — its score will be dropped.`);
+          console.error(`[yolont] LLM returned unrecognized category name '${c.category}' — its score will be dropped.`);
         }
       }
 
@@ -189,7 +197,7 @@ async function main(): Promise<number> {
       llmOutcome = { status: "ok", categories: categoryMap };
     } catch (err) {
       const reason = err instanceof LlmParseError ? err.message : (err as Error).message;
-      console.error(`[ethos] LLM review failed: ${reason}`);
+      console.error(`[yolont] LLM review failed: ${reason}`);
       llmOutcome = { status: "error", reason };
     }
   }
@@ -236,6 +244,7 @@ async function main(): Promise<number> {
         trend,
         record,
         zones: zoneReport,
+        changeType: changeType ? describeChangeType(changeType.type, changeType.reason) : undefined,
       }),
     );
     await forge.markReviewed(projectId, mrIid);
@@ -245,7 +254,7 @@ async function main(): Promise<number> {
     }
   }
 
-  console.log(`[ethos] Final score: ${finalScore}/100 (${pass ? "pass" : "fail"} vs threshold ${rubric.threshold})`);
+  console.log(`[yolont] Final score: ${finalScore}/100 (${pass ? "pass" : "fail"} vs threshold ${rubric.threshold})`);
 
   if (rubric.gate && !pass) return 1;
   return 0;
@@ -265,6 +274,6 @@ function createMinioStoreIfConfigured(env: NodeJS.ProcessEnv): MinioHistoryStore
 main()
   .then((code) => process.exit(code))
   .catch((err) => {
-    console.error(`[ethos] Unexpected error: ${(err as Error).stack ?? err}`);
+    console.error(`[yolont] Unexpected error: ${(err as Error).stack ?? err}`);
     process.exit(1);
   });

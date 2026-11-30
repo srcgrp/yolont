@@ -15,7 +15,7 @@ if (!which || which === "ci") {
   });
 }
 
-// `ethos` CLI for the npm package: dependencies stay external (installed by npm). fastify,
+// `yolont` CLI for the npm package: dependencies stay external (installed by npm). fastify,
 // madge (needs typescript at runtime) and the native keyring don't survive bundling.
 if (!which || which === "cli") {
   await build({

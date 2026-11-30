@@ -13,7 +13,7 @@ export interface MergeRequestRow {
   mined_discussions_at: string | null;
 }
 
-/** Returns the Ethos project id (projects.id) — use it for every DB call; `project.id` is the
+/** Returns the Yolont project id (projects.id) — use it for every DB call; `project.id` is the
  * forge's id, only for API calls. Same forge id on two hosts = two projects. */
 export function upsertProject(db: DatabaseSync, project: { host: string; id: number | string; pathWithNamespace: string; name: string }): number {
   const row = db
@@ -33,7 +33,7 @@ export function findProjectId(db: DatabaseSync, host: string, forgeProjectId: nu
   return row?.id;
 }
 
-/** Pre-Ethos rows have no host; they all came from one GitLab, so claim them for it. Idempotent. */
+/** Pre-Yolont rows have no host; they all came from one GitLab, so claim them for it. Idempotent. */
 export function stampLegacyProjectHost(db: DatabaseSync, host: string): number {
   const changes = Number(db.prepare(`UPDATE projects SET forge_host = ? WHERE forge_host IS NULL`).run(bareHost(host)).changes);
   backfillInsightHosts(db);
@@ -128,11 +128,13 @@ export function upsertScore(
     /** Machine scores + rubric weights before any human correction — what refreshScores
      * rebuilds the total from. Without it a past review can't be recomputed. */
     base: ScoreBase;
+    /** src/changeType.ts; null = not classified. */
+    changeType?: string | null;
   },
 ): void {
   db.prepare(
-    `INSERT INTO scores (merge_request_id, scored_at, final_score, category_scores_json, findings_json, source, model_used, volume_factor, base_json)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO scores (merge_request_id, scored_at, final_score, category_scores_json, findings_json, source, model_used, volume_factor, base_json, change_type)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(merge_request_id, source) DO UPDATE SET
        -- Re-reviewing makes the row yours again: a teammate's imported row must not keep
        -- their uid/origin, or your newer review would never be shared and their file would
@@ -145,7 +147,8 @@ export function upsertScore(
        findings_json = excluded.findings_json,
        model_used = excluded.model_used,
        volume_factor = excluded.volume_factor,
-       base_json = excluded.base_json`,
+       base_json = excluded.base_json,
+       change_type = excluded.change_type`,
   ).run(
     s.mergeRequestId,
     s.scoredAt,
@@ -156,6 +159,7 @@ export function upsertScore(
     s.modelUsed ?? null,
     s.volumeFactor ?? 1,
     JSON.stringify(s.base),
+    s.changeType ?? null,
   );
   upsertFindingsForScore(db, s.mergeRequestId, s.findings as { category?: string; severity: string; issue: string; file?: string; line?: number }[]);
   refreshScores(db, s.mergeRequestId);
@@ -671,7 +675,7 @@ export function listAuthorFindingResponses(
     .all(author.username, author.host, projectId ?? null, projectId ?? null, limit) as unknown as FindingResponseRow[];
 }
 
-/** Everyone with an MR in the DB, per host. Projects not yet given a host (pre-Ethos, before
+/** Everyone with an MR in the DB, per host. Projects not yet given a host (pre-Yolont, before
  * the legacy stamp) are left out until they have one. */
 /** `projectIds`: only authors with MRs in these projects (the panel's source filter). */
 export function listAuthors(db: DatabaseSync, projectIds?: number[]): AuthorKey[] {
@@ -833,6 +837,7 @@ export interface ReviewSummaryRow {
   source: string;
   final_score: number;
   scored_at: string;
+  change_type: string | null;
   correction_count: number;
 }
 
@@ -842,7 +847,7 @@ export function listReviews(db: DatabaseSync): ReviewSummaryRow[] {
   return db
     .prepare(
       `SELECT s.id AS score_id, mr.id AS merge_request_id, mr.project_id, p.path_with_namespace AS project_path,
-              mr.mr_iid, mr.author_username, mr.title, s.source, s.final_score, s.scored_at,
+              mr.mr_iid, mr.author_username, mr.title, s.source, s.final_score, s.scored_at, s.change_type,
               (SELECT COUNT(*) FROM corrections c WHERE c.merge_request_id = mr.id) AS correction_count
        FROM scores s
        JOIN merge_requests mr ON mr.id = s.merge_request_id
@@ -956,7 +961,7 @@ export function updateCorrection(
   if (row) refreshScores(db, row.merge_request_id);
 }
 
-// ---- Performance zones (see PERF_ZONES.md) ----
+// ---- Performance zones ----
 
 export interface ZoneHitRow {
   id: number;

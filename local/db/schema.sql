@@ -1,6 +1,6 @@
--- id is Ethos's own key (what every project_id column references). A project is identified
+-- id is Yolont's own key (what every project_id column references). A project is identified
 -- on its forge by (forge_host, forge_project_id): GitLab's numeric id / GitHub's repo id, as
--- text. Pre-Ethos rows used the GitLab id as `id` and get their host stamped on first run;
+-- text. Pre-Yolont rows used the GitLab id as `id` and get their host stamped on first run;
 -- until then forge_host is NULL. Unique index is created in migrate() (columns may be new).
 CREATE TABLE IF NOT EXISTS projects (
   id INTEGER PRIMARY KEY,
@@ -56,6 +56,8 @@ CREATE TABLE IF NOT EXISTS scores (
   volume_factor REAL NOT NULL DEFAULT 1,
   -- machine category scores + weights before corrections (see refreshScores); NULL for old rows
   base_json TEXT,
+  -- what kind of change (src/changeType.ts): feature, bugfix, refactor, …; NULL = not classified
+  change_type TEXT,
   UNIQUE (merge_request_id, source)
 );
 
@@ -163,7 +165,7 @@ CREATE TABLE IF NOT EXISTS finding_tags (
 CREATE INDEX IF NOT EXISTS idx_finding_tags_finding ON finding_tags (finding_id);
 CREATE INDEX IF NOT EXISTS idx_finding_tags_tag ON finding_tags (tag);
 
--- One row per performance zone a reviewed MR touched (see PERF_ZONES.md). Informational
+-- One row per performance zone a reviewed MR touched. Informational
 -- only — never feeds the score. A re-review upserts; the human vote survives it.
 CREATE TABLE IF NOT EXISTS zone_hits (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

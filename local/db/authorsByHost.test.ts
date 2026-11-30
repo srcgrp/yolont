@@ -50,7 +50,7 @@ describe("authors keyed by (host, username)", () => {
   });
 
   it("an old DB's insights get their host once legacy projects are stamped", () => {
-    const path = join(mkdtempSync(join(tmpdir(), "ethos-db-")), "old.db");
+    const path = join(mkdtempSync(join(tmpdir(), "yolont-db-")), "old.db");
     const old = new DatabaseSync(path);
     old.exec(`CREATE TABLE projects (id INTEGER PRIMARY KEY, path_with_namespace TEXT NOT NULL, name TEXT NOT NULL);
       INSERT INTO projects VALUES (123, 'g/app', 'app');

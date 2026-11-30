@@ -108,7 +108,7 @@ describe("renderComment zones section", () => {
 describe("loadZones", () => {
   it("treats a missing file as zones-off and parses a zones file", () => {
     expect(loadZones("does/not/exist.yaml")).toBeNull();
-    const path = join(mkdtempSync(join(tmpdir(), "ethos-zones-")), "zones.yaml");
+    const path = join(mkdtempSync(join(tmpdir(), "yolont-zones-")), "zones.yaml");
     writeFileSync(path, 'zones:\n  - id: root-providers\n    level: red\n    paths: ["src/providers/**"]\n    why: "every render"\n');
     expect(loadZones(path)?.find((z) => z.id === "root-providers")?.level).toBe("red");
   });

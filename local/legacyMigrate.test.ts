@@ -7,7 +7,7 @@ import { migrateLegacyState } from "./legacyMigrate.js";
 import { DB_PATH, userProjectDir } from "./paths.js";
 
 it("copies the old DB and maps slug files to project dirs via the DB's project paths, once", () => {
-  const install = mkdtempSync(join(tmpdir(), "ethos-install-"));
+  const install = mkdtempSync(join(tmpdir(), "yolont-install-"));
   mkdirSync(join(install, "local", "data"), { recursive: true });
   mkdirSync(join(install, "conventions"));
   const old = new DatabaseSync(join(install, "local", "data", "pr-score.db"));

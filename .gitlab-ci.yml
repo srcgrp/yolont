@@ -4,6 +4,8 @@ stages:
   - review
 
 variables:
+  YOLONT_IMAGE: "$CI_REGISTRY_IMAGE/yolont"
+  # The name before the rename: still pushed, so pipelines using it keep getting updates.
   ETHOS_IMAGE: "$CI_REGISTRY_IMAGE/ethos"
   # Old image name, still pushed for pipelines that pull it.
   PR_SCORE_IMAGE: "$CI_REGISTRY_IMAGE/pr-score"
@@ -39,20 +41,21 @@ build-image:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
   script:
     - docker login -u "$CI_REGISTRY_USER" -p "$CI_REGISTRY_PASSWORD" "$CI_REGISTRY"
-    - docker build -t "$ETHOS_IMAGE:latest" -t "$ETHOS_IMAGE:$CI_COMMIT_SHORT_SHA" -t "$PR_SCORE_IMAGE:latest" .
+    - docker build -t "$YOLONT_IMAGE:latest" -t "$YOLONT_IMAGE:$CI_COMMIT_SHORT_SHA" -t "$PR_SCORE_IMAGE:latest" -t "$ETHOS_IMAGE:latest" .
+    - docker push "$YOLONT_IMAGE:latest"
+    - docker push "$YOLONT_IMAGE:$CI_COMMIT_SHORT_SHA"
     - docker push "$ETHOS_IMAGE:latest"
-    - docker push "$ETHOS_IMAGE:$CI_COMMIT_SHORT_SHA"
     - docker push "$PR_SCORE_IMAGE:latest"
 
-# Dogfoods Ethos on this repo's own MRs. See templates/ethos.gitlab-ci.yml
+# Dogfoods Yolont on this repo's own MRs. See templates/yolont.gitlab-ci.yml
 # for the version other projects `include:`.
-ethos:
+yolont:
   stage: review
-  image: "$ETHOS_IMAGE:latest"
+  image: "$YOLONT_IMAGE:latest"
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
   allow_failure: true
   before_script:
     - git fetch --depth=50 origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
   script:
-    - node /opt/ethos/index.js
+    - node /opt/yolont/index.js

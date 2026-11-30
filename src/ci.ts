@@ -23,7 +23,7 @@ export type CiDetection = { ok: true; ctx: CiContext } | { ok: false; reason: st
 export function detectCi(env: NodeJS.ProcessEnv, readEvent: (path: string) => string = (p) => readFileSync(p, "utf8")): CiDetection {
   if (env.GITHUB_ACTIONS === "true") return detectGitHub(env, readEvent);
   if (env.GITLAB_CI === "true" || env.CI_SERVER_URL) return detectGitLab(env);
-  return { ok: false, reason: "No supported CI detected (GitLab CI or GitHub Actions). For local reviews use the `ethos` CLI." };
+  return { ok: false, reason: "No supported CI detected (GitLab CI or GitHub Actions). For local reviews use the `yolont` CLI." };
 }
 
 function detectGitLab(env: NodeJS.ProcessEnv): CiDetection {

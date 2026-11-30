@@ -56,10 +56,10 @@ export function draftZones(files: string[], stack: string[]): ZonesDraft {
   return { zones, matched, templates };
 }
 
-const HEADER = `# Ethos zones: parts of this project where a mistake costs more, so reviews call them out.
+const HEADER = `# Yolont zones: parts of this project where a mistake costs more, so reviews call them out.
 # level: red = runs on every start/request/render or is hard to undo; amber = widely shared; green = rarely runs.
 # paths: globs (** spans folders, * stays in one). Zones are optional; a project with none reviews fine.
-# Commit as .ethos/zones.yaml to share with the team and CI.
+# Commit as .yolont/zones.yaml to share with the team and CI.
 `;
 
 export function renderZonesYaml(zones: Zone[], templates: string[] = []): string {

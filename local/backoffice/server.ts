@@ -38,7 +38,8 @@ import {
 import { computeAuthorTrend } from "../memory/trend.js";
 import { syncFindingDecision, type Vote } from "../review/syncDecision.js";
 import { registerSettings } from "./settings.js";
-import { displayUrl, insightSource, ownerOfProject, projectOwners } from "../sync/source.js";
+import { describeRun, displayUrl, insightSource, ownerOfProject, pendingToSend, projectOwners, waitingForMerge, syncAll, type SourceRun } from "../sync/source.js";
+import type { SourceConfig } from "../config/config.js";
 
 const FINDING_TAGS = [
   "technical-debt",
@@ -67,6 +68,8 @@ export interface PanelOptions extends DashboardOptions {
   /** Required on every /api request as `Authorization: Bearer <token>`. */
   token: string;
   port: number;
+  /** Sync every auto-sync team data repo in the background once built (the real panel; not tests). */
+  syncOnStart?: boolean;
 }
 
 /**
@@ -109,7 +112,7 @@ export async function buildPanel(opts: PanelOptions): Promise<FastifyInstance> {
   }
 
   /**
-   * The panel's source filter (TEAM_SYNC.md): `?source=<team data repo>` or `_local` (not shared),
+   * The panel's memory repo filter: `?source=<team data repo>` or `_local` (not shared),
    * by the same project ownership rule reviews use for memory. Unset = everything, merged.
    */
   type Filter = { projectIds: number[]; has: (projectId: number | null) => boolean; owner: (key: string) => string | null; name: string };
@@ -126,6 +129,31 @@ export async function buildPanel(opts: PanelOptions): Promise<FastifyInstance> {
     const set = new Set(projectIds);
     return { projectIds, has: (id) => id != null && set.has(id), owner, name: source };
   }
+
+  // ---- memory repo sync: a button, plus once on start ----
+  const lastRun = new Map<string, { at: string; summary: string; error: boolean }>();
+  async function runTeamSync(sources: SourceConfig[]): Promise<SourceRun[]> {
+    const runs = await syncAll(db, "sync", sources);
+    for (const r of runs) {
+      lastRun.set(r.name, { at: new Date().toISOString(), summary: describeRun(r), error: !!r.error });
+      console[r.error ? "error" : "log"](`[panel] team data ${describeRun(r)}`);
+    }
+    return runs;
+  }
+  if (opts.syncOnStart) runTeamSync((loadConfig().sources ?? []).filter((s) => s.autoSync)).catch((err) => console.error(`[panel] team data sync failed: ${(err as Error).message}`));
+
+  app.get("/api/sync", async () =>
+    Promise.all(
+      (loadConfig().sources ?? []).map(async (s) => ({ name: s.name, toSend: await pendingToSend(db, s).catch(() => null), waiting: await waitingForMerge(s).catch(() => 0), last: lastRun.get(s.name) ?? null })),
+    ),
+  );
+
+  app.post<{ Querystring: { source?: string } }>("/api/sync", async (req, reply) => {
+    const all = loadConfig().sources ?? [];
+    const pick = req.query.source ? all.filter((s) => s.name === req.query.source) : all;
+    if (req.query.source && pick.length === 0) return reply.code(400).send({ error: `No team data repo named '${req.query.source}'` });
+    return (await runTeamSync(pick)).map((r) => ({ name: r.name, summary: describeRun(r), error: r.error ?? null }));
+  });
 
   app.get("/api/sources", async () => (loadConfig().sources ?? []).map((s) => ({ name: s.name, url: displayUrl(s.url) })));
 
@@ -320,7 +348,7 @@ export async function buildPanel(opts: PanelOptions): Promise<FastifyInstance> {
 export async function startDashboard(opts: DashboardOptions = {}): Promise<void> {
   const port = opts.port ?? 4173;
   const token = randomBytes(24).toString("base64url");
-  const app = await buildPanel({ ...opts, db: openDb(), token, port });
+  const app = await buildPanel({ ...opts, db: openDb(), token, port, syncOnStart: true });
   await app.listen({ port, host: "127.0.0.1" });
   console.log(`[panel] open http://127.0.0.1:${port}/?token=${token}`);
   console.log("[panel] the token changes on every start; local access only.");

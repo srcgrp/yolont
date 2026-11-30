@@ -104,6 +104,8 @@ export interface ForgeClient {
   listFiles(project: ProjectRef, ref: string): Promise<string[]>;
   /** File content at `ref`, or null if missing. */
   readFile(project: ProjectRef, path: string, ref: string): Promise<string | null>;
+  /** The open MR/PR from `sourceBranch`: updates its description, or opens one. */
+  openOrUpdateChangeRequest(project: ProjectRef, opts: { sourceBranch: string; targetBranch: string; title: string; description: string }): Promise<{ url: string; created: boolean }>;
 }
 
 /** "MR !12" / "PR #12" — for user-facing text. */

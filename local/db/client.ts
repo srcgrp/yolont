@@ -35,7 +35,7 @@ function migrate(db: DatabaseSync): void {
   if (!projectCols.some((c) => c.name === "forge_host")) {
     db.exec("ALTER TABLE projects ADD COLUMN forge_host TEXT");
     db.exec("ALTER TABLE projects ADD COLUMN forge_project_id TEXT");
-    // Pre-Ethos: id was the GitLab project id.
+    // Pre-Yolont: id was the GitLab project id.
     db.exec("UPDATE projects SET forge_project_id = CAST(id AS TEXT)");
   }
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_forge ON projects (forge_host, forge_project_id)");
@@ -67,9 +67,12 @@ function migrate(db: DatabaseSync): void {
   if (!scoresCols.some((c) => c.name === "base_json")) {
     db.exec("ALTER TABLE scores ADD COLUMN base_json TEXT");
   }
+  if (!scoresCols.some((c) => c.name === "change_type")) {
+    db.exec("ALTER TABLE scores ADD COLUMN change_type TEXT");
+  }
 
   widenFindingTagsCheck(db); // rebuilds finding_tags from schema.sql, so the sync columns come after
-  // Team sync (TEAM_SYNC.md): uid = the record's id in a team data repo, origin = the source a
+  // Memory repos: uid = the record's id in a team data repo, origin = the source a
   // row was imported from (NULL = made here).
   for (const table of SYNCED_TABLES) {
     const cols = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];

@@ -1,4 +1,5 @@
 import { confirm, intro, isCancel, log, multiline, multiselect, outro, select, spinner, text } from "@clack/prompts";
+import { CHANGE_TYPES, CHANGE_TYPE_LABELS, describeChangeType, fitsFiles, guessForSteer, hintFromMr, parseChangeTypeMode, type ChangeType, type ChangeTypeGuess } from "../../src/changeType.js";
 import { readFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import pc from "picocolors";
@@ -14,7 +15,9 @@ import { DEFAULT_CATEGORY_DESCRIPTIONS, resolveCategory, type LlmOutcome } from 
 import type { ScoredCategory } from "../../src/scoring/types.js";
 import { keepKnownVerdicts, loadZoneGraph, loadZones, matchZones, type ZoneReport } from "../../src/zones/zones.js";
 import { isCheckoutOf, listConventionFiles, resolveProjectFiles } from "../conventions/resolve.js";
+import { loadConfig } from "../config/config.js";
 import { openDb } from "../db/client.js";
+import { sourceFor, syncSource } from "../sync/source.js";
 import { insertCorrection, insertFindingDiscussion, upsertMergeRequest, upsertProject, upsertScore, upsertZoneHits } from "../db/repo.js";
 import { applyZoneMemory, buildAuthorHistorySummary } from "../memory/context.js";
 import { computeAuthorTrend } from "../memory/trend.js";
@@ -37,8 +40,8 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
   const change = changeLabel(client.type, opts.mrIid);
 
   const project = await client.getProject(opts.project);
-  intro(`Ethos review — ${client.host}/${project.pathWithNamespace} ${change}`);
-  // pid: the forge's numeric id, for API calls. dbProjectId: Ethos's own key, for DB calls.
+  intro(`Yolont review — ${client.host}/${project.pathWithNamespace} ${change}`);
+  // pid: the forge's numeric id, for API calls. dbProjectId: Yolont's own key, for DB calls.
   const pid = project.id;
   const mr = await client.getMergeRequest(pid, opts.mrIid);
   const dbProjectId = upsertProject(db, { ...project, host: client.host });
@@ -48,7 +51,7 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
   let conventionsPath = opts.conventionsPath ?? projectFiles.conventions;
   if (!conventionsPath) {
     const picked = await select({
-      message: `No conventions for "${project.pathWithNamespace}" (looked in .ethos/ and ${projectFiles.dir}) — pick one for this review`,
+      message: `No conventions for "${project.pathWithNamespace}" (looked in .yolont/ and ${projectFiles.dir}) — pick one for this review`,
       options: listConventionFiles().map((f) => ({ value: f, label: basename(f) })),
       initialValue: DEFAULT_CONVENTIONS_PATH,
     });
@@ -60,7 +63,22 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
 
   const s = spinner();
 
-  const cached = getCachedSession(pid, opts.mrIid, mr.sha);
+  // A saved review of this exact commit: resume it (no LLM cost) or review again from scratch.
+  let cached = getCachedSession(pid, opts.mrIid, mr.sha);
+  if (cached) {
+    const choice = await select({
+      message: `A review of this commit was saved ${new Date(cached.savedAt).toLocaleString()} (score ${cached.finalScore}/100)`,
+      options: [
+        { value: "resume", label: "Use the saved review", hint: "no new LLM call" },
+        { value: "fresh", label: "Review again", hint: "fetch the diff and run the LLM again" },
+      ],
+    });
+    if (isCancel(choice)) return cancelled(db);
+    if (choice === "fresh") {
+      clearSession(pid, opts.mrIid, mr.sha);
+      cached = undefined;
+    }
+  }
   let finalScore: number;
   let pass: boolean;
   let scoredCategories: ScoredCategory[];
@@ -68,6 +86,10 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
   let diffOmittedFiles: string[];
   let sizeFactor: number;
   let zoneReport: ZoneReport | undefined;
+  // off | label (named by the review call) | steer (settled first, then type-specific checks)
+  const typeMode = parseChangeTypeMode(loadConfig().changeType);
+  let changeType: { type: ChangeType; reason: string } | null = null;
+  let labelGuess: ChangeTypeGuess | null = null;
   // Only the non-cached path below fetches the diff this run; a resumed cached session
   // skips it entirely. Kept around (rather than only living in that branch's scope) because
   // the posting loop needs the raw diff text to resolve each finding's line position —
@@ -84,6 +106,7 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
     diffOmittedFiles = cached.omittedFiles ?? [];
     sizeFactor = cached.volumeFactor ?? 1;
     zoneReport = cached.zoneReport;
+    changeType = cached.changeType ?? null;
   } else {
     let reviewerFocus = opts.reviewerFocus;
     if (reviewerFocus === undefined) {
@@ -113,7 +136,7 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
         if (graph) log.info(pc.dim(`Zone graph from ${graph.generated_at}${graph.sha ? ` @ ${graph.sha.slice(0, 8)}` : ""}`));
         zoneReport = { zones, hits: matchZones(zones, diff.files, graph), verdicts: [] };
       }
-      else log.info(pc.dim(`No zones.yaml in .ethos/ or ${projectFiles.dir} — only danger-zone tags apply.`));
+      else log.info(pc.dim(`No zones.yaml in .yolont/ or ${projectFiles.dir} — only danger-zone tags apply.`));
     } catch (err) {
       log.warn(`${(err as Error).message} — continuing with danger-zone tags only.`);
     }
@@ -132,6 +155,26 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
     );
     if (secretsBlocked) {
       log.warn("Secrets check flagged this diff (or the scanner failed) — LLM will be skipped, same fail-closed policy as CI.");
+    }
+
+    // Label: the free hint stands if the LLM is skipped; the picker after the review overrides it.
+    if (typeMode === "label") {
+      const h = hintFromMr(mr);
+      changeType = h && { type: h.type, reason: h.reason };
+    }
+    // Steer: settle the type before the review. Free hints first; the classifier also sends the
+    // diff to the LLM, so never when the secrets check blocked it.
+    if (typeMode === "steer") {
+      const hint = hintFromMr(mr);
+      let guess = hint && fitsFiles(hint.type, diff.files) ? hint : null;
+      if (!guess && !secretsBlocked) {
+        s.start("Working out the change type");
+        guess = await guessForSteer((p) => createLlmProvider(process.env).complete(p), mr, diff.text, diff.files);
+        s.stop(guess ? `Change type: ${CHANGE_TYPE_LABELS[guess.type]}` : "Couldn't work out the change type");
+      }
+      const picked = await pickChangeType(guess, "The review checks this type's risks");
+      if (picked === CANCEL) return cancelled(db);
+      changeType = picked;
     }
 
     const [jobs, testReportSummary] = opts.pipelineId
@@ -177,8 +220,11 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
             authorHistorySummary,
             reviewerFocus,
             zones: zoneReport?.hits,
+            changeType: typeMode === "steer" ? changeType?.type : undefined,
+            askChangeType: typeMode === "label" && !hintFromMr(mr),
           }),
         );
+        if (typeMode === "label" && !changeType && response.change_type) labelGuess = { ...response.change_type, from: "llm" };
         if (zoneReport) zoneReport.verdicts = keepKnownVerdicts(response.zone_verdicts, zoneReport.hits);
         s.stop("LLM review complete");
         if (reviewerFocus) log.info(`Focus check: ${response.focus_notes ?? pc.dim("(model returned no focus notes)")}`);
@@ -214,6 +260,14 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
       }
     }
 
+    // Label: confirm after the review (the paid result is kept whatever you pick; Esc keeps the suggestion).
+    if (typeMode === "label" && llmOutcome.status === "ok") {
+      const hint = hintFromMr(mr);
+      const guess = hint ?? labelGuess;
+      const picked = await pickChangeType(guess, "A label only; the review is done");
+      changeType = picked === CANCEL ? (guess && { type: guess.type, reason: guess.reason }) : picked;
+    }
+
     sizeFactor = volumeFactor(diff.stats, rubric.volume_scaling);
     const categoryResults = rubric.categories.map((category) =>
       resolveCategory(category, detResults, llmOutcome, rubric.severity_penalties, sizeFactor),
@@ -234,6 +288,7 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
       volumeFactor: sizeFactor,
       reviewerFocus,
       zoneReport,
+      changeType,
     });
   }
 
@@ -261,6 +316,7 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
     source: "llm_live",
     volumeFactor: sizeFactor,
     base: scoredCategories,
+    changeType: changeType?.type ?? null,
     modelUsed: process.env.ANTHROPIC_MODEL ?? process.env.OPENCODE_ZEN_MODEL ?? process.env.OLLAMA_MODEL,
   });
   if (zoneReport) upsertZoneHits(db, mrRow.id, zoneReport);
@@ -387,6 +443,7 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
         categories: scoredCategories,
         projectWebUrl: project.webUrl,
         forge: client.type,
+        changeType: changeType ? describeChangeType(changeType.type, changeType.reason) : undefined,
         sha: mr.sha,
         trend: { recentScores: trend.recentScores, weakestCategory: null },
         record: {
@@ -425,7 +482,7 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
       }
 
       const body = [
-        `**[${finding.severity}/${finding.category}] Ethos finding**`,
+        `**[${finding.severity}/${finding.category}] Yolont finding**`,
         "",
         finding.issue,
         finding.suggestion ? `\n_Suggestion: ${finding.suggestion}_` : "",
@@ -467,8 +524,42 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
   if (shouldLabel && (await client.markReviewed(pid, opts.mrIid))) log.success(`Labeled '${PR_SCORE_LABEL}'.`);
 
   clearSession(pid, opts.mrIid, mr.sha);
+  await sendToTeam(db, client.host, project.pathWithNamespace);
   outro("Done.");
   db.close();
+}
+
+const CANCEL = Symbol("cancel");
+
+/** The suggested type first (Enter keeps it), the others, or none. */
+async function pickChangeType(guess: ChangeTypeGuess | null, hint: string): Promise<{ type: ChangeType; reason: string } | null | typeof CANCEL> {
+  const picked = await select({
+    message: guess ? `Change type — suggested: ${CHANGE_TYPE_LABELS[guess.type]} (${guess.from === "hint" ? guess.reason : `LLM: ${guess.reason}`})` : "Change type (no suggestion)",
+    options: [
+      ...(guess ? [{ value: guess.type, label: `${CHANGE_TYPE_LABELS[guess.type]} (suggested)`, hint }] : []),
+      ...CHANGE_TYPES.filter((t) => t !== guess?.type).map((t) => ({ value: t, label: CHANGE_TYPE_LABELS[t] })),
+      { value: "none", label: "No type" },
+    ],
+    initialValue: guess?.type ?? "none",
+  });
+  if (isCancel(picked)) return CANCEL;
+  if (picked === "none") return null;
+  return { type: picked as ChangeType, reason: picked === guess?.type ? guess.reason : "set by the reviewer" };
+}
+
+/** A shared project's review goes to its team data repo right away; failing only warns (the next sync retries). */
+async function sendToTeam(db: ReturnType<typeof openDb>, host: string, path: string): Promise<void> {
+  const source = sourceFor(host, path);
+  if (!source?.autoSync) return;
+  const s = spinner();
+  s.start(`Sending to team data ${source.name}`);
+  try {
+    const r = await syncSource(db, source);
+    s.stop(`Team data ${source.name}: sent ${r.sent}, got ${r.imported}`);
+  } catch (err) {
+    s.error(`Team data ${source.name}: not sent (kept here; the next sync tries again)`);
+    log.warn((err as Error).message);
+  }
 }
 
 /**

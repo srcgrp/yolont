@@ -1,0 +1,1013 @@
+# The Yolont Guide
+
+> *You Only Live Once.* True. That's no reason to merge like it.
+
+```
+  ██╗   ██╗ ██████╗ ██╗      ██████╗ ███╗   ██╗████████╗
+  ╚██╗ ██╔╝██╔═══██╗██║     ██╔═══██╗████╗  ██║╚══██╔══╝
+   ╚████╔╝ ██║   ██║██║     ██║   ██║██╔██╗ ██║   ██║
+    ╚██╔╝  ██║   ██║██║     ██║   ██║██║╚██╗██║   ██║
+     ██║   ╚██████╔╝███████╗╚██████╔╝██║ ╚████║   ██║
+     ╚═╝    ╚═════╝ ╚══════╝ ╚═════╝ ╚═╝  ╚═══╝   ╚═╝
+  PR reviews that look twice
+```
+
+Yolont is an LLM pull request reviewer for **GitHub and GitLab**. It reads a merge request,
+checks it against *your* team's conventions and the parts of the codebase that bite, scores it
+0–100, and posts one comment. Run it in a terminal, where you get the last word on every
+finding, or in CI, where it comments on every MR.
+
+This is the long version. For the short one, see the [README](../README.md).
+
+---
+
+## Table of contents
+
+0. [Why "Yolont"?](#0-why-yolont)
+1. [The 30-second pitch](#1-the-30-second-pitch)
+2. [Install](#2-install)
+3. [First run: the wizard](#3-first-run-the-wizard)
+4. [Reviewing a PR](#4-reviewing-a-pr)
+5. [How the score is made](#5-how-the-score-is-made)
+6. [Conventions](#6-conventions)
+7. [Zones: where the dragons live](#7-zones-where-the-dragons-live)
+8. [Weights and the rubric](#8-weights-and-the-rubric)
+9. [Change type](#9-change-type)
+10. [Memory: Yolont learns from you](#10-memory-yolont-learns-from-you)
+11. [Memory repos: share it with your team](#11-memory-repos-share-it-with-your-team)
+12. [The panel](#12-the-panel)
+13. [CI: GitHub Actions](#13-ci-github-actions)
+14. [CI: GitLab](#14-ci-gitlab)
+15. [LLM providers](#15-llm-providers)
+16. [Where things live](#16-where-things-live)
+17. [Security model (the paranoid chapter)](#17-security-model-the-paranoid-chapter)
+18. [Command reference](#18-command-reference)
+19. [Environment variables](#19-environment-variables)
+20. [Troubleshooting & FAQ](#20-troubleshooting--faq)
+21. [Glossary](#21-glossary)
+
+---
+
+## 0. Why "Yolont"?
+
+Every team has That Merge. Friday, 17:58. Two thousand lines. The description says `fix`.
+The reviewer scrolls straight to the bottom and types `LGTM 🚀`. That's a **YOLO merge**.
+
+Yolont is the contraction nobody asked for:
+
+```
+YOLO + n't  →  YOLO-n't  →  yolont
+```
+
+Same pattern as *don't*, *won't*, *shan't*. It means **"not YOLO"**: *you only live once, so
+don't spend it on a postmortem.*
+
+More facts about the name, in descending order of seriousness:
+
+- **It's a real command.** Six lowercase letters, no dashes, no capitals, nothing to
+  shift-key. It sits next to `git` and `grep` and fits in.
+- **It was free.** npm, PyPI, crates.io, Homebrew, and GitHub were all unclaimed. Most good
+  four-letter words were taken in 2014 by packages with one star and a README that says
+  `TODO`. (`nolo`, the obvious opposite of YOLO, was one of them.)
+- **Pronunciation:** "yo-LONT". Rhymes with "don't". Which is the point.
+- **The banner fades from cyan to magenta** because a reviewer should have some joy left too.
+- **Formerly known as:** `pr-score`, then `ethos`. If you see either name in an old pipeline,
+  it still works (see [Renamed from Ethos](#renamed-from-ethos)).
+
+What Yolont is **not**:
+
+- A gatekeeper by default. It posts a score and blocks nothing unless you
+  [turn gating on](#gating).
+- A replacement for human review. It's the colleague who reads every line *before* the human
+  does, so the human can spend their attention on what matters.
+- Something that phones home. No telemetry. Your diff goes only to the LLM *you* configured,
+  and only after a secret scan passes. The only other services are the optional ones you
+  switch on yourself (see [Optional services](#optional-services)).
+
+---
+
+## 1. The 30-second pitch
+
+```
+┌──────────────┐   diff    ┌──────────┐  clean?  ┌───────────┐  findings  ┌──────────┐
+│  MR / PR     │ ────────▶ │ gitleaks │ ───────▶ │    LLM    │ ─────────▶ │  score   │
+│ (GitHub/GL)  │           └──────────┘   yes    │ + rubric  │            │  0..100  │
+└──────────────┘                │ no              │ + conv.   │            └────┬─────┘
+                                ▼                 │ + zones   │                 │
+                          🔴 hard stop,           │ + memory  │                 ▼
+                          nothing sent            └───────────┘          one comment
+                                                                        (you review it
+                                                                         first, locally)
+```
+
+- **Conventions:** *your* rules, not generic best practice. Generated from your repo, edited
+  by you.
+- **Zones:** "this folder runs on every request, look harder here."
+- **Memory:** when you correct a score and say *why*, Yolont remembers for that author and
+  that project.
+- **Memory repos:** share that memory with your team through a normal git repo, with merge
+  requests, so nobody's opinion lands unreviewed. (Yes, the reviewer's memory gets reviewed.
+  It's reviews all the way down.)
+
+---
+
+## 2. Install
+
+### Requirements
+
+| Thing | Why | Check |
+|---|---|---|
+| Node **22.13+** | uses the built-in `node:sqlite` | `node -v` |
+| [gitleaks](https://github.com/gitleaks/gitleaks#installing) on `PATH` | scans every diff before any LLM sees it | `gitleaks version` |
+| git | local diffs, memory repos | `git --version` |
+| A token for your git host | reads MRs, posts comments | see [Tokens](#tokens) |
+| An LLM | does the reading | see [LLM providers](#15-llm-providers) |
+
+No gitleaks means no LLM call. That's on purpose: *fail closed* (see
+[chapter 17](#17-security-model-the-paranoid-chapter)).
+
+### Zero install: npx
+
+Don't want to install anything? Try it first:
+
+```bash
+cd ~/code/your-project
+npx yolont                  # the wizard, then pick a PR to review
+npx yolont panel            # the local panel
+npx yolont review https://github.com/acme/api/pull/42
+npx yolont --help
+```
+
+npx downloads Yolont into its cache the first time and reuses it after that. Your settings,
+tokens and reviews live in your home folder (see [chapter 16](#16-where-things-live)), not in
+the npx cache, so they survive between runs and when you switch to a global install.
+
+To pin a version, or to pick up a new one:
+
+```bash
+npx yolont@0.1.0            # exactly this version
+npx yolont@latest           # check the registry for a newer one
+```
+
+In examples throughout this guide, `yolont …` means `npx yolont …` if you haven't installed it.
+
+### Global install (if you use it daily)
+
+```bash
+npm install -g yolont
+yolont --help
+npm update -g yolont        # later, to upgrade
+```
+
+A global install starts instantly and works offline once installed. Use it once you're past the
+"trying it" stage.
+
+### From a checkout (contributors)
+
+```bash
+git clone <this repo> yolont && cd yolont
+npm ci
+npm pack                          # builds the panel and the CLI, makes yolont-<version>.tgz
+npm install -g ./yolont-*.tgz
+yolont --help
+```
+
+Run `npm pack` and `npm install -g` again after pulling new code.
+
+### From source, without installing
+
+```bash
+cd yolont/local
+npm install
+npx tsx cli.ts            # same as `yolont`
+npx tsx cli.ts panel      # same as `yolont panel`
+```
+
+Want the command name anyway? Alias it:
+
+```bash
+echo 'alias yolont="npx --prefix ~/code/yolont/local tsx ~/code/yolont/local/cli.ts"' >> ~/.zshrc
+```
+
+### Nerd Fonts (optional, recommended)
+
+On first run, the wizard shows a few icons and asks whether they render. If you see icons,
+answer yes and the menu gets them. If you see `□ □ □`, answer no and you get clean plain
+text. Nothing ever renders as tofu. Change it later with `icons: nerd` or `icons: plain` in
+`config.yaml`.
+
+Get a font at [nerdfonts.com](https://www.nerdfonts.com/) (JetBrainsMono Nerd Font is a
+safe pick) and set it as your terminal font.
+
+---
+
+## 3. First run: the wizard
+
+```bash
+cd ~/code/your-project
+yolont
+```
+
+Bare `yolont` in a terminal asks **only for what's missing**, then drops you at the main menu.
+Run it inside a checkout and it reads `origin`. Run it anywhere else and it asks you to paste a
+git address or an MR/PR URL.
+
+### Keys
+
+| Key | Does |
+|---|---|
+| **Esc** | back. Leaves the current step without saving it. In `yolont setup` it skips to the next step. On the main menu it exits. |
+| **Ctrl-C** | quit, right now |
+| **Space** / **Tab** | tick items in a multi-select list (Tab in the ones you can type to filter) |
+| **type** | filters long lists |
+| Backspace | only edits text, never goes "back" (hitting it by accident won't lose your work) |
+
+### The steps
+
+1. **Git host & token.** Yolont detects GitLab or GitHub from the address. It then shows a
+   link that opens your host's token page with the right scopes already filled in, asks for
+   the token, and checks it by reading the project. A token that can't see the project isn't
+   saved.
+2. **LLM.** Pick a provider, a model and a key. Yolont makes a **real test review call** on a
+   one-line diff before saving anything, so a typo in the base URL shows up now, not halfway
+   through your first real review.
+3. **Memory repo.** Which shared memory this project uses, or *None* (only your own). Asked
+   once per project. See [chapter 11](#11-memory-repos-share-it-with-your-team).
+4. **Conventions.** Generate, start from a template, use an existing file, or write your own.
+   See [chapter 6](#6-conventions).
+5. **Zones** (optional). See [chapter 7](#7-zones-where-the-dragons-live). Skip it and the
+   wizard remembers you skipped it.
+6. **Scoring weights.** Keep the defaults, pick a preset, or set your own. See
+   [chapter 8](#8-weights-and-the-rubric).
+
+### The main menu
+
+```
+  ╭─ Yolont ─────────────────────────────────────────────╮
+  │ Project      web/shop · gitlab.corp.io               │
+  │ LLM          opencode-zen · deepseek-v4-flash-free   │
+  │ Memory       frontend · 2 to send                    │
+  │ Change type  Label                                   │
+  ╰──────────────────────────────────────────────────────╯
+
+    Review an open MR/PR
+    ✓ Git host & token
+    ✓ LLM
+    ✓ Conventions
+    ✓ Zones
+    ✓ Scoring weights
+    Memory repo · frontend · 2 to send
+    Change type: Label
+    Remove saved…
+    Exit
+```
+
+Every step can be revisited from here. Each one shows what's saved first and asks
+*keep / change*. **Remove saved…** deletes LLM profiles (with their keys), git hosts (with their
+tokens), memory repos, and old *"no memory repo"* answers. It asks before each deletion and
+warns if you'd lose changes you haven't sent.
+
+`yolont setup` walks every step in order without the menu.
+`yolont setup --step llm` runs a single step.
+
+---
+
+## 4. Reviewing a PR
+
+From the menu, choose **Review an open MR/PR** and pick one from the list. Or skip the menu:
+
+```bash
+yolont review https://github.com/acme/api/pull/42
+yolont review https://gitlab.corp.io/web/shop/-/merge_requests/1337
+yolont review <url> --focus "the retry logic in the payment client; ignore lint churn"
+```
+
+What happens:
+
+1. **Focus (optional).** *"Anything specific to emphasize?"* Free text, for this review only.
+   It goes into the prompt and is never stored as a convention. Press Enter to skip.
+2. **Diff.** From local `git diff` when you're in a checkout of that project with the PR head
+   checked out, otherwise from the forge API.
+3. **Secret scan.** gitleaks runs. A hit stops the review, and nothing is sent anywhere.
+4. **Change type.** Depending on [the mode](#9-change-type), you confirm or pick what kind of
+   change this is.
+5. **LLM review.** One call covers all LLM categories.
+6. **You're the boss.** For each finding: **keep, edit, or drop**. Then *"Do you agree with the
+   score?"* If not, pick the category, give the score it deserves, and **say why**. That "why"
+   is what Yolont learns from (see [chapter 10](#10-memory-yolont-learns-from-you)).
+7. **Post?** Default **no**. If yes, one summary comment goes up, plus one inline thread per
+   finding that has a file and line. The author can reply right on the finding.
+8. **Sync.** If the project uses a memory repo with auto-sync on, your review is sent to it.
+
+### Crash-proof
+
+Hit Ctrl-C or close the laptop mid-review, and nothing is lost. Run the same review again and
+Yolont asks:
+
+```
+◆  A review of this commit was saved 11/29/2026, 14:02 (score 86/100)
+│  ● Use the saved review   (no new LLM call)
+│  ○ Review again
+```
+
+The cache holds your 3 most recent unfinished sessions, at
+`~/.local/share/yolont/sessions.json`, and clears itself when a review finishes.
+
+### What the comment looks like
+
+```markdown
+## 🟢 PR Score: 86 / 100
+**Type:** Bug fix (title prefix "fix:")
+
+| Category | Score | Weight | Status |
+|---|---|---|---|
+| conventions | 90/100 | 30% | ok |
+| maintainability | 80/100 | 30% | ok |
+| ai_authenticity | 85/100 | 20% | ok |
+| security | 100/100 | 12% | ok |
+| pr_hygiene | 80/100 | 8% | ok |
+
+### Top findings
+- **major** `src/pay/retry.ts:41`: retries a non-idempotent POST …
+
+### Zones
+(a Mermaid diagram of touched zones)
+
+### Author trend
+Last 5 score(s): 71, 78, 80, 84, 86. Recurring weak category: **maintainability** (avg 76/100).
+```
+
+🟢 at or above the threshold, 🟡 within 15 points of it, 🔴 below that. Yolont edits its own comment on later runs instead of piling up new ones.
+
+---
+
+## 5. How the score is made
+
+```
+final = Σ (category score × weight) / Σ weights of categories that had data
+```
+
+- **LLM categories** (`conventions`, `maintainability`, `ai_authenticity`, `security`): the
+  LLM returns findings with a severity. Each severity costs points (minor −3, major −8,
+  critical −20). **The model's own number is advisory only.** The score is recomputed from the
+  findings, so the LLM can't wave a PR through by writing "95, looks great!".
+- **Density, not count.** Penalties scale with the size of the change. One major bug in a
+  30-line change hurts more than two criticals spread over 30 files. With the defaults:
+  1 file / 30 lines → ×2.32, 5 files / 200 lines → ×0.68, 30 files / 600 lines → ×0.25
+  (the floor). Big PRs can't hide their findings in the noise, but they don't get crushed
+  either.
+- **Deterministic categories** (`pr_hygiene`): computed, no LLM. A score of 100 up to
+  `max_lines` (500 by default), then down linearly to 0 at twice that. Small PRs are good PRs.
+- **Missing data:** if a category's source has nothing in this run (for example no test report),
+  it's left out and its weight is shared among the others. The comment says so. Nothing is
+  silently dropped.
+- **Build broken?** Yolont reads your pipeline's job results, skips the LLM call (no point
+  paying to review code that doesn't compile), and says so.
+
+### The default categories
+
+| Category | Weight | What it hunts |
+|---|---:|---|
+| `conventions` | 30 | Your `conventions.md`, rule by rule, including file paths and placement |
+| `maintainability` | 30 | Readability, complexity, duplication, drift. "Will this hurt in six months?" |
+| `ai_authenticity` | 20 | Raw, unedited AI output: placeholder names, comments that explain `i++`, try/catch around things that can't throw, abstractions with one implementation |
+| `security` | 12 | Injection, unsafe deserialization, missing auth checks, OWASP-shaped things |
+| `pr_hygiene` | 8 | Size. Purely a diff-size check, no LLM |
+
+Yes, an AI reviewer has a category for catching unreviewed AI code. We are aware of the irony.
+We have embraced it.
+
+---
+
+## 6. Conventions
+
+Conventions are the heart of the review. Generic rules give generic reviews, and "consider
+adding comments" helps no one. Yolont wants **your** rules: *"API handlers live in
+`src/routes/<resource>/`, one per file"*, *"never import from `../../`"*, *"use `tv()` for variant
+styles"*.
+
+### Getting a conventions file
+
+The wizard's **Conventions** step (or `yolont conventions generate`) offers:
+
+- **Generate from the repo.** Pick the folders that best show how you work (type to filter,
+  Tab to select). Untick any file you don't want sent. Yolont reads instruction files
+  (`AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING`, `.cursorrules`), the README, lint, format and
+  build configs, and a sample of source and test files.
+  - It **never** reads `.env*`, keys, lockfiles, binaries or symlinks.
+  - You see the full file list *before* anything is sent.
+  - gitleaks scans the exact prompt, and any flagged file is dropped.
+  - The LLM shows what it understood, then a draft. You edit it, save it or throw it away.
+- **Start from** the closest built-in file (matched on the detected stack).
+- **Use an existing file.** Paste a path or drag the file into the terminal. `~`, relative
+  paths, `file://` and escaped spaces all work. It's copied in, and the original is left alone.
+- **Write or paste** it in `$EDITOR`.
+
+### The line limit
+
+Conventions go into **every** review prompt, so they're capped at **300 lines** by default (the
+draft shows `N/300`). The generator aims for about 80% of the cap. If you need more:
+
+```yaml
+# ~/.config/yolont/config.yaml
+conventionsMaxLines: 500     # 20..2000
+```
+
+A longer file costs more tokens on every review, and the model pays less attention to each
+rule.
+
+### Sharing it
+
+The file is saved to `~/.config/yolont/projects/<host>/<group>/<project>/conventions.md`.
+Commit it to the repo as **`.yolont/conventions.md`** and the whole team, plus CI, uses it. A
+repo file always wins over your personal copy.
+
+---
+
+## 7. Zones: where the dragons live
+
+Not all code is equal. A typo in a docs page is a typo. A typo in `middleware.ts` is an
+incident with a Slack channel. **Zones** tell the reviewer where to look harder.
+
+| Level | Meaning |
+|---|---|
+| 🔴 **red** | Runs on every start, request or render, or is hard to undo (entry points, migrations, root layout, middleware) |
+| 🟠 **amber** | Widely shared (config, public API, shared components, CI/build) |
+| 🟢 **green** | Rarely runs, local blast radius |
+
+```yaml
+# .yolont/zones.yaml
+zones:
+  - id: migrations
+    level: red
+    paths: ["migrations/**", "prisma/migrations/**"]
+    why: "Runs against production data and is hard to undo"
+    watch_for: ["locking a large table", "no rollback path", "data loss on column drop"]
+```
+
+- **Generate:** `yolont zones generate` drafts zones from stack templates (`react-spa`,
+  `nextjs`, `node-api`, plus `generic`, which applies to every stack). It keeps only globs that
+  match real files and shows each zone with its file count. Then you save, edit (validated
+  before saving), or skip. **Nothing is sent anywhere**: no LLM is involved.
+- **See them:** `yolont zones web/shop` prints the zone map as Mermaid.
+- **Import graph:** `yolont zones graph web/shop --repo .` writes `zones.graph.json`. A file
+  that *imports into* a red zone gets flagged too. Commit it as `.yolont/zones.graph.json` for
+  CI.
+- **History:** `yolont backfill <project> --zones` matches past MRs to zones, with no LLM.
+
+---
+
+## 8. Weights and the rubric
+
+The wizard's **Scoring weights** step offers:
+
+| Preset | conventions | maintainability | ai_authenticity | security | pr_hygiene |
+|---|---:|---:|---:|---:|---:|
+| Conventions-first (default) | 30 | 30 | 20 | 12 | 8 |
+| Balanced | 20 | 20 | 20 | 20 | 20 |
+| Security-first | 20 | 20 | 15 | 35 | 10 |
+
+**Custom** shows a running total. If yours doesn't add up to 100, Yolont offers to scale it
+(largest-remainder rounding, so it always lands on exactly 100, because a rubric that sums to
+99.9999 is a bug report waiting to happen).
+
+The panel's **Scoring** tab does the same with sliders. It also replays your last 20 reviews
+with the new weights and shows which ones would flip between pass and fail *before* you save.
+
+### The rubric file
+
+`.yolont/rubric.yml` (the built-in default is [`.pr-reviewer/rubric.yml`](../.pr-reviewer/rubric.yml)):
+
+```yaml
+version: 1
+gate: false          # informational by default
+threshold: 80        # passing score
+max_lines: 500       # pr_hygiene starts dropping after this
+severity_penalties: { minor: 3, major: 8, critical: 20 }
+categories:
+  - name: conventions
+    weight: 30
+    type: llm        # llm | deterministic | hybrid
+    description: >
+      ...this text IS the instruction to the LLM for this category...
+  - name: pr_hygiene
+    weight: 8
+    type: deterministic
+    source: diff_size   # diff_size | test_report | job:<substring of a job name>
+```
+
+Add your own categories. `type: hybrid` with `source: job:lint` mixes your lint job's result
+with the LLM's opinion. A category's `description` is the prompt for that category, so write it
+like you'd brief a new senior hire.
+
+### Gating
+
+Yolont blocks nothing until you **both** set `gate: true` and make the CI job blocking
+(`allow_failure: false` on GitLab, a required status check on GitHub). Before turning it on,
+read [CI and `.yolont/`](#ci-and-yolont).
+
+---
+
+## 9. Change type
+
+A refactor and a feature should not be reviewed the same way. A refactor that changes behavior
+is a bug. A feature without tests is a future bug. Yolont knows ten kinds of change:
+
+`feature` · `bugfix` · `refactor` · `performance` · `tests` · `docs` · `chore` · `ci` · `revert` · `mixed`
+
+Choose a mode in the wizard menu (**Change type**), or with `YOLONT_CHANGE_TYPE` in CI:
+
+| Mode | What it does | Cost |
+|---|---|---|
+| **`label`** (default) | The review call also names the type. Shown on the comment and in the panel. The review itself is unchanged. Locally you confirm it after the review. | free (same call) |
+| **`steer`** | The type is settled **first**, from the title prefix (`fix:`, `refactor(api):`), the branch (`feat/…`, `dependabot/…`) or labels, otherwise one small extra LLM call. You confirm it, then the review gets that type's checks. | one small call when no hint matches |
+| **`off`** | Nothing. | none |
+
+Examples of the checks in `steer` mode:
+
+- **refactor:** "Should not change behavior. Flag changed conditions, defaults, error handling
+  or signatures. Flag tests that were edited to pass." (Those are the sneaky ones.)
+- **bugfix:** "Root cause, not symptom. There should be a regression test that reproduces the
+  bug."
+- **performance:** "Ask for evidence. *Feels faster* is not a benchmark."
+- **docs / tests / chore / ci:** a lighter review that doesn't penalize missing tests. These
+  light types are **only** accepted when *every* changed file fits. A "docs" PR that also edits
+  `src/auth.ts` gets `mixed`. Nice try.
+
+Change type never changes weights or scores. It changes what the reviewer looks *for*. The
+panel's **Reviews** page filters by type and shows the average score per type, so you can see
+which kinds of change your team gets wrong most often.
+
+---
+
+## 10. Memory: Yolont learns from you
+
+A reviewer with no memory makes the same wrong call forever. Yolont has memory, and **you**
+train it.
+
+```
+  review ──▶ you disagree ──▶ correction + WHY ──┐
+     ▲                                           │
+     │                                           ▼
+  insights in prompt  ◀──────── distill ◀── replies on findings
+```
+
+1. **Review**, and correct the score when it's wrong. *"Security 60 → 90: this endpoint is
+   internal-only behind the gateway."* **The reason is what matters.** A bare number teaches
+   nothing.
+2. **Sync replies** (optional). If you posted findings as threads and the author replied:
+   `yolont sync-replies <url>`. Replies are collected, with no LLM cost.
+3. **Distill** when a batch has piled up (around 5–10 corrections per author):
+   `yolont distill --author alice --project 123`. One LLM call turns corrections and replies
+   into a few short **insights**. A plain "fixed it" reply teaches nothing. A reply that shows
+   the flagged pattern is actually fine does.
+4. **Next review:** that author's insights and recent corrections go into the prompt
+   automatically.
+
+Scoping:
+
+- `--project` means the insight applies to that repo only. *"Uses the design system's `tv()`
+  correctly"* shouldn't follow Alice into a Go service.
+- Without `--project`, the insight applies to all of that author's repos. Use this for truly
+  general habits like *"writes vague PR descriptions"*.
+
+**Backfill** (`yolont backfill <project>`) mines old merged MRs' human review comments for the
+panel. It doesn't train memory by itself. Only corrections do. `--with-llm` also re-scores old
+MRs to give you a baseline, which costs LLM calls.
+
+In the panel, 👍 on a finding means "correct" (an insight for that author) and 👎 means "false
+positive" (a project-wide insight, and the penalty is refunded).
+
+---
+
+## 11. Memory repos: share it with your team
+
+Your memory is on your laptop. Your teammates have their own. A **memory repo** is a plain git
+repo where the team pools reviews, corrections, insights, conventions and zones, so the
+reviewer's memory is shared by everyone.
+
+### The rules
+
+1. **One project, one memory repo** (or none). The frontend repos use `frontend-memory`, the
+   backend repos use `backend-memory`.
+2. **Repos switch, they never merge.** Point a project at another memory repo and its memory
+   *switches*. Two teams' opinions never get mixed into one. That's a feature: a memory repo is
+   a module you plug in, not a soup.
+3. **Same host only.** A project on `gitlab.corp.io` can only use a memory repo on
+   `gitlab.corp.io`. Host matching is exact, so company memory can't end up on your personal
+   GitHub by accident.
+4. **Merge requests, not pushes.** Your changes go to your own branch `yolont/<you>` and open
+   (or update) a merge request. **Only what's merged reaches anyone's reviews.** Protect `main`.
+   Yes: the reviewer's memory gets code-reviewed. Turtles all the way down. 🐢
+5. **Pull-only is fine.** Teammates who can't push still get the merged memory.
+
+### Set one up
+
+1. Create an empty **private** repo on your git host and **protect its main branch**.
+2. In the wizard: **Memory repo → Add a memory repo on `<host>`**, then paste its address. Or:
+
+```bash
+yolont source add frontend git@gitlab.corp.io:team/frontend-memory.git --name "Ada Lovelace"
+yolont source use https://gitlab.corp.io/web/shop --source frontend
+yolont sync
+```
+
+### Daily life
+
+| You see | It means |
+|---|---|
+| `Memory repo · frontend · 3 to send` (orange) | You have local changes that haven't been sent |
+| `Memory repo · frontend · 80 waiting for merge` (cyan) | Sent. The MR isn't merged yet |
+| `Memory repo · frontend` | Everything you sent is merged |
+
+- **Auto-sync:** each finished review is sent right away, and `yolont panel` syncs on start.
+  Turn it off per repo with `autoSync: false` in `config.yaml`.
+- **Manual:** `yolont sync` (sends and gets), `yolont sync --pull` (only gets),
+  `yolont sync --source frontend` (one repo).
+- **Squash-merged?** Fine. Yolont notices, rebuilds your branch on top of `main`, and carries
+  on.
+- **Solo repo, no MRs wanted?** Set `review: false` in the repo's `yolont-source.yaml` and sync
+  pushes straight to `main`.
+- **The MR** opens automatically if you've saved a token for that host. Otherwise sync prints a
+  link to open it yourself.
+
+### Switching and leaving
+
+```bash
+yolont source use <address> --source backend   # switch this project to another memory repo
+yolont source stop <address>                   # back to your own memory only
+yolont source rm frontend                      # forget a memory repo on this machine
+yolont source rm frontend --force              #   ...even with unsent changes (they're lost)
+yolont source ls                               # what's connected, and what uses what
+```
+
+`source rm` removes the local copy and everything that came *from* that repo. Your own reviews
+stay, and the remote repo is untouched.
+
+Before anything leaves your machine, gitleaks scans it. If gitleaks can't run, nothing is sent.
+
+---
+
+## 12. The panel
+
+```bash
+yolont panel            # → http://127.0.0.1:4173/?token=…
+```
+
+The panel is a local web app that listens on `127.0.0.1` **only**. Every start prints a new
+one-time token, and every API call needs it (old bookmarks get "access token needed", which is
+intended).
+
+| Page | What's there |
+|---|---|
+| **Reviews** | Every review, with score, author, change type, filters, and average score per type |
+| **Review detail** | Findings, their threads and replies, 👍/👎, nearby mined human comments |
+| **Findings** | All findings across reviews |
+| **Authors** | Per-author trends, comment volume, history |
+| **Memory** | Corrections and insights, and which repo each one belongs to |
+| **Zones** | Zone maps |
+| **Projects** | A setup checklist plus tabs: **Conventions** editor, **Zones** editor, **Scoring** sliders with a 20-review replay |
+| **Settings** | Git hosts and LLM profiles: add, test (with latency), set as default, replace a key, remove |
+
+At the top: a **memory repo picker** (one repo at a time, or *No memory repo (mine only)*) and a
+**Sync memory repos** button that shows `N to send` or `N waiting for merge`.
+
+**Secrets are write-only.** You can set them, but you'll never see them again: only a mask is
+shown. A masked value is never accepted back as a secret.
+
+When the GitLab environment variables are set, 👍/👎 votes on findings that were posted as
+threads are mirrored as one reply per thread, edited in place, and 👎 resolves the thread.
+
+---
+
+## 13. CI: GitHub Actions
+
+1. Add one LLM key as a repo secret (Settings → Secrets and variables → Actions), e.g.
+   `ANTHROPIC_API_KEY`.
+2. Copy [`templates/yolont.github-workflow.yml`](../templates/yolont.github-workflow.yml) to
+   `.github/workflows/yolont.yml` and point `uses:` at this repo, **pinned to a tag or SHA**.
+3. Optionally commit `.yolont/conventions.md`, `.yolont/zones.yaml` and `.yolont/rubric.yml`.
+
+```yaml
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write     # the summary comment and the `llm-reviewed` label use the issues API
+  actions: read     # job results (lint, tests) feed the score
+
+jobs:
+  yolont:
+    runs-on: ubuntu-latest
+    needs: [lint, test]          # only jobs in this same workflow are visible
+    steps:
+      - uses: actions/checkout@v4
+      - uses: <owner>/yolont@<tag-or-sha>
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          # YOLONT_CHANGE_TYPE: steer
+```
+
+**Fork PRs:** GitHub gives fork runs no secrets, so Yolont skips them with a message. For a
+public repo that accepts forks, use `pull_request_target` (commented out in the template).
+Yolont then reads the PR **only through the API and never runs its code**, and the rubric and
+conventions come from *your* branch, not the PR's.
+
+---
+
+## 14. CI: GitLab
+
+1. Create a **project or group access token**: scope `api`, role Developer. Not a personal
+   token.
+2. CI/CD variables, masked and protected: `GITLAB_API_TOKEN` plus one LLM key.
+3. Build the image from this repo's `Dockerfile` (its own `.gitlab-ci.yml` does it on the
+   default branch), then include the template:
+
+```yaml
+include:
+  - project: '<group>/yolont'
+    ref: main
+    file: 'templates/yolont.gitlab-ci.yml'
+```
+
+A **group** token sees the author's MRs across the whole group, so the author trend covers all
+those repos. A project token sees only its own project.
+
+The job is `allow_failure: true` by default. Old pipelines using
+`templates/pr-score.gitlab-ci.yml` and `/opt/pr-score/index.js` still work.
+
+Self-hosted GitLab note: the local diff fetches `CI_MERGE_REQUEST_DIFF_BASE_SHA` directly, which
+needs `uploadpack.allowReachableSHA1InWant`. Without it, Yolont fetches the target branch at
+depth 50 (`YOLONT_GIT_DEPTH`), and if that still fails it uses the API diff.
+
+### CI and `.yolont/`
+
+In CI, `.yolont/` is read from the checked-out code. In a GitLab MR pipeline or a GitHub
+`pull_request` run, that's **the MR's own code**, so an MR can edit its own rubric and give
+itself a 100. Harmless while Yolont is informational. **Before you gate merges**, protect
+`.yolont/` with CODEOWNERS, or use `pull_request_target` on GitHub.
+
+---
+
+## 15. LLM providers
+
+Locally, the wizard's LLM step offers:
+
+| Preset | Notes |
+|---|---|
+| Anthropic (Claude API) | default model `claude-opus-5-5`; `claude-sonnet-5-5` is cheaper |
+| OpenCode Zen | has a free tier |
+| OpenRouter | many models, one key |
+| OpenAI | |
+| Other OpenAI-compatible gateway | any base URL |
+| Ollama | local, offline, **no key**, your diff never leaves the machine |
+
+You can have several profiles and switch the default. A saved key is only ever sent to **its
+own** profile's provider and base URL.
+
+In CI, set one of these. **The first one set wins:**
+
+| Variable | Notes |
+|---|---|
+| `ANTHROPIC_API_KEY` (+ `ANTHROPIC_MODEL`) | Claude API |
+| `OPENCODE_ZEN_API_KEY` (+ `OPENCODE_ZEN_MODEL`) | key at opencode.ai/auth |
+| `OPENCODE_ZEN_GO_API_KEY` (+ `OPENCODE_ZEN_GO_MODEL`) | second gateway |
+| `OMNI_API_KEY` + `OMNI_BASE_URL` (+ `OMNI_MODEL`) | any OpenAI-compatible gateway |
+| `OLLAMA_URL` (+ `OLLAMA_MODEL`) | self-hosted, offline |
+
+### Optional services
+
+Both are off until you configure them:
+
+- **Jev** (typesafe.ai) is a noise filter. With `TYPESAFE_API_KEY` set (or
+  `yolont config set-secret jev`), each LLM finding is sent to Jev together with the
+  relevant diff context, and findings it judges to be likely false positives are dropped. If
+  Jev fails or is unreachable, every finding passes through unfiltered, so an outage can never
+  raise a score. Turn it off with `JEV_DISABLED=1`.
+- **MinIO / S3** caches author history between CI runs (`MINIO_*` variables). Without it,
+  Yolont rebuilds history from its own past comments.
+
+---
+
+## 16. Where things live
+
+| What | Where |
+|---|---|
+| Settings (no secrets) | `~/.config/yolont/config.yaml` |
+| Secrets | OS keychain (macOS Keychain, Windows Credential Manager, Linux Secret Service) |
+| Secrets, no keychain | `~/.config/yolont/credentials.json` (0600), encrypted when `YOLONT_PASSPHRASE` is set |
+| Per-project files | `~/.config/yolont/projects/<host>/<group>/<project>/` |
+| Reviews database | `~/.local/share/yolont/yolont.db` (Windows: `%LOCALAPPDATA%\yolont`) |
+| Crash-recovery cache | `~/.local/share/yolont/sessions.json` |
+| Memory repo clones | `~/.local/share/yolont/sources/<name>/` |
+| Team-shared, in a repo | `<repo>/.yolont/` |
+
+**Lookup order** for conventions, zones and the rubric (the first one found wins):
+
+1. `<checkout>/.yolont/`, but only when you're inside a checkout whose `origin` is that project
+2. `~/.config/yolont/projects/<host>/<path>/`
+3. the built-ins
+
+**Settings precedence:** shell env > repo-root `.env` (read only until `config.yaml` exists) >
+config.
+
+Want to start over? Delete `yolont.db`. Want to test without touching your real setup?
+
+```bash
+YOLONT_CONFIG_DIR=/tmp/yt/config YOLONT_DATA_DIR=/tmp/yt/data YOLONT_NO_KEYCHAIN=1 yolont
+```
+
+> ⚠️ **The database holds identifiable performance data about real people**: per-author scores,
+> corrections and comments. Treat it like HR data. Don't attach it to bug reports, don't commit
+> it, and don't put it in a public memory repo.
+
+### Renamed from Ethos
+
+Yolont used to be called Ethos. Nothing gets left behind:
+
+| Old | What happens |
+|---|---|
+| `~/.config/ethos`, `~/.local/share/ethos` | moved to the `yolont` folders on first run; `ethos.db` becomes `yolont.db` |
+| keychain entries under `ethos` | read as a fallback, then copied over |
+| `ETHOS_*` env vars | still read, as aliases of `YOLONT_*` |
+| `.ethos/` in repos, `ethos-source.yaml` in memory repos | still read |
+| `/opt/ethos`, `/opt/pr-score` in the image | symlinks to `/opt/yolont` |
+
+---
+
+## 17. Security model (the paranoid chapter)
+
+Yolont reads other people's code and holds tokens that can comment on it. So:
+
+- **gitleaks first, always.** Every diff and every conventions prompt is scanned before an LLM
+  sees it, and so is everything a memory repo sync sends. A hit means a hard stop, whatever
+  `gate` says. **If gitleaks can't run, nothing is sent.** Fail closed.
+- **Tokens stay on their host.** A token saved for `gitlab.corp.io` is sent only to
+  `gitlab.corp.io`. In CI, `GITLAB_API_TOKEN` goes only to `CI_SERVER_URL`'s host and
+  `GITHUB_TOKEN`/`GH_TOKEN` only to github.com. An LLM key goes only to its own profile's
+  provider and base URL.
+- **Nothing is saved behind your back.** Tokens are saved only when you explicitly save them.
+- **Never logged.** Tokens and keys don't appear in output. Memory repo URLs are shown without
+  any `user:token@` part.
+- **git never prompts.** Memory repo syncs run non-interactively, so a missing credential is an
+  error, not a hang waiting for a password.
+- **Memory doesn't leak.** A project's prompt only includes memory from its own memory repo (or
+  yours). Only projects *you* bound to a repo, on that repo's host, are exported to it. What a
+  memory repo's manifest claims binds nothing.
+- **The panel** listens on `127.0.0.1`, needs a per-start token, and never returns a saved
+  secret.
+- **Fork PRs are never executed.** With `pull_request_target`, Yolont reads them only through
+  the API.
+- **Optional services leave the machine too.** Jev receives findings plus diff context, and MinIO
+  receives author history, but only when you configure them (see
+  [Optional services](#optional-services)).
+- **Comment spoofing:** on GitHub, only comments from a bot or a repo member count as earlier
+  Yolont comments. Pasting the marker into your own comment doesn't fake a history.
+
+Found a hole? Report it privately to the maintainers, not as a public issue.
+
+---
+
+## 18. Command reference
+
+```
+yolont                                    guided: set up what's missing, then the menu
+yolont setup [<address>] [--step forge|llm|conventions|zones|weights]
+yolont review <MR/PR URL> [--pipeline-id N] [--focus "..."]
+yolont sync-replies <MR/PR URL>
+yolont distill [--author <user>] [--project <id>] [--host h]
+yolont backfill <project-id | group/project> [--host h] [--max-mrs 1000] [--with-llm] [--zones]
+yolont panel [--port 4173]                (alias: dashboard)
+
+yolont conventions generate|edit [<address>] [--repo <checkout>]
+yolont zones generate|edit [<address>] [--repo <checkout>]
+yolont zones <group/project> [--host h]                  print the zone map (Mermaid)
+yolont zones graph <group/project> --repo <checkout>     write zones.graph.json
+
+yolont source add <name> <git-url> [--name <your name>] [--host <git host>]
+yolont source use <address> [--source <name>]
+yolont source stop <address>
+yolont source rm <name> [--force]
+yolont source ls
+yolont sync [--pull] [--source <name>]
+
+yolont config [show]
+yolont config import-env <path to .env>
+yolont config set-secret <forge:<host> | llm:<profile> | jev>
+yolont config delete-secret <name>
+
+yolont --help
+```
+
+`--host` on `source add` is required for a local-path memory repo, and it can override an SSH
+alias (`git@work:team/memory.git`), but it can't change a real https host.
+
+---
+
+## 19. Environment variables
+
+| Variable | Where | Does |
+|---|---|---|
+| `YOLONT_CONFIG_DIR` | CLI | config dir (default `~/.config/yolont`) |
+| `YOLONT_DATA_DIR` | CLI | data dir (default `~/.local/share/yolont`) |
+| `YOLONT_NO_KEYCHAIN` | CLI | `1` = use the credentials file, never the OS keychain |
+| `YOLONT_PASSPHRASE` | CLI | encrypts `credentials.json` |
+| `YOLONT_CHANGE_TYPE` | CI | `label` (default), `steer` or `off` |
+| `YOLONT_IMAGE` | GitLab CI | image to run (pin a tag) |
+| `YOLONT_GIT_DEPTH` | GitLab CI | fallback fetch depth (default 50) |
+| `RUBRIC_PATH`, `CONVENTIONS_PATH`, `ZONES_PATH`, `ZONES_GRAPH_PATH` | CI | override the `.yolont/` paths |
+| `GITLAB_API_TOKEN` | GitLab CI | project or group token, `api` scope |
+| `GITHUB_TOKEN` / `GH_TOKEN` | GitHub | job token or PAT |
+| `MINIO_ENDPOINT`, `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY`, `MINIO_BUCKET` | CI | cache author history (otherwise rebuilt from past comments) |
+| `TYPESAFE_API_KEY`, `JEV_MODEL`, `JEV_NOISE_THRESHOLD`, `JEV_DISABLED` | both | optional Jev noise filter (see [Optional services](#optional-services)) |
+| LLM keys | both | see [chapter 15](#15-llm-providers) |
+
+Every `ETHOS_*` spelling still works.
+
+### Tokens
+
+| Where | Token | Minimum |
+|---|---|---|
+| GitHub CLI | PAT | classic `repo`, or fine-grained: Pull requests + Issues read/write, Contents + Actions read |
+| GitHub Action | job token (automatic) | the permissions in [chapter 13](#13-ci-github-actions) |
+| GitLab CLI | personal access token | `api` |
+| GitLab CI | project or group access token | `api`, role Developer |
+
+---
+
+## 20. Troubleshooting & FAQ
+
+**`yolont: command not found`**
+It isn't installed globally. Use `npx yolont`, or `npm install -g yolont`. See [Install](#2-install).
+
+**`npx yolont` runs an old version.**
+npx reuses its cache. Run `npx yolont@latest` to check for a newer one.
+
+**"secret scan could not run"**
+gitleaks isn't on `PATH`. Install it. Yolont won't send a diff it couldn't scan, and that's by
+design.
+
+**The menu shows `□` instead of icons.**
+Your font has no Nerd Font glyphs. Set `icons: plain` in `config.yaml`, or install a Nerd Font.
+
+**The orange "to send" count disappeared.**
+Your changes were sent. Now they say `waiting for merge` until someone merges the memory repo
+MR.
+
+**Sync says it can't open the merge request.**
+No token is saved for the memory repo's host. Open the printed link by hand, or save a token
+for that host in the wizard.
+
+**"Several memory repos (…)"**
+You have more than one. Add `--source <name>`.
+
+**`source use` refuses my repo.**
+The memory repo is on a different host than the project. That's rule 3, and on purpose.
+
+**The review is "from the cache", but I changed the prompt.**
+Choose **Review again** when asked.
+
+**Conventions save refuses my file.**
+It's over the line limit. Trim it, or raise `conventionsMaxLines`.
+
+**"access token needed" in the panel.**
+Use the URL from this start. The token changes every time the panel starts.
+
+**The score looks wrong.**
+Then correct it, and say why. That's how Yolont gets better. Then `distill`.
+
+**Does Yolont train an AI model on my code?**
+No. It stores short text insights in a local database and puts them in the prompt. What the LLM
+provider does with requests is between you and your provider. Use Ollama if you need it fully
+offline.
+
+**Is it free?**
+Yolont is. Your LLM may not be. `label` mode adds no cost, and `steer` adds at most one small
+call per review.
+
+**Can it auto-fix the code?**
+No. It's a reviewer, not a committer. The fix is your job, and you keep the credit.
+
+---
+
+## 21. Glossary
+
+| Term | Meaning |
+|---|---|
+| **Forge** | GitHub or GitLab, the place your MRs live |
+| **MR / PR** | merge request / pull request, the same thing with different accents |
+| **Rubric** | categories, weights and threshold: how a score is computed |
+| **Conventions** | your team's rules, in one markdown file |
+| **Zone** | a path glob with a risk level (red, amber, green) |
+| **Correction** | you overriding a category score, with a reason |
+| **Insight** | a short lesson distilled from corrections and replies |
+| **Memory repo** | a git repo where a team shares reviews, memory, conventions and zones |
+| **Change type** | feature, bugfix, refactor… shapes what the review checks |
+| **Gate** | making a low score fail the pipeline |
+| **YOLO merge** | what Yolont exists to prevent |
+| **LGTM** | "Looks Good To Me". Historically, "I didn't read it". |
+
+---
+
+<sub>Yolont is source-available under [FSL-1.1-ALv2](../LICENSE.md): use, modify and redistribute it for anything except a
+competing commercial product, and each version becomes Apache-2.0 two years after release.
+Built by people who have been paged at 3am for a one-line change that "couldn't break anything".</sub>

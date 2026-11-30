@@ -1,4 +1,4 @@
-# Ethos zone template: Node.js API (Express, Fastify, Koa, NestJS).
+# Yolont zone template: Node.js API (Express, Fastify, Koa, NestJS).
 zones:
   - id: startup
     level: red

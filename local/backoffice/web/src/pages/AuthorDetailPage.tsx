@@ -66,7 +66,7 @@ export function AuthorDetailPage({ author, onBack }: { author: AuthorKey; onBack
       <div className="card">
         <h3>Insights ({detail.insights.length})</h3>
         {detail.insights.length === 0 ? (
-          <p>None yet — run `ethos distill --author {username} --host {host}` once corrections exist.</p>
+          <p>None yet — run `yolont distill --author {username} --host {host}` once corrections exist.</p>
         ) : (
           detail.insights.map((i) => (
             <div key={i.id} className="finding">

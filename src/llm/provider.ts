@@ -1,3 +1,4 @@
+import { CHANGE_TYPES, changeTypePromptSection, type ChangeType } from "../changeType.js";
 import type { ZoneHit } from "../zones/zones.js";
 import type { LlmReviewResponse } from "./schema.js";
 
@@ -20,6 +21,10 @@ export interface ReviewInput {
   reviewerFocus?: string;
   /** Zones the diff's files matched (matched in code, see src/zones). Empty/unset = no zone section. */
   zones?: ZoneHit[];
+  /** Steer mode: the settled change type, whose checks go into the prompt. */
+  changeType?: ChangeType;
+  /** Label mode: ask the model to name the change type (change_type in the response). */
+  askChangeType?: boolean;
 }
 
 /**
@@ -42,7 +47,7 @@ export async function withRetry<T>(fn: () => Promise<T>, opts: { attempts?: numb
       lastError = err;
       if (attempt < attempts - 1) {
         const delayMs = baseDelayMs * 2 ** attempt;
-        console.error(`[ethos] LLM call failed (attempt ${attempt + 1}/${attempts}): ${(err as Error).message}${(err as Error).cause ? ` (${String((err as Error).cause)})` : ""} — retrying in ${delayMs}ms`);
+        console.error(`[yolont] LLM call failed (attempt ${attempt + 1}/${attempts}): ${(err as Error).message}${(err as Error).cause ? ` (${String((err as Error).cause)})` : ""} — retrying in ${delayMs}ms`);
         await new Promise((resolve) => setTimeout(resolve, delayMs));
       }
     }
@@ -82,6 +87,12 @@ export function buildReviewJsonSchema(categoryNames: string[], zoneIds: string[]
   return {
     type: "object",
     properties: {
+      change_type: {
+        type: "object",
+        description: "Only when asked: what kind of change this is.",
+        properties: { type: { type: "string", enum: [...CHANGE_TYPES] }, reason: { type: "string" } },
+        required: ["type", "reason"],
+      },
       ...(withFocus && {
         focus_notes: { type: "string", description: "What you checked for the reviewer's focus and what you found, including 'checked X, Y, Z — no issues'." },
       }),
@@ -137,7 +148,7 @@ export function buildReviewPrompt(input: ReviewInput): string {
 Categories to score (0-100 each, return exactly one entry per category, using the same category name):
 ${categoryList}
 
-${input.reviewerFocus ? buildFocusPromptSection(input.reviewerFocus) : ""}Team conventions:
+${changeTypePromptSection({ steer: input.changeType, ask: input.askChangeType })}${input.reviewerFocus ? buildFocusPromptSection(input.reviewerFocus) : ""}Team conventions:
 ${input.conventions}
 
 Author history (context only — do not penalize for past MRs, only for issues present in this diff):

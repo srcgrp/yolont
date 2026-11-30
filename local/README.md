@@ -1,6 +1,6 @@
-# Ethos CLI and panel
+# Yolont CLI and panel
 
-The `ethos` command: guided setup, interactive MR/PR review with human corrections, memory
+The `yolont` command: guided setup, interactive MR/PR review with human corrections, memory
 distilled from those corrections, history mining, and a local panel. It's published as the
 package's `bin` (`../dist/cli.js`, bundled from `cli.ts`). It is never part of the CI
 artifact (`../src` → `../dist/index.js`).
@@ -10,72 +10,77 @@ memory; there's a specific backfill → review → distill order.
 
 ## Setup
 
-Install the package (see the root README), then run `ethos <command>`. From a source
-checkout, `cd local && npm install && ethos <command>` does the same.
+Install the package (see the root README), then run `yolont <command>`. From a source
+checkout, `cd local && npm install && yolont <command>` does the same.
 
 The quickest start is the guided setup. Run it inside a checkout, or anywhere, and paste an address:
 
 ```bash
-ethos                 # asks only for what's missing, then a menu: review an MR/PR or revisit any step
-ethos setup           # walk every step (each shows the saved value: keep / change)
-ethos setup --step llm   # one step: forge | llm | conventions | zones | weights
-ethos conventions generate [--repo <checkout>]   # or: conventions edit
-ethos zones generate [--repo <checkout>]         # or: zones edit
+yolont                 # asks only for what's missing, then a menu: review an MR/PR or revisit any step
+yolont setup           # walk every step (each shows the saved value: keep / change)
+yolont setup --step llm   # one step: forge | llm | conventions | zones | weights
+yolont conventions generate [--repo <checkout>]   # or: conventions edit
+yolont zones generate [--repo <checkout>]         # or: zones edit
 ```
 
-### Team data (share with your team)
+### Memory repos (share with your team)
 
-A git repo your team shares for Ethos data: reviews, corrections, memory, conventions and zones
-of the projects you choose. Create an empty private repo, then either use the menu entry
-**Team data** in `ethos`, or:
+A memory repo is a git repo holding Yolont memory for some of your projects: reviews,
+corrections, memory, conventions and zones. Each project uses one memory repo, on its own git
+host, or none (only your own memory). Switching a project to another repo switches its memory;
+repos never mix. Create an empty private repo and **protect its main branch**: members send
+changes as merge requests, and only what's merged reaches anyone's reviews.
+
+The wizard asks which memory repo a project uses right after its address (once; change it under
+**Memory repo** in the menu). Or:
 
 ```bash
-ethos source add team git@gitlab.com:team/ethos-data.git --name "Your Name"
-ethos source share https://gitlab.com/group/project   # only shared projects are ever sent
-ethos sync          # send yours + get the team's      ·   ethos sync --pull   only get
+yolont source add frontend git@gitlab.corp.io:team/frontend-memory.git --name "Your Name"
+yolont source use https://gitlab.corp.io/web/shop --source frontend   # only repos on that host
+yolont sync          # send yours (as a merge request) + get what's merged   ·   --pull only gets
+yolont source stop https://gitlab.corp.io/web/shop                    # back to your own memory
 ```
 
-Every `ethos` run checks the team repo first and tells you what's waiting in each direction.
-gitleaks checks everything before it's pushed.
-
-Several repos (e.g. company + personal) work side by side: each project is shared through one
-of them (`ethos source share <address> --source <name>`), `ethos sync` syncs them all, memory in a
-review only comes from that project's repo, and the panel has a source picker to view them merged
-or one at a time. Details and limits: [TEAM_SYNC.md](../TEAM_SYNC.md).
+Sending pushes your own branch `yolont/<you>` and opens or updates its merge request with your
+saved token for that host (or prints a link). gitleaks checks everything first. A review of a
+project with a memory repo is sent right after it ends; `yolont panel` syncs on start, shows one
+memory repo at a time, and has a **Sync memory repos** button. Turn the automatic part off per repo
+with `autoSync: false` in `config.yaml`; a solo repo can skip merge requests with `review: false`
+in its `yolont-source.yaml`.
 
 Keys: **Esc** = back (leaves the current step without saving it and returns to the menu; in `setup` it skips to the next step; Esc on the menu exits), **Ctrl-C** = quit. Backspace only edits text.
 
 The steps:
-- **Forge:** git address or MR/PR URL (defaults to `origin`). Ethos detects GitLab or GitHub, then asks for a token (with a link to create one) and checks it against the project.
+- **Forge:** git address or MR/PR URL (defaults to `origin`). Yolont detects GitLab or GitHub, then asks for a token (with a link to create one) and checks it against the project.
 - **LLM:** a provider (Anthropic, OpenCode Zen, OpenRouter, OpenAI, any OpenAI-compatible gateway, Ollama), a model and a key. A real test review call checks it before anything is saved.
 - **Conventions:** if the project has no `conventions.md`, pick one of:
-  - **Generate:** from this checkout (`git ls-files`), or from the forge API when there's no checkout. First pick the folders that show your conventions best (type to filter, Tab to select; none = sample the whole repo), then untick any file you don't want sent. Ethos reads instruction files (AGENTS.md, CLAUDE.md, CONTRIBUTING, .cursorrules), the README, lint/format/build configs and a spread of source and test samples. It never reads `.env*`, keys, lockfiles, binaries or symlinks. You see the file list before anything is sent. gitleaks scans the exact prompt and drops any flagged file; if gitleaks can't run, you're asked (default: don't send). The LLM then shows a summary of what it understood and a draft.
+  - **Generate:** from this checkout (`git ls-files`), or from the forge API when there's no checkout. First pick the folders that show your conventions best (type to filter, Tab to select; none = sample the whole repo), then untick any file you don't want sent. Yolont reads instruction files (AGENTS.md, CLAUDE.md, CONTRIBUTING, .cursorrules), the README, lint/format/build configs and a spread of source and test samples. It never reads `.env*`, keys, lockfiles, binaries or symlinks. You see the file list before anything is sent. gitleaks scans the exact prompt and drops any flagged file; if gitleaks can't run, you're asked (default: don't send). The LLM then shows a summary of what it understood and a draft.
   - **Start from** the closest existing conventions file (matched on the detected stack).
   - **Use an existing file:** paste its path or drag the file into the terminal (`~`, relative paths, `file://` URLs, quotes and escaped spaces all work). It's copied in; the original isn't changed.
   - **Write or paste** it in `$EDITOR`.
 
-  The draft shows its line count (`N/100`). Save refuses anything over 100 lines. The file goes to `~/.config/ethos/projects/<host>/<path>/conventions.md`. Commit it as `.ethos/conventions.md` to share it; a repo file always wins.
-- **Zones** (optional): parts of the project where a mistake costs more (red = runs on every start/request/render or is hard to undo, amber = widely shared, green = rarely runs). Ethos drafts them from a stack template (`react-spa`, `nextjs`, `node-api`, plus `generic` for every stack), keeping only globs that match real files. You see each zone with its file count, then save, edit in `$EDITOR` (validated before saving), or skip. A skip is remembered. Nothing is sent anywhere.
-- **Weights:** keep the defaults, a preset (Conventions-first, Balanced, Security-first) or custom. Custom shows the running total, and a total other than 100 can be scaled to 100. The result is saved as the project's own `rubric.yml` in `~/.config/ethos/projects/<host>/<path>/`.
+  The draft shows its line count (`N/300`). Save refuses anything over 300 lines (they go into every review prompt); change it with `conventionsMaxLines` in `config.yaml`. The file goes to `~/.config/yolont/projects/<host>/<path>/conventions.md`. Commit it as `.yolont/conventions.md` to share it; a repo file always wins.
+- **Zones** (optional): parts of the project where a mistake costs more (red = runs on every start/request/render or is hard to undo, amber = widely shared, green = rarely runs). Yolont drafts them from a stack template (`react-spa`, `nextjs`, `node-api`, plus `generic` for every stack), keeping only globs that match real files. You see each zone with its file count, then save, edit in `$EDITOR` (validated before saving), or skip. A skip is remembered. Nothing is sent anywhere.
+- **Weights:** keep the defaults, a preset (Conventions-first, Balanced, Security-first) or custom. Custom shows the running total, and a total other than 100 can be scaled to 100. The result is saved as the project's own `rubric.yml` in `~/.config/yolont/projects/<host>/<path>/`.
 
-Git host, token and LLM settings live in `~/.config/ethos/config.yaml` (no secrets) plus
+Git host, token and LLM settings live in `~/.config/yolont/config.yaml` (no secrets) plus
 the OS keychain (macOS Keychain / Windows Credential Manager / Linux Secret Service).
-Without a keychain (headless Linux, WSL) secrets go to `~/.config/ethos/credentials.json`
-(0600), encrypted when `ETHOS_PASSPHRASE` is set.
+Without a keychain (headless Linux, WSL) secrets go to `~/.config/yolont/credentials.json`
+(0600), encrypted when `YOLONT_PASSPHRASE` is set.
 
 ```bash
-ethos config import-env          # one-time: move an existing repo-root .env in
-ethos config show                # what's configured, secrets masked
-ethos config set-secret forge:gitlab.com   # or llm:<profile>, jev
+yolont config import-env          # one-time: move an existing repo-root .env in
+yolont config show                # what's configured, secrets masked
+yolont config set-secret forge:gitlab.com   # or llm:<profile>, jev
 ```
 
 Precedence: shell env > repo-root `.env` (only read until `config.yaml` exists) > config.
 
-Data lives in `~/.local/share/ethos/ethos.db` (`%LOCALAPPDATA%\ethos` on Windows,
-`ETHOS_DATA_DIR` overrides) — SQLite via Node's built-in `node:sqlite`, not the
+Data lives in `~/.local/share/yolont/yolont.db` (`%LOCALAPPDATA%\yolont` on Windows,
+`YOLONT_DATA_DIR` overrides) — SQLite via Node's built-in `node:sqlite`, not the
 `better-sqlite3` npm package (that native binding segfaulted in this environment; the
 built-in module has no separate native binary to mismatch). Delete the file to start over.
-Nothing is written to the install dir; on first run, pre-Ethos data from `local/data/`,
+Nothing is written to the install dir; on first run, pre-Yolont data from `local/data/`,
 `conventions/<slug>.md` and `zones/<slug>.*` is copied (not moved) to the user dirs.
 
 This file accumulates real per-author scores, corrections, and comments tied to real
@@ -106,7 +111,7 @@ about colleagues.
   If terminated mid-review (Ctrl-C, crash) after the score's computed but before you
   finish the agree/correct/post prompts, rerunning `review` on the same project/MR/sha
   resumes from the cached score instead of re-fetching the diff and re-running the LLM.
-  Cache lives at `~/.local/share/ethos/sessions.json`, capped at the 3 most recent
+  Cache lives at `~/.local/share/yolont/sessions.json`, capped at the 3 most recent
   in-progress sessions (oldest evicted) — a crash-recovery aid, not a review history (the
   `scores` table is that). Cleared automatically once a review finishes cleanly.
 
@@ -146,7 +151,7 @@ about colleagues.
   call needs it (old bookmarks get "access token needed"). Besides the review data, the panel has:
   - **Settings:** git hosts (add by address, test, replace or remove a token) and LLM profiles (add, test with latency, make default, replace key, remove). Secrets can be written but are never shown again, only masked.
   - **Projects:** a setup checklist (git host, LLM, conventions, zones, weights) plus tabs:
-    - **Conventions:** an editor with an `N/100` line count. "Generate from repo" first lists the files to send; you untick what you don't want sent. The server re-checks that list and runs gitleaks before anything leaves. "Suggest closest" is there too.
+    - **Conventions:** an editor with an `N/300` line count (`conventionsMaxLines`). "Generate from repo" first lists the files to send; you untick what you don't want sent. The server re-checks that list and runs gitleaks before anything leaves. "Suggest closest" is there too.
     - **Zones:** a YAML editor, "Generate from template" and "No zones".
     - **Scoring:** a slider per category with a stacked share bar, a pass-threshold slider and presets. A live replay of the last 20 reviews shows old vs. new score and pass/fail flips before you save.
 
@@ -167,17 +172,17 @@ about colleagues.
 
 Each project's conventions, zones and rubric are looked up in this order, first hit wins:
 
-1. `<checkout>/.ethos/` — only when you run Ethos from inside a checkout whose `origin` is
+1. `<checkout>/.yolont/` — only when you run Yolont from inside a checkout whose `origin` is
    that same project. This is the team-shared, committed copy, and what CI reads.
-2. `~/.config/ethos/projects/<host>/<group>/<project>/` (`ETHOS_CONFIG_DIR` overrides).
+2. `~/.config/yolont/projects/<host>/<group>/<project>/` (`YOLONT_CONFIG_DIR` overrides).
 3. Built-ins in the install dir: `.pr-reviewer/rubric.yml`; for conventions, a picker over
    `../conventions/*.md`. No zones = no zone section.
 
 ```
-.ethos/  or  ~/.config/ethos/projects/git.example.com/frontend/app/
+.yolont/  or  ~/.config/yolont/projects/git.example.com/frontend/app/
   conventions.md
   zones.yaml
-  zones.graph.json   # written by `ethos zones graph`
+  zones.graph.json   # written by `yolont zones graph`
   rubric.yml         # optional per-project weights/threshold
 ```
 

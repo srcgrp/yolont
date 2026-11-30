@@ -15,7 +15,7 @@ export function MemoryPage() {
     return (
       <div>
         <h2>Memory</h2>
-        <p>No distilled insights yet. Run `ethos distill` once you have corrections recorded.</p>
+        <p>No distilled insights yet. Run `yolont distill` once you have corrections recorded.</p>
       </div>
     );
   }

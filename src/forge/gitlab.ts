@@ -60,7 +60,7 @@ export class GitLabForge implements ForgeClient {
       await this.api.MergeRequests.edit(projectId, mrIid, { addLabels: PR_SCORE_LABEL });
       return true;
     } catch (err) {
-      console.warn(`[ethos] could not add '${PR_SCORE_LABEL}' label: ${(err as Error).message}`);
+      console.warn(`[yolont] could not add '${PR_SCORE_LABEL}' label: ${(err as Error).message}`);
       return false;
     }
   }
@@ -148,8 +148,8 @@ export class GitLabForge implements ForgeClient {
   /**
    * Real human review comments on an MR (diff-line and general discussion notes),
    * filtered to non-system notes only — used by the local mining tool to build the
-   * `human_review_comments` table. Caller is responsible for excluding the Ethos
-   * bot's own notes (see getCurrentUser) since a bot's Ethos comment is itself a
+   * `human_review_comments` table. Caller is responsible for excluding the Yolont
+   * bot's own notes (see getCurrentUser) since a bot's Yolont comment is itself a
    * non-system note and would otherwise be mined as "human" signal.
    */
   async listMrDiscussions(projectId: ProjectRef, mrIid: number): Promise<DiscussionComment[]> {
@@ -294,6 +294,17 @@ export class GitLabForge implements ForgeClient {
     } catch {
       return null;
     }
+  }
+
+  async openOrUpdateChangeRequest(projectId: ProjectRef, opts: { sourceBranch: string; targetBranch: string; title: string; description: string }): Promise<{ url: string; created: boolean }> {
+    const open = await this.api.MergeRequests.all({ projectId, sourceBranch: opts.sourceBranch, targetBranch: opts.targetBranch, state: "opened" });
+    const mr = open[0];
+    if (mr) {
+      await this.api.MergeRequests.edit(projectId, mr.iid, { description: opts.description });
+      return { url: (mr.web_url as string) ?? "", created: false };
+    }
+    const created = await this.api.MergeRequests.create(projectId, opts.sourceBranch, opts.targetBranch, opts.title, { description: opts.description, removeSourceBranch: true });
+    return { url: (created.web_url as string) ?? "", created: true };
   }
 }
 

@@ -15,34 +15,34 @@ describe("remoteProjectPath", () => {
 });
 
 describe("resolveProjectFiles", () => {
-  // ETHOS_CONFIG_DIR is pointed at a temp dir in vitest.config.ts, so this never touches ~/.config.
+  // YOLONT_CONFIG_DIR is pointed at a temp dir in vitest.config.ts, so this never touches ~/.config.
   function checkout(origin: string) {
-    const repo = mkdtempSync(join(tmpdir(), "ethos-repo-"));
+    const repo = mkdtempSync(join(tmpdir(), "yolont-repo-"));
     execFileSync("git", ["init", "-q", repo]);
     execFileSync("git", ["-C", repo, "remote", "add", "origin", origin]);
     return repo;
   }
 
-  it("prefers the project's own .ethos/ over the user dir, and falls back to the built-in rubric", () => {
+  it("prefers the project's own .yolont/ over the user dir, and falls back to the built-in rubric", () => {
     const userDir = userProjectDir("https://gl.test", "g/app");
     mkdirSync(userDir, { recursive: true });
     writeFileSync(join(userDir, "conventions.md"), "user");
     writeFileSync(join(userDir, "zones.yaml"), "zones: []");
 
     const repo = checkout("git@gl.test:g/app.git");
-    mkdirSync(join(repo, ".ethos"));
-    writeFileSync(join(repo, ".ethos", "conventions.md"), "repo");
+    mkdirSync(join(repo, ".yolont"));
+    writeFileSync(join(repo, ".yolont", "conventions.md"), "repo");
 
     const files = resolveProjectFiles("https://gl.test", "g/app", repo);
-    expect(files.conventions).toBe(join(repo, ".ethos", "conventions.md"));
+    expect(files.conventions).toBe(join(repo, ".yolont", "conventions.md"));
     expect(files.zones).toBe(join(userDir, "zones.yaml"));
     expect(files.rubric).toBe(DEFAULT_RUBRIC_PATH);
   });
 
-  it("ignores .ethos/ of a checkout belonging to a different project", () => {
+  it("ignores .yolont/ of a checkout belonging to a different project", () => {
     const repo = checkout("git@gl.test:g/other.git");
-    mkdirSync(join(repo, ".ethos"));
-    writeFileSync(join(repo, ".ethos", "conventions.md"), "other");
+    mkdirSync(join(repo, ".yolont"));
+    writeFileSync(join(repo, ".yolont", "conventions.md"), "other");
     expect(resolveProjectFiles("https://gl.test", "g/nothing-here", repo).conventions).toBeNull();
   });
 });

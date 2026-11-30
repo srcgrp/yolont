@@ -26,13 +26,25 @@ export function App() {
   const [unauthorized, setUnauthorized] = useState(false);
   const [sources, setSources] = useState<{ name: string; url: string }[]>([]);
   const [source, setSource] = useState("");
+  const [refresh, setRefresh] = useState(0);
+  const [loaded, setLoaded] = useState(false);
+  // Memory repos switch, they don't mix: the panel shows one at a time (first by default).
   useEffect(() => {
-    api.sources().then(setSources, () => {});
+    api
+      .sources()
+      .then((list) => {
+        setSources(list);
+        if (list[0]) {
+          setActiveSource(list[0].name);
+          setSource(list[0].name);
+        }
+      }, () => {})
+      .finally(() => setLoaded(true));
   }, []);
   useEffect(() => {
     const on = () => setUnauthorized(true);
-    window.addEventListener("ethos-unauthorized", on);
-    return () => window.removeEventListener("ethos-unauthorized", on);
+    window.addEventListener("yolont-unauthorized", on);
+    return () => window.removeEventListener("yolont-unauthorized", on);
   }, []);
   if (unauthorized) {
     return (
@@ -46,25 +58,25 @@ export function App() {
   return (
     <div className="app">
       <nav className="nav">
-        <h1>Ethos</h1>
+        <h1>Yolont</h1>
         {sources.length > 0 && (
           <select
-            aria-label="Team data source"
+            aria-label="Memory repo"
             value={source}
             onChange={(e) => {
               setActiveSource(e.target.value);
               setSource(e.target.value);
             }}
           >
-            <option value="">All data</option>
             {sources.map((s) => (
               <option key={s.name} value={s.name} title={s.url}>
                 {s.name}
               </option>
             ))}
-            <option value="_local">Not shared</option>
+            <option value="_local">No memory repo (mine only)</option>
           </select>
         )}
+        {sources.length > 0 && <TeamSyncButton onSynced={() => setRefresh((n) => n + 1)} />}
         <button className={view.name === "authors" || view.name === "author" ? "active" : ""} onClick={() => setView({ name: "authors" })}>
           Authors
         </button>
@@ -88,7 +100,8 @@ export function App() {
           Settings
         </button>
       </nav>
-      <main className="main" key={source}>
+      {loaded && (
+      <main className="main" key={`${source}:${refresh}`}>
         {view.name === "authors" && <AuthorsPage onSelectAuthor={(author) => setView({ name: "author", author })} />}
         {view.name === "author" && <AuthorDetailPage author={view.author} onBack={() => setView({ name: "authors" })} />}
         {view.name === "reviews" && <ReviewsPage onSelectReview={(mergeRequestId) => setView({ name: "review", mergeRequestId })} />}
@@ -101,6 +114,49 @@ export function App() {
         {view.name === "settings" && <SettingsPage />}
         {view.name === "findings" && <FindingsPage onSelectReview={(mergeRequestId) => setView({ name: "review", mergeRequestId })} />}
       </main>
+      )}
+    </div>
+  );
+}
+
+/** "Sync team data · 3 to send": counted locally (refreshed every 30 s); a click sends and gets every repo. */
+function TeamSyncButton({ onSynced }: { onSynced: () => void }) {
+  const [status, setStatus] = useState<Awaited<ReturnType<typeof api.syncStatus>>>([]);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const load = () => api.syncStatus().then(setStatus, () => {});
+  useEffect(() => {
+    void load();
+    const t = setInterval(load, 30_000);
+    return () => clearInterval(t);
+  }, []);
+  const toSend = status.reduce((n, s) => n + (s.toSend ?? 0), 0);
+  const waiting = status.reduce((n, s) => n + (s.waiting ?? 0), 0);
+  const last = status.map((s) => s.last).filter((l) => l !== null);
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+      <button
+        disabled={busy}
+        title={last.map((l) => `${new Date(l.at).toLocaleTimeString()} ${l.summary}`).join("\n") || undefined}
+        onClick={async () => {
+          setBusy(true);
+          setMessage(null);
+          try {
+            const runs = await api.syncNow();
+            const failed = runs.filter((r) => r.error);
+            setMessage(failed.length ? failed.map((r) => r.summary).join("\n") : "Synced");
+            onSynced();
+          } catch (err) {
+            setMessage((err as Error).message);
+          } finally {
+            setBusy(false);
+            void load();
+          }
+        }}
+      >
+        {busy ? "Syncing…" : `Sync memory repos${toSend ? ` · ${toSend} to send` : waiting ? ` · ${waiting} waiting for merge` : ""}`}
+      </button>
+      {message && <small style={{ whiteSpace: "pre-wrap", color: message === "Synced" ? undefined : "#e5a50a" }}>{message}</small>}
     </div>
   );
 }

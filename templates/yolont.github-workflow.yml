@@ -1,15 +1,15 @@
-# Copy to .github/workflows/ethos.yml in the repo you want reviewed.
+# Copy to .github/workflows/yolont.yml in the repo you want reviewed.
 #
 # Secrets (Settings > Secrets and variables > Actions): one LLM key, e.g. ANTHROPIC_API_KEY.
 # The job token posts the comment; no extra GitHub token is needed.
-name: Ethos
+name: Yolont
 
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   # Public repo taking fork PRs? Use this instead of `pull_request`. It runs with the base
-  # branch checked out (Ethos reads the PR only through the API and never runs its code), so
-  # the .ethos/ rubric and conventions come from your branch, not the PR.
+  # branch checked out (Yolont reads the PR only through the API and never runs its code), so
+  # the .yolont/ rubric and conventions come from your branch, not the PR.
   # pull_request_target:
   #   types: [opened, synchronize, reopened, ready_for_review]
 
@@ -20,11 +20,12 @@ permissions:
   actions: read # lets job results (lint, tests) feed the score
 
 jobs:
-  ethos:
+  yolont:
     runs-on: ubuntu-latest
     # needs: [lint, test]  # only jobs in this same workflow are visible to the score
     steps:
       - uses: actions/checkout@v4
-      - uses: <owner>/ethos@main # pin a release tag or commit sha
+      - uses: <owner>/yolont@main # pin a release tag or commit sha
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          # YOLONT_CHANGE_TYPE: label   # label (default) | steer (type-specific checks) | off

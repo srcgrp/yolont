@@ -1,4 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
+import { header, icon, iconSample, nerdIcons, panel, type IconName } from "./ui.js";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir, userInfo } from "node:os";
 import { emitKeypressEvents } from "node:readline";
@@ -11,7 +12,7 @@ import { getSecret, maskSecret, secretBackend, setSecret } from "../config/secre
 import { forgeToken } from "../forge.js";
 import { createLlmProvider, type LlmEnv } from "../../src/llm/index.js";
 import {
-  CONVENTIONS_MAX_LINES,
+  conventionsMaxLines,
   currentConventions,
   dirTree,
   generateConventions,
@@ -29,15 +30,15 @@ import {
 } from "../conventions/generate.js";
 import { currentZones, draftZones, renderZonesYaml, saveZones, skipZones } from "../zones/generate.js";
 import { ZonesError } from "../../src/zones/zones.js";
-import { DEFAULT_RUBRIC_PATH } from "../paths.js";
+import { DEFAULT_RUBRIC_PATH, bareHost } from "../paths.js";
 import { runInteractiveReview } from "../review/interactiveReview.js";
 import { openDb } from "../db/client.js";
-import { addSource, checkSource, displayUrl, getSource, pendingToSend, pullSource, shareProject, sourceFor, syncSource, type SourceStatus, type SyncResult } from "../sync/source.js";
+import { addSource, checkSource, displayUrl, getSource, isKeptLocal, keepLocal, pendingToSend, removeSource, sourceDir, waitingForMerge, pullSource, shareProject, sourceFor, sourcesForHost, stopUsing, syncSource, type SourceStatus, type SyncResult } from "../sync/source.js";
 import type { ImportResult } from "../sync/records.js";
 import type { SourceConfig } from "../config/config.js";
-import { PROFILE_NAME, PROVIDER_PRESETS, saveForge, saveLlmProfile, currentWeights, missingSteps, normalizeWeights, presetFits, saveWeights, testForge, testLlmProfile, tokenHelpUrl, WEIGHT_PRESETS, type Step } from "./state.js";
+import { PROFILE_NAME, PROVIDER_PRESETS, removeForge, removeLlmProfile, saveForge, saveLlmProfile, currentWeights, missingSteps, normalizeWeights, presetFits, saveWeights, testForge, testLlmProfile, tokenHelpUrl, WEIGHT_PRESETS, type Step } from "./state.js";
 
-/** Ctrl-C: leave Ethos. */
+/** Ctrl-C: leave Yolont. */
 class Cancelled extends Error {}
 /** Esc: leave this step (nothing saved) and go back to the menu. */
 class Back extends Error {}
@@ -111,7 +112,7 @@ export interface SetupOptions {
   steps?: Step[];
   /** `setup` with no --step: walk every step as keep/change. */
   all?: boolean;
-  /** Finish with the review picker (bare `ethos`). */
+  /** Finish with the review picker (bare `yolont`). */
   review?: boolean;
   /** `conventions generate --repo <path>`: crawl this checkout instead of cwd. */
   repo?: string;
@@ -122,14 +123,15 @@ export interface SetupOptions {
 }
 
 /**
- * `ethos` / `ethos setup`. Bare `ethos` asks only for what's missing, then picks a PR to
+ * `yolont` / `yolont setup`. Bare `yolont` asks only for what's missing, then picks a PR to
  * review, so a configured machine goes straight to the picker. Every step shows the saved
  * value first, so re-running is cheap.
  */
 export async function runSetup(opts: SetupOptions): Promise<void> {
-  intro(opts.review ? "Ethos" : "Ethos setup");
+  header("PR reviews that look twice · Esc = back · Ctrl-C = quit");
+  await askIconsOnce();
+  intro(opts.review ? "Yolont" : "Yolont setup");
   trackKeys();
-  log.message(pc.dim("Esc = back · Ctrl-C = quit"));
   try {
     const forceAll = !!opts.all;
     const wants = (s: Step, missing: Step[]) => forceAll || opts.steps?.includes(s) || (!opts.steps && missing.includes(s));
@@ -143,9 +145,6 @@ export async function runSetup(opts: SetupOptions): Promise<void> {
       return;
     }
 
-    // Team data first: pulled conventions/zones change what's missing below.
-    await orBack(() => teamCheck());
-
     // The git host comes first: every other step needs it. Esc here has nothing to go back to.
     const raw = opts.address ?? originAddress();
     const parsed = parseAddress(raw);
@@ -158,7 +157,10 @@ export async function runSetup(opts: SetupOptions): Promise<void> {
       throw err;
     }
 
-    // Walk what's missing (or what was asked for). Esc skips to the menu (bare `ethos`) or to the next step (`setup`).
+    // The project's memory repo next: pulled conventions/zones change what's missing below.
+    await orBack(() => memoryStep(ctx.address));
+
+    // Walk what's missing (or what was asked for). Esc skips to the menu (bare `yolont`) or to the next step (`setup`).
     const missingNow = missingSteps({ host: ctx.address.host, projectPath: ctx.address.projectPath });
     for (const s of ["llm", "conventions", "zones", "weights"] as const) {
       if (!wants(s, missingNow)) continue;
@@ -198,10 +200,34 @@ async function reviewThenCheckQuit(ctx: { forge: ForgeClient; address: GitAddres
   if (lastKey === "ctrl-c") throw new Cancelled();
 }
 
+const STEP_ICONS: Record<Step, IconName> = { forge: "git", llm: "llm", conventions: "conventions", zones: "zones", weights: "weights" };
+
+/** First run on a terminal: show some Nerd Font icons and ask if they draw; saved either way. */
+async function askIconsOnce(): Promise<void> {
+  if (loadConfig().icons || !process.stdout.isTTY) return;
+  const ok = await confirm({ message: `Do these look like icons (not boxes or "?")?   ${iconSample()}`, initialValue: true });
+  if (isCancel(ok)) return;
+  saveConfig({ ...loadConfig(), icons: ok ? "nerd" : "plain" });
+  log.info(pc.dim(ok ? "Nerd Font icons on. Turn off with `icons: plain` in config.yaml." : "Plain text. Install a Nerd Font and set `icons: nerd` in config.yaml for icons."));
+}
+
+/** Where things stand, shown once when the main menu opens. */
+function statusPanel(ctx: { forge: ForgeClient; address: GitAddress }, teamLabel: string): void {
+  const config = loadConfig();
+  const llm = config.llmProfiles.find((p) => p.name === config.defaultLlmProfile);
+  panel("Yolont", [
+    [`${icon(ctx.forge.type === "github" ? "github" : "gitlab")}Project`, `${pc.bold(ctx.address.projectPath)} ${pc.dim(`· ${ctx.address.host}`)}`],
+    [`${icon("llm")}LLM`, llm ? `${llm.name} ${pc.dim(`· ${llm.model}`)}` : pc.yellow("not set")],
+    [`${icon("memory")}Memory`, teamLabel.replace(/^Memory repo( · )?/, "") || "—"],
+    [`${icon("type")}Change type`, CHANGE_TYPE_MODES[config.changeType ?? "label"].label],
+  ]);
+}
+
 const STEP_LABELS: Record<Step, string> = { forge: "Git host & token", llm: "LLM", conventions: "Conventions", zones: "Zones", weights: "Scoring weights" };
 
-/** Bare `ethos` once set up: review, or revisit any step. Esc inside anything comes back here; Esc here exits. */
+/** Bare `yolont` once set up: review, or revisit any step. Esc inside anything comes back here; Esc here exits. */
 async function mainMenu(ctx: { forge: ForgeClient; address: GitAddress }, opts: SetupOptions): Promise<void> {
+  statusPanel(ctx, await teamMenuLabel(ctx.address));
   for (;;) {
     const missing = missingSteps({ host: ctx.address.host, projectPath: ctx.address.projectPath });
     const teamLabel = await teamMenuLabel(ctx.address);
@@ -211,10 +237,15 @@ async function mainMenu(ctx: { forge: ForgeClient; address: GitAddress }, opts: 
         select({
           message: `${ctx.address.projectPath} · ${ctx.address.host}`,
           options: [
-            { value: "review", label: "Review an open MR/PR" },
-            ...(Object.keys(STEP_LABELS) as Step[]).map((s) => ({ value: s, label: `${missing.includes(s) ? pc.red("✗") : pc.green("✓")} ${STEP_LABELS[s]}` })),
-            { value: "team", label: teamLabel },
-            { value: "exit", label: "Exit" },
+            { value: "review", label: `${icon("review")}${pc.bold("Review an open MR/PR")}` },
+            ...(Object.keys(STEP_LABELS) as Step[]).map((s) => ({
+              value: s,
+              label: `${missing.includes(s) ? pc.red(nerdIcons() ? icon("missing") : "✗ ") : pc.green(nerdIcons() ? icon("ok") : "✓ ")}${icon(STEP_ICONS[s])}${STEP_LABELS[s]}`,
+            })),
+            { value: "team", label: `${icon("memory")}${teamLabel}` },
+            { value: "changeType", label: `${icon("type")}Change type: ${CHANGE_TYPE_MODES[loadConfig().changeType ?? "label"].label}` },
+            { value: "remove", label: `${icon("remove")}Remove saved…`, hint: "LLM keys, git host tokens, memory repos" },
+            { value: "exit", label: `${icon("exit")}Exit` },
           ],
         }),
       );
@@ -223,6 +254,14 @@ async function mainMenu(ctx: { forge: ForgeClient; address: GitAddress }, opts: 
       throw err;
     }
     if (choice === "exit") return;
+    if (choice === "remove") {
+      await orBack(() => removeMenu(ctx.address));
+      continue;
+    }
+    if (choice === "changeType") {
+      await orBack(() => changeTypeMenu());
+      continue;
+    }
     if (choice === "team") {
       await orBack(() => teamMenu(ctx.address));
       continue;
@@ -238,31 +277,126 @@ async function mainMenu(ctx: { forge: ForgeClient; address: GitAddress }, opts: 
   }
 }
 
-// ---- team data (TEAM_SYNC.md) ----
+// ---- remove saved things ----
+
+/** One place to remove what setup saved. Each removal says exactly what goes and asks first. */
+async function removeMenu(address: GitAddress): Promise<void> {
+  const config = loadConfig();
+  const project = `${address.host}/${address.projectPath}`;
+  const items = [
+    ...config.llmProfiles.map((p) => ({ value: `llm:${p.name}`, label: `LLM: ${p.name} · ${p.model}`, hint: "the profile and its API key" })),
+    ...config.forges.map((f) => ({ value: `forge:${f.host}`, label: `Git host: ${f.host}`, hint: f.host === address.host ? "its token · this project's host" : "its token" })),
+    ...(config.sources ?? []).map((s) => ({ value: `source:${s.name}`, label: `Memory repo: ${s.name}`, hint: `${displayUrl(s.url)} · on this machine only` })),
+    ...((config.localProjects ?? []).length ? [{ value: "local", label: `"No memory repo" choices (${config.localProjects!.length})`, hint: "the wizard asks again" }] : []),
+  ];
+  if (items.length === 0) {
+    log.info("Nothing saved to remove.");
+    return;
+  }
+  const pick = await ask<string>(select({ message: "Remove which?", options: items }));
+  const [kind, ...rest] = pick.split(":");
+  const name = rest.join(":");
+
+  if (kind === "llm") {
+    if (!(await ask<boolean>(confirm({ message: `Remove LLM profile '${name}' and its saved API key?`, initialValue: false })))) return;
+    removeLlmProfile(name);
+    log.success(`Removed '${name}'.${loadConfig().defaultLlmProfile ? ` Reviews now use '${loadConfig().defaultLlmProfile}'.` : " Add an LLM before the next review."}`);
+  } else if (kind === "forge") {
+    const here = name === address.host;
+    if (!(await ask<boolean>(confirm({ message: `Remove git host ${name} and its saved token?${here ? " This project is on it: you'll be asked for a token next time." : ""}`, initialValue: false })))) return;
+    removeForge(name);
+    log.success(`Removed ${name}.`);
+  } else if (kind === "source") {
+    const db = openDb();
+    try {
+      const source = getSource(name);
+      const unsent = await pendingToSend(db, source).catch(() => 0);
+      const waiting = await waitingForMerge(source).catch(() => 0);
+      note(
+        [
+          `Projects using it go back to your own memory: ${source.projects.join(", ") || "(none)"}.`,
+          "What came from it is dropped here; your own reviews stay in your DB.",
+          `Its local copy (${sourceDir(name)}) is deleted. The repo itself, and what you already sent, are untouched.`,
+          ...(unsent ? [pc.yellow(`${unsent} change(s) of yours were never sent and will be lost (sync first to keep them).`)] : []),
+          ...(waiting ? [`${waiting} file(s) you sent wait for merge in your merge request; that stays on the git host.`] : []),
+        ].join("\n"),
+        `Remove memory repo ${name}`,
+      );
+      if (!(await ask<boolean>(confirm({ message: `Remove memory repo '${name}' from this machine?`, initialValue: false })))) return;
+      removeSource(db, name);
+      log.success(`Removed memory repo '${name}'.${source.projects.includes(`${project}`.toLowerCase()) ? " This project now uses only your own memory." : ""}`);
+    } finally {
+      db.close();
+    }
+  } else if (kind === "local") {
+    saveConfig({ ...loadConfig(), localProjects: [] });
+    log.success("Cleared. The wizard asks again which memory repo each of those projects uses.");
+  }
+}
+
+// ---- change type (src/changeType.ts) ----
+
+const CHANGE_TYPE_MODES = {
+  label: {
+    label: "Label",
+    hint: "the review also names it (feature, bugfix, refactor…); you confirm it after. Saved and filterable; the review itself is unchanged. No extra cost.",
+  },
+  steer: {
+    label: "Steer the review",
+    hint: "settled before the review (from the title/branch/labels, else one small extra LLM call); you confirm it, then the review gets that type's checks (refactor: no behavior change; bugfix: regression test; …).",
+  },
+  off: { label: "Off", hint: "no change type." },
+} as const;
+
+async function changeTypeMenu(): Promise<void> {
+  note(
+    Object.values(CHANGE_TYPE_MODES)
+      .map((m) => `${pc.bold(m.label)}: ${m.hint}`)
+      .join("\n\n"),
+    "Change type",
+  );
+  const current = loadConfig().changeType ?? "label";
+  const mode = await ask<keyof typeof CHANGE_TYPE_MODES>(
+    select({
+      message: "How should Yolont use the change type?",
+      initialValue: current,
+      options: (Object.keys(CHANGE_TYPE_MODES) as (keyof typeof CHANGE_TYPE_MODES)[]).map((k) => ({ value: k, label: CHANGE_TYPE_MODES[k].label + (k === current ? " (now)" : "") })),
+    }),
+  );
+  saveConfig({ ...loadConfig(), changeType: mode });
+  log.success(`Change type: ${CHANGE_TYPE_MODES[mode].label}. CI uses YOLONT_CHANGE_TYPE=${mode} (default label).`);
+}
+
+// ---- memory repos ----
 
 const describeStatus = (st: SourceStatus) =>
   st.error
     ? pc.yellow(`couldn't reach it: ${st.error}`)
-    : st.incoming + st.outgoing === 0
-      ? "up to date"
-      : [st.incoming && `${st.incoming} update(s) from the team to get`, st.outgoing && `${st.outgoing} change(s) of yours to send`].filter(Boolean).join(" · ");
+    : [
+        st.incoming + st.outgoing === 0 && "up to date",
+        st.incoming && `${st.incoming} update(s) from the team to get`,
+        st.outgoing && `${st.outgoing} change(s) of yours to send`,
+        st.waiting && `${st.waiting} file(s) waiting for merge`,
+      ]
+        .filter(Boolean)
+        .join(" · ");
 
 async function checkAll(sources: SourceConfig[] = loadConfig().sources ?? []): Promise<{ source: SourceConfig; status: SourceStatus }[]> {
   if (sources.length === 0) return [];
   const s = spinner();
-  s.start("Checking team data");
+  s.start("Checking memory repo");
   const db = openDb();
   try {
     const out = [];
     for (const source of sources) out.push({ source, status: await checkSource(db, source) });
-    s.stop("Team data checked");
+    s.stop("Memory repo checked");
     return out;
   } finally {
     db.close();
   }
 }
 
-/** Get and/or send, then say what happened. Errors are shown, never thrown: team data must not block a review. */
+/** Get and/or send, then say what happened. Errors are shown, never thrown: memory sync must not block a review. */
 async function runSync(source: SourceConfig, mode: "sync" | "pull"): Promise<void> {
   const s = spinner();
   s.start(mode === "sync" ? `Syncing ${source.name}` : `Getting updates from ${source.name}`);
@@ -271,6 +405,10 @@ async function runSync(source: SourceConfig, mode: "sync" | "pull"): Promise<voi
     const r: ImportResult & Partial<SyncResult> = mode === "sync" ? await syncSource(db, source) : await pullSource(db, source);
     const sent = r.sent !== undefined ? `, sent ${r.sent} record(s)${r.deletedShared ? `, removed ${r.deletedShared}` : ""}` : "";
     s.stop(`${source.name}: got ${r.imported} record(s)${r.removed ? `, ${r.removed} removed` : ""}${r.restored ? `, restored ${r.restored} of yours` : ""}${sent}`);
+    if (r.review) {
+      log.info(`${r.review.waiting} file(s) wait for a maintainer to merge into ${r.review.target}${r.review.url ? `: ${r.review.url}` : ""}`);
+      if (r.review.note) log.warn(r.review.note);
+    }
     if (r.rejected.length) log.warn(`Skipped ${r.rejected.length} file(s) that don't belong where they are (e.g. ${r.rejected[0]}).`);
   } catch (err) {
     s.error(`${source.name}: not synced`);
@@ -280,52 +418,71 @@ async function runSync(source: SourceConfig, mode: "sync" | "pull"): Promise<voi
   }
 }
 
-/** "Team data · 2 to send" — counted locally, so a review just done shows up without a fetch. */
+/**
+ * "Memory repo · frontend · 2 to send" (yellow: not sent yet), else "· 80 waiting for merge" (cyan:
+ * sent, a maintainer hasn't merged it). Counted locally, so a review just done shows up without a fetch.
+ */
 async function teamMenuLabel(address: GitAddress): Promise<string> {
   const source = sourceFor(address.host, address.projectPath);
-  if (!source) return `Team data${pc.dim(" (not shared)")}`;
+  if (!source) return `Memory repo${pc.dim(" (none: only your own)")}`;
   const db = openDb();
   try {
     const n = await pendingToSend(db, source);
-    return `Team data${n ? pc.yellow(` · ${n} to send`) : pc.dim(` · ${source.name}`)}`;
+    const waiting = n ? 0 : await waitingForMerge(source);
+    return `Memory repo · ${source.name}${n ? pc.yellow(` · ${n} to send`) : waiting ? pc.cyan(` · ${waiting} waiting for merge`) : ""}`;
   } catch {
-    return "Team data";
+    return `Memory repo · ${source.name}`;
   } finally {
     db.close();
   }
 }
 
-/** Every run: tell what's waiting in each team data repo, and offer to sync. */
-async function teamCheck(): Promise<void> {
-  for (const { source, status } of await checkAll()) {
-    log.info(`Team data ${pc.bold(source.name)}: ${describeStatus(status)}`);
-    if (status.error || status.incoming + status.outgoing === 0) continue;
-    const choice = await ask<string>(
-      select({
-        message: `Sync ${source.name} now?`,
-        options: [
-          { value: "sync", label: "Get updates and send mine" },
-          ...(status.incoming ? [{ value: "pull", label: "Only get the team's updates" }] : []),
-          { value: "later", label: "Later" },
-        ],
-      }),
-    );
-    if (choice !== "later") await runSync(source, choice as "sync" | "pull");
-  }
+/** After the project address: its memory repo (asked once, saved), then what's waiting in it. */
+async function memoryStep(address: GitAddress): Promise<void> {
+  let source = sourceFor(address.host, address.projectPath);
+  if (!source && !isKeptLocal(address.host, address.projectPath)) source = (await chooseMemoryRepo(address)) ?? undefined;
+  if (source) await offerSync(source, true);
 }
 
-/** Connects a new team data repo; null when cancelled or it failed (the error is shown). */
-async function connectSource(): Promise<SourceConfig | null> {
-  note(
-    "A git repo your team shares for Ethos data: reviews, corrections, memory, conventions and zones.\nCreate an empty private repo for it (members need read + write), then paste its address.\nOnly projects you choose to share are ever sent, and gitleaks checks everything first.",
-    "Team data",
+async function offerSync(source: SourceConfig, quietIfUpToDate: boolean): Promise<void> {
+  const { status } = (await checkAll([source]))[0]!;
+  log.info(`Memory repo ${pc.bold(source.name)}: ${describeStatus(status)}`);
+  if (status.error || (quietIfUpToDate && status.incoming + status.outgoing === 0)) return;
+  const choice = await ask<string>(
+    select({
+      message: `Sync ${source.name} now?`,
+      options: [
+        { value: "sync", label: "Get updates and send mine" },
+        { value: "pull", label: "Only get the team's updates" },
+        { value: "later", label: quietIfUpToDate ? "Later" : "Back" },
+      ],
+    }),
   );
-  const url = await askLine<string>(text({ message: "Team data repo (git address)", placeholder: "git@gitlab.com:team/ethos-data.git", validate: (v) => (v?.trim() ? undefined : "Required") }));
+  if (choice !== "later") await runSync(source, choice as "sync" | "pull");
+}
+
+/** Connects a new memory repo on `host`; null when cancelled or it failed (the error is shown). */
+async function connectSource(host: string): Promise<SourceConfig | null> {
+  note(
+    `A git repo on ${host} that holds Yolont memory for some of your projects: reviews, corrections,\nmemory, conventions and zones. Create an empty private repo (members need read + write; protect\nits main branch so changes come in as merge requests), then paste its address.\nOnly projects you choose use it, and gitleaks checks everything before it's sent.`,
+    "Memory repo",
+  );
+  const url = await askLine<string>(
+    text({
+      message: `Memory repo address (on ${host})`,
+      placeholder: `git@${host}:team/yolont-memory.git`,
+      validate: (v) => {
+        const a = v?.trim() ? parseGitAddress(v.trim()) : null;
+        if (!a) return "A git address, like git@host:group/repo.git";
+        return bareHost(a.host) === bareHost(host) ? undefined : `That's on ${a.host}; this project is on ${host} (an ssh host alias? add it with: yolont source add <name> <address> --host ${host})`;
+      },
+    }),
+  );
   const taken = new Set((loadConfig().sources ?? []).map((s) => s.name));
   const name = await askLine<string>(
-    text({ message: "Short name for it", initialValue: taken.has("team") ? "" : "team", validate: (v) => (!/^[a-z0-9][a-z0-9-]*$/.test(v ?? "") ? "lowercase letters, digits, '-'" : taken.has(v!) ? "Already used" : undefined) }),
+    text({ message: "Short name for it", placeholder: "frontend", validate: (v) => (!/^[a-z0-9][a-z0-9-]*$/.test(v ?? "") ? "lowercase letters, digits, '-'" : taken.has(v!) ? "Already used" : undefined) }),
   );
-  const member = loadConfig().member?.name ?? (await askLine<string>(text({ message: "Your name in team data", initialValue: userInfo().username })));
+  const member = loadConfig().member?.name ?? (await askLine<string>(text({ message: "Your name in memory repos", initialValue: userInfo().username })));
   const s = spinner();
   s.start("Cloning");
   try {
@@ -339,58 +496,73 @@ async function connectSource(): Promise<SourceConfig | null> {
   }
 }
 
-async function teamMenu(address: GitAddress): Promise<void> {
+/**
+ * Which memory repo a project uses. Only repos on the project's own host are offered; choosing
+ * another switches (what came from the old one is dropped here, it stays in its repo).
+ */
+async function chooseMemoryRepo(address: GitAddress): Promise<SourceConfig | null> {
   const project = `${address.host}/${address.projectPath}`;
-  const sources = loadConfig().sources ?? [];
-  let source = sourceFor(address.host, address.projectPath);
-  if (!source) {
-    // Never preselected: with a company and a personal repo, a wrong default would leak.
-    const pick =
-      sources.length === 0
-        ? "new"
-        : await ask<string>(
-            select({
-              message: `${project} isn't shared. Share it through`,
-              options: [
-                ...sources.map((s) => ({ value: s.name, label: s.name, hint: displayUrl(s.url) })),
-                { value: "new", label: "Connect another team data repo" },
-                { value: "no", label: "Don't share it" },
-              ],
-            }),
-          );
-    const target = pick === "new" ? await connectSource() : sources.find((s) => s.name === pick);
-    if (pick === "new" && !target) return;
-    if (target && (await ask<boolean>(confirm({ message: `Share ${project} through ${target.name}? Its reviews, corrections, memory, conventions and zones go to that repo.`, initialValue: false })))) {
-      try {
-        const { copied, kept } = await shareProject(target.name, address.host, address.projectPath);
-        if (copied.length) log.success(`Moved into team data: ${copied.join(", ")}`);
-        if (kept.length) log.warn(`The team already has ${kept.join(", ")}: theirs is used. Yours stays in ~/.config/ethos.`);
-        source = getSource(target.name);
-      } catch (err) {
-        log.error((err as Error).message);
-        return;
-      }
+  const current = sourceFor(address.host, address.projectPath);
+  const onHost = sourcesForHost(address.host);
+  const elsewhere = (loadConfig().sources ?? []).length - onHost.length;
+  if (elsewhere) log.message(pc.dim(`${elsewhere} memory repo(s) on other hosts aren't offered: a project only uses one on its own git host.`));
+  const pick = await ask<string>(
+    select({
+      message: `Memory repo for ${project}`,
+      options: [
+        ...onHost.map((s) => ({ value: s.name, label: s.name === current?.name ? `${s.name} (now)` : s.name, hint: displayUrl(s.url) })),
+        { value: "new", label: `Add a memory repo on ${address.host}` },
+        { value: "none", label: "None: only my own memory for this project" },
+      ],
+    }),
+  );
+  if (pick === current?.name) return current;
+  const db = openDb();
+  try {
+    if (pick === "none") {
+      stopUsing(db, address.host, address.projectPath);
+      keepLocal(address.host, address.projectPath);
+      log.info(`${project}: only your own memory. Change it any time under "Memory repo".`);
+      return null;
     }
+    const target = pick === "new" ? await connectSource(address.host) : getSource(pick);
+    if (!target) return current ?? null;
+    if (current) stopUsing(db, address.host, address.projectPath);
+    const { copied, kept } = await shareProject(target.name, address.host, address.projectPath);
+    log.success(`${project} now uses ${target.name}${current ? ` (was ${current.name})` : ""}.`);
+    if (copied.length) log.success(`Moved into ${target.name}: ${copied.join(", ")}`);
+    if (kept.length) log.warn(`${target.name} already has ${kept.join(", ")}: its version is used. Yours stays in ~/.config/yolont.`);
+    return getSource(target.name);
+  } catch (err) {
+    log.error((err as Error).message);
+    return current ?? null;
+  } finally {
+    db.close();
   }
-  // Not shared: still let a one-repo member get updates; with several, the start check covers each.
-  const all = loadConfig().sources ?? [];
-  source ??= all.length === 1 ? all[0] : undefined;
+}
+
+async function teamMenu(address: GitAddress): Promise<void> {
+  const source = sourceFor(address.host, address.projectPath);
   if (!source) {
-    if (all.length > 1) log.info("Each team data repo is offered at the start of every run, or run `ethos sync`.");
+    const chosen = await chooseMemoryRepo(address);
+    if (chosen) await offerSync(chosen, false);
     return;
   }
-  const status = (await checkAll([source]))[0]!.status;
   const choice = await ask<string>(
     select({
-      message: `${source.name}: ${describeStatus(status)}`,
+      message: `Memory repo ${source.name}`,
       options: [
-        { value: "sync", label: "Get updates and send mine" },
-        { value: "pull", label: "Only get the team's updates" },
+        { value: "sync", label: "Sync now" },
+        { value: "switch", label: "Switch to another memory repo (or none)" },
         { value: "back", label: "Back" },
       ],
     }),
   );
-  if (choice !== "back") await runSync(source, choice as "sync" | "pull");
+  if (choice === "sync") await offerSync(source, false);
+  if (choice === "switch") {
+    const chosen = await chooseMemoryRepo(address);
+    if (chosen && chosen.name !== source.name) await offerSync(chosen, false);
+  }
 }
 
 function parseAddress(s: string | undefined): GitAddress | null {
@@ -566,7 +738,7 @@ async function testOrConfirm(profile: Pick<LlmProfile, "provider" | "model" | "b
 
 /** VISUAL/EDITOR may carry args ("code -w"), hence the shell. Returns the edited text. */
 function editInEditor(initial: string, name = "conventions.md"): string {
-  const dir = mkdtempSync(join(tmpdir(), "ethos-edit-"));
+  const dir = mkdtempSync(join(tmpdir(), "yolont-edit-"));
   const file = join(dir, name);
   try {
     writeFileSync(file, initial);
@@ -632,15 +804,16 @@ async function conventionsStep(forge: ForgeClient, address: GitAddress, change: 
   const { source, files, local, stack } = await lookAtProjectOnce(forge, address, opts);
   const llm = llmOrNull();
   const suggestion = suggestConventions(stack, cur.path ?? undefined);
-  // No checkout: the repo may still have a committed .ethos/conventions.md (what CI reads).
-  const repoFile = !local && source && files.includes(".ethos/conventions.md") ? await source.read(".ethos/conventions.md").catch(() => null) : null;
+  // No checkout: the repo may still have a committed .yolont/conventions.md (what CI reads).
+  const repoPath = [".yolont/conventions.md", ".ethos/conventions.md"].find((f) => files.includes(f));
+  const repoFile = !local && source && repoPath ? await source.read(repoPath).catch(() => null) : null;
 
   for (;;) {
     const how = await ask(
       select({
         message: "Conventions for this project",
         options: [
-          ...(repoFile ? [{ value: "repo", label: "Use the repo's .ethos/conventions.md", hint: "what CI uses" }] : []),
+          ...(repoFile ? [{ value: "repo", label: "Use the repo's .yolont/conventions.md", hint: "what CI uses" }] : []),
           ...(source && llm ? [{ value: "gen", label: `Generate from ${local ? "this checkout" : `${host} (no checkout needed)`}`, hint: "you see the file list first" }] : []),
           { value: "suggest", label: `Start from ${suggestion.split("/").slice(-2).join("/")}`, hint: "closest match" },
           { value: "file", label: "Use an existing file", hint: "type or paste its path" },
@@ -744,17 +917,18 @@ async function pickConventionsFile(): Promise<string | null> {
   }
 }
 
-/** Show → approve / edit / regenerate; the 100-line cap is enforced here, on save. */
+/** Show → approve / edit / regenerate; the line cap (conventionsMaxLines) is enforced here, on save. */
 async function approve(host: string, path: string, text0: string, summary: string, regen: (() => Promise<{ conventions: string; summary: string } | null>) | null): Promise<void> {
   let draft = text0;
   if (!draft.trim()) draft = editInEditor("# Team Conventions\n\n");
-  if (summary) note(summary, "What Ethos understood");
+  if (summary) note(summary, "What Yolont understood");
   for (;;) {
     const n = lineCount(draft);
-    const over = n > CONVENTIONS_MAX_LINES;
+    const max = conventionsMaxLines();
+    const over = n > max;
     const choice = await ask(
       select({
-        message: `Conventions — ${over ? pc.red(`${n}/${CONVENTIONS_MAX_LINES}`) : `${n}/${CONVENTIONS_MAX_LINES}`} lines`,
+        message: `Conventions — ${over ? pc.red(`${n}/${max}`) : `${n}/${max}`} lines`,
         options: [
           ...(over ? [] : [{ value: "save", label: "Save" }]),
           { value: "view", label: "Show it" },
@@ -769,11 +943,11 @@ async function approve(host: string, path: string, text0: string, summary: strin
       const next = await regen!();
       if (next) {
         draft = next.conventions;
-        if (next.summary) note(next.summary, "What Ethos understood");
+        if (next.summary) note(next.summary, "What Yolont understood");
       }
     } else {
       const out = saveConventions(host, path, draft);
-      log.success(`Saved ${out}. Commit it as .ethos/conventions.md to share it with the team and CI.`);
+      log.success(`Saved ${out}. Commit it as .yolont/conventions.md to share it with the team and CI.`);
       return;
     }
   }
@@ -808,7 +982,8 @@ async function zonesStep(forge: ForgeClient, address: GitAddress, change: boolea
   }
 
   const { source, files, local, stack } = await lookAtProjectOnce(forge, address, opts);
-  const repoFile = !local && source && files.includes(".ethos/zones.yaml") ? await source.read(".ethos/zones.yaml").catch(() => null) : null;
+  const repoPath = [".yolont/zones.yaml", ".ethos/zones.yaml"].find((f) => files.includes(f));
+  const repoFile = !local && source && repoPath ? await source.read(repoPath).catch(() => null) : null;
   const draft = draftZones(files, stack);
   const draftYaml = renderZonesYaml(draft.zones, draft.templates);
   if (draft.zones.length) {
@@ -822,7 +997,7 @@ async function zonesStep(forge: ForgeClient, address: GitAddress, change: boolea
     select({
       message: "Zones mark where a mistake costs more, so reviews call it out. Optional.",
       options: [
-        ...(repoFile ? [{ value: "repo", label: "Use the repo's .ethos/zones.yaml", hint: "what CI uses" }] : []),
+        ...(repoFile ? [{ value: "repo", label: "Use the repo's .yolont/zones.yaml", hint: "what CI uses" }] : []),
         ...(draft.zones.length ? [{ value: "save", label: "Save this draft" }, { value: "edit", label: "Edit the draft in $EDITOR first" }] : [{ value: "edit", label: "Write zones in $EDITOR" }]),
         { value: "skip", label: "No zones for this project", hint: "won't ask again" },
       ],
@@ -830,13 +1005,13 @@ async function zonesStep(forge: ForgeClient, address: GitAddress, change: boolea
   );
   if (how === "skip") {
     skipZones(host, projectPath);
-    log.info("No zones. Add them later with `ethos zones generate`.");
+    log.info("No zones. Add them later with `yolont zones generate`.");
     return;
   }
   const raw = how === "repo" ? repoFile! : how === "save" ? draftYaml : editInEditor(draft.zones.length ? draftYaml : renderZonesYaml([]), "zones.yaml");
   await saveZonesLoop(host, projectPath, raw, cur.graph);
   if (local && stack.some((t) => t === "node" || t === "typescript")) {
-    log.info(`For import-aware matching (files a red zone pulls in): ethos zones graph ${projectPath} --repo ${local}`);
+    log.info(`For import-aware matching (files a red zone pulls in): yolont zones graph ${projectPath} --repo ${local}`);
   }
 }
 
@@ -846,11 +1021,11 @@ async function saveZonesLoop(host: string, path: string, raw: string, graph: str
     try {
       const out = saveZones(host, path, raw);
       if (!out) {
-        log.info("No zones defined, so none saved (won't ask again). Add them later with `ethos zones generate`.");
+        log.info("No zones defined, so none saved (won't ask again). Add them later with `yolont zones generate`.");
         return;
       }
-      log.success(`Saved ${out}. Commit it as .ethos/zones.yaml to share it with the team and CI.`);
-      if (graph) log.warn(`${graph} was built for the old zones — rebuild it with \`ethos zones graph\`.`);
+      log.success(`Saved ${out}. Commit it as .yolont/zones.yaml to share it with the team and CI.`);
+      if (graph) log.warn(`${graph} was built for the old zones — rebuild it with \`yolont zones graph\`.`);
       return;
     } catch (err) {
       if (!(err instanceof ZonesError)) throw err;

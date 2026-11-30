@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
+import { ChangeTypeSchema, type ChangeType } from "../../src/changeType.js";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
-import { refreshScores, upsertFindingsForScore, upsertMergeRequest, upsertProject } from "../db/repo.js";
+import { refreshScores, scoreFromBase, upsertFindingsForScore, upsertMergeRequest, upsertProject, type ScoreBase } from "../db/repo.js";
 
 /**
- * Team sync, file side (TEAM_SYNC.md). A source folder holds one JSON file per record:
+ * Memory repos, file side. A source folder holds one JSON file per record:
  *
  *   projects/<host>/<path>/records/<member>/<uid>.json
  *
@@ -45,6 +46,7 @@ const Review = z.object({
   scoredAt: z.string(),
   source: z.enum(["llm_backfill", "llm_live"]),
   finalScore: z.number(),
+  changeType: ChangeTypeSchema.nullable().optional().catch(null),
   categoryScores: z.record(z.number()),
   findings: z.array(z.object({ category: z.string().optional(), severity: z.string(), issue: z.string(), file: z.string().optional(), line: z.number().optional() }).passthrough()),
   modelUsed: z.string().nullable(),
@@ -110,8 +112,7 @@ export interface SyncScope {
   name: string;
   /** This member's id: their records folder. */
   member: string;
-  /** Projects to sync: on export the ones bound in BOTH the manifest and this user's config,
-   * on import the manifest's. */
+  /** Projects to sync: the ones you chose this memory repo for (source.ts projectOwners). */
   projects: Set<ProjectKey>;
 }
 
@@ -148,8 +149,11 @@ export function collectOwnRecords(db: DatabaseSync, scope: SyncScope): { key: Pr
 
   const scores = db
     .prepare(`SELECT s.*, ${MR_COLS} FROM scores s JOIN merge_requests mr ON mr.id = s.merge_request_id JOIN projects p ON p.id = mr.project_id WHERE s.origin IS NULL AND p.forge_host IS NOT NULL`)
-    .all() as unknown as (MrRow & { id: number; uid: string | null; scored_at: string; source: "llm_backfill" | "llm_live"; final_score: number; category_scores_json: string; findings_json: string; model_used: string | null; volume_factor: number; base_json: string | null })[];
+    .all() as unknown as (MrRow & { id: number; uid: string | null; scored_at: string; source: "llm_backfill" | "llm_live"; final_score: number; category_scores_json: string; findings_json: string; model_used: string | null; volume_factor: number; base_json: string | null; change_type: string | null })[];
   for (const s of scores.filter(bound)) {
+    // The machine score, before anyone's corrections: those are their own records, and every
+    // machine recomputes the total. So a teammate's correction never rewrites your review file.
+    const machine = s.base_json ? scoreFromBase(JSON.parse(s.base_json) as ScoreBase, []) : { finalScore: s.final_score, categoryScores: JSON.parse(s.category_scores_json) as Record<string, number> };
     const hits = db.prepare(`SELECT * FROM zone_hits WHERE merge_request_id = ? ORDER BY zone_id`).all(s.mr_id) as unknown as { zone_id: string; level: "red" | "amber" | "green"; files_json: string; impact: "none" | "low" | "high" | null; verdict: string | null; vote: "up" | "down" | null; vote_note: string | null; created_at: string }[];
     out.push({
       key: keyOf(s),
@@ -160,8 +164,10 @@ export function collectOwnRecords(db: DatabaseSync, scope: SyncScope): { key: Pr
         mr: mrRef(s),
         scoredAt: s.scored_at,
         source: s.source,
-        finalScore: s.final_score,
-        categoryScores: JSON.parse(s.category_scores_json),
+        finalScore: machine.finalScore,
+        // Only when set: an untyped review keeps the exact file it had before this field existed.
+        ...(s.change_type ? { changeType: s.change_type as ChangeType } : {}),
+        categoryScores: machine.categoryScores,
         findings: JSON.parse(s.findings_json),
         modelUsed: s.model_used,
         volumeFactor: s.volume_factor,
@@ -395,13 +401,13 @@ function applyRecord(db: DatabaseSync, r: SyncRecord, origin: string | null): bo
         if (current && current.scored_at >= r.scoredAt) return false;
         target = current?.id;
       }
-      const values = [r.scoredAt, r.finalScore, JSON.stringify(r.categoryScores), JSON.stringify(r.findings), r.modelUsed, r.volumeFactor, r.base == null ? null : JSON.stringify(r.base), r.uid, origin];
+      const values = [r.scoredAt, r.finalScore, JSON.stringify(r.categoryScores), JSON.stringify(r.findings), r.modelUsed, r.volumeFactor, r.base == null ? null : JSON.stringify(r.base), r.changeType ?? null, r.uid, origin];
       if (target === undefined) {
-        db.prepare(`INSERT INTO scores (merge_request_id, source, scored_at, final_score, category_scores_json, findings_json, model_used, volume_factor, base_json, uid, origin) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(mrId, r.source, ...values);
+        db.prepare(`INSERT INTO scores (merge_request_id, source, scored_at, final_score, category_scores_json, findings_json, model_used, volume_factor, base_json, change_type, uid, origin) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(mrId, r.source, ...values);
       } else {
-        const before = db.prepare(`SELECT scored_at, findings_json, base_json FROM scores WHERE id = ?`).get(target) as unknown as { scored_at: string; findings_json: string; base_json: string | null };
-        if (existing && before.scored_at === r.scoredAt && before.findings_json === values[3] && before.base_json === values[6]) return false;
-        db.prepare(`UPDATE scores SET scored_at = ?, final_score = ?, category_scores_json = ?, findings_json = ?, model_used = ?, volume_factor = ?, base_json = ?, uid = ?, origin = ? WHERE id = ?`).run(...values, target);
+        const before = db.prepare(`SELECT scored_at, findings_json, base_json, change_type FROM scores WHERE id = ?`).get(target) as unknown as { scored_at: string; findings_json: string; base_json: string | null; change_type: string | null };
+        if (existing && before.scored_at === r.scoredAt && before.findings_json === values[3] && before.base_json === values[6] && before.change_type === values[7]) return false;
+        db.prepare(`UPDATE scores SET scored_at = ?, final_score = ?, category_scores_json = ?, findings_json = ?, model_used = ?, volume_factor = ?, base_json = ?, change_type = ?, uid = ?, origin = ? WHERE id = ?`).run(...values, target);
       }
       db.prepare(`DELETE FROM zone_hits WHERE merge_request_id = ?`).run(mrId);
       const hit = db.prepare(`INSERT INTO zone_hits (merge_request_id, zone_id, level, files_json, impact, verdict, vote, vote_note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);

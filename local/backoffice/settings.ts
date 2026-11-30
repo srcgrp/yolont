@@ -7,7 +7,7 @@ import { ZonesError } from "../../src/zones/zones.js";
 import { configFilledKeys, forgeUrl, LLM_ENV_KEYS, loadConfig, type LlmProfile } from "../config/config.js";
 import { getSecret, maskSecret, secretBackend } from "../config/secrets.js";
 import {
-  CONVENTIONS_MAX_LINES,
+  conventionsMaxLines,
   currentConventions,
   denied,
   dirTree,
@@ -208,7 +208,7 @@ export function registerSettings(app: FastifyInstance, deps: SettingsDeps): void
       ...p,
       projectId: row?.id ?? null,
       missing: missingSteps({ host: p.host, projectPath: p.path }),
-      conventions: { ...conv, text: read(conv.path), maxLines: CONVENTIONS_MAX_LINES },
+      conventions: { ...conv, text: read(conv.path), maxLines: conventionsMaxLines() },
       zones: { path: zones.path, fromRepo: zones.fromRepo, graph: zones.graph, text: read(zones.path), skipped: readSetupState(p.host, p.path).zones === "skip" },
       weights: currentWeights(p.host, p.path),
       llmReady: !!llmOrNull(),
@@ -218,7 +218,7 @@ export function registerSettings(app: FastifyInstance, deps: SettingsDeps): void
   app.put<{ Body: Q & { text: string } }>("/api/setup/conventions", async (req, reply) => {
     const p = project(req.body);
     if (!p || typeof req.body.text !== "string") return bad(reply, "host, path and text are required");
-    if (currentConventions(p.host, p.path).fromRepo) return bad(reply, "This project's conventions come from the repo's .ethos/ — edit them there.");
+    if (currentConventions(p.host, p.path).fromRepo) return bad(reply, "This project's conventions come from the repo's .yolont/ — edit them there.");
     try {
       return { ok: true, path: saveConventions(p.host, p.path, req.body.text) };
     } catch (err) {
@@ -283,7 +283,7 @@ export function registerSettings(app: FastifyInstance, deps: SettingsDeps): void
   app.put<{ Body: Q & { text: string } }>("/api/setup/zones", async (req, reply) => {
     const p = project(req.body);
     if (!p || typeof req.body.text !== "string") return bad(reply, "host, path and text are required");
-    if (currentZones(p.host, p.path).fromRepo) return bad(reply, "This project's zones come from the repo's .ethos/ — edit them there.");
+    if (currentZones(p.host, p.path).fromRepo) return bad(reply, "This project's zones come from the repo's .yolont/ — edit them there.");
     try {
       const out = saveZones(p.host, p.path, req.body.text);
       return { ok: true, path: out, skipped: out === null };
@@ -314,7 +314,7 @@ export function registerSettings(app: FastifyInstance, deps: SettingsDeps): void
   app.put<{ Body: Q & { weights: Record<string, number> | null; threshold?: number } }>("/api/setup/weights", async (req, reply) => {
     const p = project(req.body);
     if (!p) return bad(reply, "host and path are required");
-    if (currentWeights(p.host, p.path).fromRepo) return bad(reply, "This project's weights come from the repo's .ethos/rubric.yml — change them there.");
+    if (currentWeights(p.host, p.path).fromRepo) return bad(reply, "This project's weights come from the repo's .yolont/rubric.yml — change them there.");
     try {
       return { ok: true, path: saveWeights(p.host, p.path, req.body.weights, req.body.threshold) };
     } catch (err) {

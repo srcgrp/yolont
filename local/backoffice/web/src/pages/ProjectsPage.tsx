@@ -190,7 +190,7 @@ function ConventionsTab({ p, s, reload }: { p: P; s: ProjectSetup; reload: () =>
           onClick={async () => {
             const r = await run("Saving…", () => setupApi.saveConventions(p, text));
             if (r) {
-              setMsg(`Saved ${r.path}. Commit it as .ethos/conventions.md to share it with the team and CI.`);
+              setMsg(`Saved ${r.path}. Commit it as .yolont/conventions.md to share it with the team and CI.`);
               reload();
             }
           }}
@@ -231,7 +231,7 @@ function ConventionsTab({ p, s, reload }: { p: P; s: ProjectSetup; reload: () =>
       )}
       {summary && (
         <div className="card">
-          <strong>What Ethos understood</strong>
+          <strong>What Yolont understood</strong>
           <pre style={{ whiteSpace: "pre-wrap" }}>{summary}</pre>
         </div>
       )}
@@ -271,7 +271,7 @@ function ZonesTab({ p, s, reload }: { p: P; s: ProjectSetup; reload: () => void 
           onClick={async () => {
             try {
               const r = await setupApi.saveZones(p, text);
-              setMsg(r.skipped ? "No zones defined — saved as skipped." : `Saved ${r.path}. Commit it as .ethos/zones.yaml to share it.${s.zones.graph ? " Rebuild zones.graph.json with `ethos zones graph`." : ""}`);
+              setMsg(r.skipped ? "No zones defined — saved as skipped." : `Saved ${r.path}. Commit it as .yolont/zones.yaml to share it.${s.zones.graph ? " Rebuild zones.graph.json with `yolont zones graph`." : ""}`);
               reload();
             } catch (e) {
               setMsg(err(e));
@@ -377,7 +377,7 @@ function ScoringTab({ p, s, reload }: { p: P; s: ProjectSetup; reload: () => voi
             onClick={async () => {
               try {
                 await setupApi.saveWeights(p, w, threshold);
-                setMsg("Saved as this project's rubric.yml. Commit it as .ethos/rubric.yml to share it.");
+                setMsg("Saved as this project's rubric.yml. Commit it as .yolont/rubric.yml to share it.");
                 reload();
               } catch (e) {
                 setMsg(err(e));
