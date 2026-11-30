@@ -46,6 +46,8 @@ const ConfigSchema = z.object({
   sources: z.array(SourceSchema).optional(),
   /** Wizard look: Nerd Font icons ("nerd") or plain text. Asked once. */
   icons: z.enum(["nerd", "plain"]).optional(),
+  /** Run through npx: the offer to install the `yolont` command was answered (asked once). */
+  installOffered: z.boolean().optional(),
   /** Save limit for conventions files (default 300 lines; they go into every review prompt). */
   conventionsMaxLines: z.number().int().min(20).max(2000).optional(),
   /** Change type (src/changeType.ts): off, label (named with the review) or steer (settled first, then type-specific checks). */

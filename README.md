@@ -9,8 +9,15 @@ cd ~/code/your-project
 npx yolont
 ```
 
-That's the whole install. You need Node 22.13+ and [gitleaks](https://github.com/gitleaks/gitleaks#installing).
-No config files to write: the wizard asks for what it needs.
+The first run offers to install the `yolont` command (`npm install -g`), so from then on
+it's just:
+
+```bash
+yolont
+```
+
+You need Node 22.13+ and [gitleaks](https://github.com/gitleaks/gitleaks#installing). No config
+files to write: the wizard asks for what it needs.
 
 *(YOLO + n't = **yolont**: you only live once, so don't merge like it.
 [The long story](docs/GUIDE.md#0-why-yolont).)*
@@ -52,7 +59,7 @@ No config files to write: the wizard asks for what it needs.
 
 On the first run it walks you through: **git host + token** (checked against the project),
 **LLM** (a real test call before anything is saved), **conventions** (drafted from your repo,
-and you approve them), **zones** and **weights** (optional). After that, plain `npx yolont`
+and you approve them), **zones** and **weights** (optional). After that, plain `yolont`
 goes straight to this menu.
 
 ### 2. It reviews
@@ -123,7 +130,7 @@ the code. Later runs edit this comment instead of adding new ones.
 ### 5. The panel
 
 ```bash
-npx yolont panel     # → http://127.0.0.1:4173/?token=…   (local only, new token every start)
+yolont panel     # → http://127.0.0.1:4173/?token=…   (local only, new token every start)
 ```
 
 All your reviews, per-author trends, memory, findings, a conventions editor, and weight sliders

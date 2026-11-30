@@ -21,8 +21,8 @@ finding, or in CI, where it comments on every MR.
 
 ```bash
 cd ~/code/your-project
-npx yolont          # wizard: git host, LLM, conventions. Then pick a PR and review it.
-npx yolont panel    # browse reviews, authors and memory in your browser
+npx yolont          # first run: offers to install the `yolont` command, then the wizard
+yolont panel        # browse reviews, authors and memory in your browser
 ```
 
 The [README](../README.md) shows what each step looks like. This guide covers everything
@@ -135,41 +135,40 @@ What Yolont is **not**:
 No gitleaks means no LLM call. That's on purpose: *fail closed* (see
 [chapter 17](#17-security-model-the-paranoid-chapter)).
 
-### Zero install: npx
-
-Don't want to install anything? Try it first:
+### Quick install: npx, once
 
 ```bash
 cd ~/code/your-project
-npx yolont                  # the wizard, then pick a PR to review
-npx yolont panel            # the local panel
-npx yolont review https://github.com/acme/api/pull/42
-npx yolont --help
+npx yolont
 ```
 
-npx downloads Yolont into its cache the first time and reuses it after that. Your settings,
-tokens and reviews live in your home folder (see [chapter 16](#16-where-things-live)), not in
-the npx cache, so they survive between runs and when you switch to a global install.
+The first time you run it through npx, Yolont asks:
 
-To pin a version, or to pick up a new one:
-
-```bash
-npx yolont@0.1.0            # exactly this version
-npx yolont@latest           # check the registry for a newer one
+```
+◆  Install the `yolont` command, so next time you just type `yolont`? (npm install -g yolont@0.1.0)
+│  ● Yes / ○ No
 ```
 
-In examples throughout this guide, `yolont …` means `npx yolont …` if you haven't installed it.
+Say yes, and from then on it's just `yolont`, `yolont panel` and so on. It installs the same
+version you just ran. It asks only once. If you say no, `npx yolont …` keeps working, and you
+can install later with `npm install -g yolont`.
 
-### Global install (if you use it daily)
+Your settings, tokens and reviews live in your home folder (see
+[chapter 16](#16-where-things-live)), not in the npx cache, so nothing is lost when you switch
+from npx to the installed command.
+
+**Permission error during install?** npm's global folder needs admin rights on some systems.
+Don't use `sudo`. Point npm at a folder you own instead
+([npm's guide](https://docs.npmjs.com/resolving-eacces-permissions-errors-when-installing-packages-globally)),
+or use a Node version manager like `nvm` or `fnm`, which does this for you.
+
+### Or install it directly
 
 ```bash
 npm install -g yolont
 yolont --help
 npm update -g yolont        # later, to upgrade
 ```
-
-A global install starts instantly and works offline once installed. Use it once you're past the
-"trying it" stage.
 
 ### From a checkout (contributors)
 
@@ -949,8 +948,9 @@ Every `ETHOS_*` spelling still works.
 **`yolont: command not found`**
 It isn't installed globally. Use `npx yolont`, or `npm install -g yolont`. See [Install](#2-install).
 
-**`npx yolont` runs an old version.**
-npx reuses its cache. Run `npx yolont@latest` to check for a newer one.
+**How do I upgrade?**
+`npm update -g yolont`. If you only use npx, `npx yolont@latest` checks for a newer version
+(npx reuses its cache otherwise).
 
 **"secret scan could not run"**
 gitleaks isn't on `PATH`. Install it. Yolont won't send a diff it couldn't scan, and that's by

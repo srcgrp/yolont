@@ -129,6 +129,7 @@ export interface SetupOptions {
  */
 export async function runSetup(opts: SetupOptions): Promise<void> {
   header("PR reviews that look twice · Esc = back · Ctrl-C = quit");
+  await offerInstallOnce();
   await askIconsOnce();
   intro(opts.review ? "Yolont" : "Yolont setup");
   trackKeys();
@@ -203,6 +204,33 @@ async function reviewThenCheckQuit(ctx: { forge: ForgeClient; address: GitAddres
 const STEP_ICONS: Record<Step, IconName> = { forge: "git", llm: "llm", conventions: "conventions", zones: "zones", weights: "weights" };
 
 /** First run on a terminal: show some Nerd Font icons and ask if they draw; saved either way. */
+/** npx keeps packages in its cache under `_npx/`; running from there means `yolont` isn't installed. */
+export const runningFromNpx = (script = process.argv[1] ?? "") => /[\\/]_npx[\\/]/.test(script);
+
+/** First run through npx: offer `npm install -g` so later runs are just `yolont`. Asked once. */
+async function offerInstallOnce(): Promise<void> {
+  if (!runningFromNpx() || loadConfig().installOffered || !process.stdout.isTTY) return;
+  let version = "latest";
+  try {
+    version = (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version?: string }).version ?? version;
+  } catch {
+    // not the bundled package layout: install the latest
+  }
+  const ok = await confirm({ message: `Install the \`yolont\` command, so next time you just type \`yolont\`? (npm install -g yolont@${version})`, initialValue: true });
+  if (isCancel(ok)) return;
+  saveConfig({ ...loadConfig(), installOffered: true });
+  if (!ok) {
+    log.info(pc.dim("OK. Install it any time with `npm install -g yolont`."));
+    return;
+  }
+  const res = spawnSync("npm", ["install", "-g", `yolont@${version}`], { stdio: "inherit", shell: process.platform === "win32" });
+  if (res.status === 0) log.success(`Installed. From now on run ${pc.bold("yolont")} (no npx).`);
+  else
+    log.warn(
+      `Couldn't install it (often a permissions issue with npm's global folder). Run \`npm install -g yolont\` yourself; for permission errors see https://docs.npmjs.com/resolving-eacces-permissions-errors-when-installing-packages-globally`,
+    );
+}
+
 async function askIconsOnce(): Promise<void> {
   if (loadConfig().icons || !process.stdout.isTTY) return;
   const ok = await confirm({ message: `Do these look like icons (not boxes or "?")?   ${iconSample()}`, initialValue: true });
