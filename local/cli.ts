@@ -89,6 +89,11 @@ async function runConfigCommand(args: string[]): Promise<void> {
 async function main(): Promise<void> {
   const [command, ...rest] = process.argv.slice(2);
   if (command === "config") return runConfigCommand(rest);
+  if (command === "--version" || command === "-v" || command === "version") {
+    const { ownVersion } = await import("./setup/version.js");
+    console.log(ownVersion() ?? "unknown");
+    return;
+  }
   applyConfigToEnv(loadConfig());
   // ponytail: legacy data has no host, so it's assumed to belong to CI_SERVER_URL; drop with the DB host migration.
   // Only into the default dirs: a sandbox (YOLONT_CONFIG_DIR / YOLONT_DATA_DIR, e.g. a fresh-setup

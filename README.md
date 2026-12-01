@@ -153,7 +153,7 @@ that replay your last 20 reviews with the new weights before you save.
 - **It knows a refactor from a feature.** A refactor that changes behavior gets flagged. A bug
   fix without a regression test gets asked for one.
 - **Fails closed.** No gitleaks, no LLM call. Tokens are only ever sent to their own host.
-  No telemetry.
+  No telemetry (just an opt-out npm version check).
 
 ---
 

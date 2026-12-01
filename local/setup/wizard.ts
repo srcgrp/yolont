@@ -36,6 +36,7 @@ import { openDb } from "../db/client.js";
 import { addSource, checkSource, displayUrl, getSource, isKeptLocal, keepLocal, pendingToSend, removeSource, sourceDir, waitingForMerge, pullSource, shareProject, sourceFor, sourcesForHost, stopUsing, syncSource, type SourceStatus, type SyncResult } from "../sync/source.js";
 import type { ImportResult } from "../sync/records.js";
 import type { SourceConfig } from "../config/config.js";
+import { installKind, installLatest, isNewer, latestVersion, ownVersion } from "./version.js";
 import { PROFILE_NAME, PROVIDER_PRESETS, removeForge, removeLlmProfile, saveForge, saveLlmProfile, currentWeights, missingSteps, normalizeWeights, presetFits, saveWeights, testForge, testLlmProfile, tokenHelpUrl, WEIGHT_PRESETS, type Step } from "./state.js";
 
 /** Ctrl-C: leave Yolont. */
@@ -128,7 +129,9 @@ export interface SetupOptions {
  * value first, so re-running is cheap.
  */
 export async function runSetup(opts: SetupOptions): Promise<void> {
-  header("PR reviews that look twice · Esc = back · Ctrl-C = quit");
+  const version = ownVersion();
+  latestCheck = latestVersion(); // in the background; the menu shows it if it came back
+  header(`${version ? `v${version} · ` : ""}PR reviews that look twice · Esc = back · Ctrl-C = quit`);
   await offerInstallOnce();
   await askIconsOnce();
   intro(opts.review ? "Yolont" : "Yolont setup");
@@ -205,17 +208,39 @@ const STEP_ICONS: Record<Step, IconName> = { forge: "git", llm: "llm", conventio
 
 /** First run on a terminal: show some Nerd Font icons and ask if they draw; saved either way. */
 /** npx keeps packages in its cache under `_npx/`; running from there means `yolont` isn't installed. */
-export const runningFromNpx = (script = process.argv[1] ?? "") => /[\\/]_npx[\\/]/.test(script);
+export const runningFromNpx = (script = process.argv[1] ?? "") => installKind(script) === "npx";
+
+let latestCheck: Promise<string | undefined> = Promise.resolve(undefined);
+
+/** The newer npm version, if there is one. Waits at most a moment for the background check. */
+async function newerVersion(): Promise<string | undefined> {
+  const [current, latest] = [ownVersion(), await Promise.race([latestCheck, new Promise<undefined>((r) => setTimeout(() => r(undefined), 300))])];
+  return current && latest && isNewer(latest, current) ? latest : undefined;
+}
+
+/** Menu "Update": npm installs update in place; npx and source checkouts get the command to run. */
+async function updateMenu(latest: string): Promise<void> {
+  const kind = installKind();
+  if (kind === "source") {
+    log.info(`This is a source checkout. Update it with ${pc.bold("git pull && npm ci")}, or install the package: ${pc.bold(`npm install -g yolont@${latest}`)}`);
+    return;
+  }
+  if (kind === "npx") {
+    log.info(`Run ${pc.bold("npx yolont@latest")} next time, or install it once: ${pc.bold(`npm install -g yolont@${latest}`)}`);
+    return;
+  }
+  if (!(await ask<boolean>(confirm({ message: `Update to v${latest}? (npm install -g yolont@${latest})`, initialValue: true })))) return;
+  if (installLatest(latest)) {
+    outro(`Updated to v${latest}. Run ${pc.bold("yolont")} again to use it.`);
+    process.exit(0); // this process still runs the old code
+  }
+  log.warn("npm couldn't update it (often a permissions issue): https://docs.npmjs.com/resolving-eacces-permissions-errors-when-installing-packages-globally");
+}
 
 /** First run through npx: offer `npm install -g` so later runs are just `yolont`. Asked once. */
 async function offerInstallOnce(): Promise<void> {
   if (!runningFromNpx() || loadConfig().installOffered || !process.stdout.isTTY) return;
-  let version = "latest";
-  try {
-    version = (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version?: string }).version ?? version;
-  } catch {
-    // not the bundled package layout: install the latest
-  }
+  const version = ownVersion() ?? "latest";
   const ok = await confirm({ message: `Install the \`yolont\` command, so next time you just type \`yolont\`? (npm install -g yolont@${version})`, initialValue: true });
   if (isCancel(ok)) return;
   saveConfig({ ...loadConfig(), installOffered: true });
@@ -223,8 +248,7 @@ async function offerInstallOnce(): Promise<void> {
     log.info(pc.dim("OK. Install it any time with `npm install -g yolont`."));
     return;
   }
-  const res = spawnSync("npm", ["install", "-g", `yolont@${version}`], { stdio: "inherit", shell: process.platform === "win32" });
-  if (res.status === 0) log.success(`Installed. From now on run ${pc.bold("yolont")} (no npx).`);
+  if (installLatest(version)) log.success(`Installed. From now on run ${pc.bold("yolont")} (no npx).`);
   else
     log.warn(
       `Couldn't install it (often a permissions issue with npm's global folder). Run \`npm install -g yolont\` yourself; for permission errors see https://docs.npmjs.com/resolving-eacces-permissions-errors-when-installing-packages-globally`,
@@ -240,7 +264,7 @@ async function askIconsOnce(): Promise<void> {
 }
 
 /** Where things stand, shown once when the main menu opens. */
-function statusPanel(ctx: { forge: ForgeClient; address: GitAddress }, teamLabel: string): void {
+function statusPanel(ctx: { forge: ForgeClient; address: GitAddress }, teamLabel: string, latest?: string): void {
   const config = loadConfig();
   const llm = config.llmProfiles.find((p) => p.name === config.defaultLlmProfile);
   panel("Yolont", [
@@ -248,6 +272,7 @@ function statusPanel(ctx: { forge: ForgeClient; address: GitAddress }, teamLabel
     [`${icon("llm")}LLM`, llm ? `${llm.name} ${pc.dim(`· ${llm.model}`)}` : pc.yellow("not set")],
     [`${icon("memory")}Memory`, teamLabel.replace(/^Memory repo( · )?/, "") || "—"],
     [`${icon("type")}Change type`, CHANGE_TYPE_MODES[config.changeType ?? "label"].label],
+    [`${icon("sync")}Version`, `v${ownVersion() ?? "?"}${latest ? pc.yellow(` · v${latest} is out`) : ""}`],
   ]);
 }
 
@@ -255,7 +280,8 @@ const STEP_LABELS: Record<Step, string> = { forge: "Git host & token", llm: "LLM
 
 /** Bare `yolont` once set up: review, or revisit any step. Esc inside anything comes back here; Esc here exits. */
 async function mainMenu(ctx: { forge: ForgeClient; address: GitAddress }, opts: SetupOptions): Promise<void> {
-  statusPanel(ctx, await teamMenuLabel(ctx.address));
+  const latest = await newerVersion();
+  statusPanel(ctx, await teamMenuLabel(ctx.address), latest);
   for (;;) {
     const missing = missingSteps({ host: ctx.address.host, projectPath: ctx.address.projectPath });
     const teamLabel = await teamMenuLabel(ctx.address);
@@ -266,6 +292,7 @@ async function mainMenu(ctx: { forge: ForgeClient; address: GitAddress }, opts: 
           message: `${ctx.address.projectPath} · ${ctx.address.host}`,
           options: [
             { value: "review", label: `${icon("review")}${pc.bold("Review an open MR/PR")}` },
+            ...(latest ? [{ value: "update", label: pc.yellow(`${icon("sync")}Update to v${latest}`), hint: `you have v${ownVersion()}` }] : []),
             ...(Object.keys(STEP_LABELS) as Step[]).map((s) => ({
               value: s,
               label: `${missing.includes(s) ? pc.red(nerdIcons() ? icon("missing") : "✗ ") : pc.green(nerdIcons() ? icon("ok") : "✓ ")}${icon(STEP_ICONS[s])}${STEP_LABELS[s]}`,
@@ -282,6 +309,10 @@ async function mainMenu(ctx: { forge: ForgeClient; address: GitAddress }, opts: 
       throw err;
     }
     if (choice === "exit") return;
+    if (choice === "update") {
+      await orBack(() => updateMenu(latest!));
+      continue;
+    }
     if (choice === "remove") {
       await orBack(() => removeMenu(ctx.address));
       continue;
