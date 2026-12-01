@@ -36,6 +36,7 @@ import { openDb } from "../db/client.js";
 import { addSource, checkSource, displayUrl, getSource, isKeptLocal, keepLocal, pendingToSend, removeSource, sourceDir, waitingForMerge, pullSource, shareProject, sourceFor, sourcesForHost, stopUsing, syncSource, type SourceStatus, type SyncResult } from "../sync/source.js";
 import type { ImportResult } from "../sync/records.js";
 import type { SourceConfig } from "../config/config.js";
+import { agentSetups, onPath } from "./agents.js";
 import { GITLEAKS_VERSION, gitleaksAsset, gitleaksWorks, installGitleaks, LOCAL_GITLEAKS } from "./gitleaks.js";
 import { installKind, installLatest, isNewer, latestVersion, ownVersion } from "./version.js";
 import { PROFILE_NAME, PROVIDER_PRESETS, removeForge, removeLlmProfile, saveForge, saveLlmProfile, currentWeights, missingSteps, normalizeWeights, presetFits, saveWeights, testForge, testLlmProfile, tokenHelpUrl, WEIGHT_PRESETS, type Step } from "./state.js";
@@ -328,6 +329,7 @@ async function mainMenu(ctx: { forge: ForgeClient; address: GitAddress }, opts: 
             })),
             { value: "team", label: `${icon("memory")}${teamLabel}` },
             { value: "changeType", label: `${icon("type")}Change type: ${CHANGE_TYPE_MODES[loadConfig().changeType ?? "label"].label}` },
+            { value: "agent", label: `${icon("llm")}Connect your coding agent`, hint: "team rules + a pre-PR checklist in Claude Code, VS Code, Cursor…" },
             { value: "remove", label: `${icon("remove")}Remove saved…`, hint: "LLM keys, git host tokens, memory repos" },
             { value: "exit", label: `${icon("exit")}Exit` },
           ],
@@ -340,6 +342,10 @@ async function mainMenu(ctx: { forge: ForgeClient; address: GitAddress }, opts: 
     if (choice === "exit") return;
     if (choice === "update") {
       await orBack(() => updateMenu(latest!));
+      continue;
+    }
+    if (choice === "agent") {
+      await orBack(() => connectAgentMenu());
       continue;
     }
     if (choice === "remove") {
@@ -363,6 +369,32 @@ async function mainMenu(ctx: { forge: ForgeClient; address: GitAddress }, opts: 
     }
     await orBack(() => runStep(choice as Step, ctx, true, opts));
   }
+}
+
+// ---- coding agents (MCP) ----
+
+/** Registers `yolont mcp` with the user's coding agent: runs the agent's own CLI after asking, else shows what to paste. */
+async function connectAgentMenu(): Promise<void> {
+  note(
+    "Your agent gets two read-only tools: the team's guidelines, and a pre-PR checklist for your\nbranch (conventions, zones, change-type checks, your past lessons, a local secret scan).\nNo LLM call, no score, nothing posted: your agent's own model does the checking.\nIn the agent, try /yolont-check before opening a PR.",
+    "Yolont in your coding agent",
+  );
+  const setups = agentSetups();
+  const id = await ask<string>(select({ message: "Which agent?", options: setups.map((a) => ({ value: a.id, label: a.label })) }));
+  const agent = setups.find((a) => a.id === id)!;
+  // ponytail: no Windows run for VS Code, a JSON arg doesn't survive cmd.exe quoting; it gets the paste instead.
+  const runnable = agent.run && !(process.platform === "win32" && agent.id === "vscode") && onPath(agent.run.bin);
+  if (runnable && (await ask<boolean>(confirm({ message: `Run \`${agent.run!.bin} ${agent.run!.args.join(" ")}\`?`, initialValue: true })))) {
+    const r = spawnSync(agent.run!.bin, agent.run!.args, { stdio: "inherit", shell: process.platform === "win32" });
+    if (r.status === 0) {
+      log.success(`Connected. Open ${agent.label} in a project and try /yolont-check.`);
+      return;
+    }
+    log.warn(`${agent.run!.bin} exited with ${r.status ?? r.signal}. Do it by hand:`);
+  } else if (agent.run && !runnable) {
+    log.info(pc.dim(`\`${agent.run.bin}\` isn't on PATH here, so here's what to run or paste:`));
+  }
+  note(agent.manual, agent.label);
 }
 
 // ---- remove saved things ----

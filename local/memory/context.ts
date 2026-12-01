@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
-import type { Zone, ZoneReport } from "../../src/zones/zones.js";
+import { loadZoneGraph, loadZones, matchZones, type Zone, type ZoneReport } from "../../src/zones/zones.js";
+import type { ProjectFiles } from "../conventions/resolve.js";
 import { insightSource, ownerOfProject, projectOwners } from "../sync/source.js";
 import { listAuthorCorrections, listDangerTaggedFindings, listInsights, listZoneHitsForProject, type AuthorKey } from "../db/repo.js";
 
@@ -41,6 +42,31 @@ export function buildAuthorHistorySummary(db: DatabaseSync, author: AuthorKey, p
     }
   }
   return lines.join("\n");
+}
+
+/**
+ * The project's zones matched against `files`, plus zone memory (danger tags, votes). Never
+ * prints: notes go to `note`, so the CLI and the MCP server (stdout = protocol) both use it.
+ */
+export function zoneReportFor(
+  db: DatabaseSync,
+  dbProjectId: number | undefined,
+  projectFiles: ProjectFiles,
+  files: string[],
+  note: (level: "info" | "warn", msg: string) => void = () => {},
+): ZoneReport | undefined {
+  let report: ZoneReport | undefined;
+  try {
+    const zones = projectFiles.zones ? loadZones(projectFiles.zones) : null;
+    if (zones) {
+      const graph = projectFiles.zonesGraph ? loadZoneGraph(projectFiles.zonesGraph) : null;
+      if (graph) note("info", `Zone graph from ${graph.generated_at}${graph.sha ? ` @ ${graph.sha.slice(0, 8)}` : ""}`);
+      report = { zones, hits: matchZones(zones, files, graph), verdicts: [] };
+    } else note("info", `No zones.yaml in .yolont/ or ${projectFiles.dir} — only danger-zone tags apply.`);
+  } catch (err) {
+    note("warn", `${(err as Error).message} — continuing with danger-zone tags only.`);
+  }
+  return dbProjectId === undefined ? report : applyZoneMemory(db, dbProjectId, report, files);
 }
 
 export const FLAGGED_DANGER_ZONE_ID = "flagged-danger";
