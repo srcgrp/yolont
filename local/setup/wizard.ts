@@ -28,8 +28,9 @@ import {
   suggestConventions,
   type CrawlSource,
 } from "../conventions/generate.js";
-import { currentZones, draftZones, renderZonesYaml, saveZones, skipZones } from "../zones/generate.js";
-import { ZonesError } from "../../src/zones/zones.js";
+import { currentZones, draftZones, generateZones, keepMatching, renderZonesYaml, saveZones, skipZones, zonesPrompt } from "../zones/generate.js";
+import { parseZones, ZonesError } from "../../src/zones/zones.js";
+import { scanDiffForSecrets } from "../../src/checks/secrets.js";
 import { DEFAULT_RUBRIC_PATH, bareHost } from "../paths.js";
 import { runInteractiveReview } from "../review/interactiveReview.js";
 import { openDb } from "../db/client.js";
@@ -1129,25 +1130,79 @@ async function zonesStep(forge: ForgeClient, address: GitAddress, change: boolea
     );
   } else if (source) log.info("No template zone matches this repo's files.");
 
-  const how = await ask(
-    select({
-      message: "Zones mark where a mistake costs more, so reviews call it out. Optional.",
-      options: [
-        ...(repoFile ? [{ value: "repo", label: "Use the repo's .yolont/zones.yaml", hint: "what CI uses" }] : []),
-        ...(draft.zones.length ? [{ value: "save", label: "Save this draft" }, { value: "edit", label: "Edit the draft in $EDITOR first" }] : [{ value: "edit", label: "Write zones in $EDITOR" }]),
-        { value: "skip", label: "No zones for this project", hint: "won't ask again" },
-      ],
-    }),
-  );
-  if (how === "skip") {
-    skipZones(host, projectPath);
-    log.info("No zones. Add them later with `yolont zones generate`.");
-    return;
+  const llm = llmOrNull();
+  let raw: string | null = null;
+  while (raw === null) {
+    const how = await ask(
+      select({
+        message: "Zones mark where a mistake costs more, so reviews call it out. Optional.",
+        options: [
+          ...(repoFile ? [{ value: "repo", label: "Use the repo's .yolont/zones.yaml", hint: "what CI uses" }] : []),
+          ...(draft.zones.length ? [{ value: "save", label: "Save this draft" }, { value: "edit", label: "Edit the draft in $EDITOR first" }] : [{ value: "edit", label: "Write zones in $EDITOR" }]),
+          ...(llm && files.length ? [{ value: "gen", label: "Generate with the LLM", hint: "sends the folder tree + conventions, no code" }] : []),
+          { value: "skip", label: "No zones for this project", hint: "won't ask again" },
+        ],
+      }),
+    );
+    if (how === "skip") {
+      skipZones(host, projectPath);
+      log.info("No zones. Add them later with `yolont zones generate`.");
+      return;
+    }
+    if (how === "gen") raw = await generateZonesFlow(files, stack, `${host}/${projectPath}`, currentConventions(host, projectPath).path, llm!);
+    else raw = how === "repo" ? repoFile! : how === "save" ? draftYaml : editInEditor(draft.zones.length ? draftYaml : renderZonesYaml([]), "zones.yaml");
   }
-  const raw = how === "repo" ? repoFile! : how === "save" ? draftYaml : editInEditor(draft.zones.length ? draftYaml : renderZonesYaml([]), "zones.yaml");
   await saveZonesLoop(host, projectPath, raw, cur.graph);
   if (local && stack.some((t) => t === "node" || t === "typescript")) {
     log.info(`For import-aware matching (files a red zone pulls in): yolont zones graph ${projectPath} --repo ${local}`);
+  }
+}
+
+/** LLM zones from the folder tree (+ conventions): pruned to real files, then save / edit / again. null = back to the menu. */
+async function generateZonesFlow(files: string[], stack: string[], project: string, conventionsPath: string | null, llm: NonNullable<ReturnType<typeof llmOrNull>>): Promise<string | null> {
+  const conventions = conventionsPath && existsSync(conventionsPath) ? readFileSync(conventionsPath, "utf8") : undefined;
+  if (!(await ask(confirm({ message: `Send the folder tree${conventions ? " and this project's conventions" : ""} to the LLM? No file contents; gitleaks scans it first.`, initialValue: true })))) return null;
+  const prompt = zonesPrompt(project, stack, dirTree(files, 300), conventions);
+  const scan = await scanDiffForSecrets(prompt);
+  if (scan.findings.length) {
+    log.error(`gitleaks flagged the prompt (${scan.findings.map((f) => f.ruleId).join(", ")}): not sending. Check the conventions file.`);
+    return null;
+  }
+  if (scan.scannerFailed) {
+    log.warn(`gitleaks couldn't run (${scan.scannerError}).`);
+    if (!(await ask(confirm({ message: "Send without a secrets scan?", initialValue: false })))) return null;
+  }
+  for (;;) {
+    const s = spinner();
+    s.start("Generating zones");
+    let raw: string;
+    try {
+      raw = await generateZones(llm, prompt);
+      s.stop("Draft ready");
+    } catch (err) {
+      s.stop(pc.red(`Generation failed: ${(err as Error).message}`));
+      return null;
+    }
+    let yaml0 = raw;
+    try {
+      const k = keepMatching(parseZones(raw), files);
+      if (k.dropped.length) log.warn(`Dropped globs that match no file: ${k.dropped.join(", ")}`);
+      if (k.zones.length) {
+        note(k.zones.map((z) => `${LEVEL_COLOR[z.level](z.level.padEnd(5))} ${z.id.padEnd(20)} ${String(k.matched[z.id]).padStart(4)} files  ${pc.dim(z.paths.slice(0, 3).join(" ") + (z.paths.length > 3 ? " …" : ""))}`).join("\n"), "Zones from the LLM");
+        yaml0 = renderZonesYaml(k.zones);
+      } else log.warn("None of the LLM's zones match this repo's files.");
+    } catch (err) {
+      log.warn(`The LLM's answer isn't valid zones YAML: ${(err as Error).message}`);
+    }
+    const next = await ask(
+      select({
+        message: "LLM zones",
+        options: [{ value: "save", label: "Save" }, { value: "edit", label: "Edit in $EDITOR first" }, { value: "again", label: "Generate again" }, { value: "back", label: "Back" }],
+      }),
+    );
+    if (next === "save") return yaml0;
+    if (next === "edit") return editInEditor(yaml0, "zones.yaml");
+    if (next === "back") return null;
   }
 }
 

@@ -3,7 +3,8 @@ import { join } from "node:path";
 import yaml from "js-yaml";
 import { globToRegExp, parseZones, type Zone } from "../../src/zones/zones.js";
 import { resolveProjectFiles } from "../conventions/resolve.js";
-import { ZONE_TEMPLATES_DIR } from "../paths.js";
+import type { LLMProvider } from "../../src/llm/provider.js";
+import { INSTALL_ROOT, ZONE_TEMPLATES_DIR } from "../paths.js";
 import { writeSetupState } from "../setup/state.js";
 import { projectSettingsDir } from "../sync/source.js";
 
@@ -54,6 +55,67 @@ export function draftZones(files: string[], stack: string[]): ZonesDraft {
     }
   }
   return { zones, matched, templates };
+}
+
+// ---- LLM draft: folder tree (+ conventions) in, zones.yaml out. No file contents are sent. ----
+
+export const ZONES_EXAMPLE_PATH = join(INSTALL_ROOT, "templates", "zones-example.yaml");
+const CONVENTIONS_CAP = 12_000;
+
+export function zonesPrompt(project: string, stack: string[], tree: string, conventions?: string): string {
+  const conv = conventions?.trim().slice(0, CONVENTIONS_CAP);
+  return `You map the performance and risk zones of a project for the code-review bot Yolont. A reviewer LLM reads them: a PR that touches a red zone gets extra scrutiny for what that zone's "watch_for" lists.
+
+Project: ${project}
+Detected stack: ${stack.join(", ") || "unknown"}
+
+Rules:
+- level: red = runs on every start/request/render or is hard to undo (entry, bootstrap, providers, shell, middleware, global config, trackers, migrations, auth); amber = shared by many places (store, shared hooks/utils, UI primitives, API client, routing tables); green = lazy or rarely runs (lazy pages, tests, docs, tooling).
+- Cover the topics the example covers when this project has them: bootstrap, providers, shell, tracking/config, routing, store, shared helpers, primitives, lazy pages, tests/docs. Add project-specific ones the tree or conventions show. 5–12 zones.
+- paths: quoted globs that match folders in the tree below (** spans folders, * stays in one segment, no {a,b}). Don't invent folders.
+- why: one line, the cost of a mistake there. watch_for: 2–4 concrete, diff-checkable items for this stack. budget: only where a number makes sense.
+- Ids: lowercase-kebab, unique.
+
+Format example (another project: copy the shape and depth, not its paths):
+<example>
+${readFileSync(ZONES_EXAMPLE_PATH, "utf8").trim()}
+</example>
+
+Answer with exactly one block and nothing else:
+<zones>
+zones:
+  - id: …
+</zones>
+
+Folder tree:
+${tree}
+${conv ? `\nThe team's conventions (hints at the architecture):\n<conventions>\n${conv}\n</conventions>\n` : ""}`;
+}
+
+/** The YAML inside <zones>…</zones> (code fences tolerated). */
+export function parseGeneratedZones(text: string): string {
+  const raw = text.match(/<zones>([\s\S]*?)(?:<\/zones>|$)/)?.[1] ?? text;
+  return raw.trim().replace(/^```(?:ya?ml)?\n/, "").replace(/\n```$/, "") + "\n";
+}
+
+/** Like draftZones' pruning: globs that match no real file go, zones left without globs go. */
+export function keepMatching(zones: Zone[], files: string[]): { zones: Zone[]; matched: Record<string, number>; dropped: string[] } {
+  const kept: Zone[] = [];
+  const matched: Record<string, number> = {};
+  const dropped: string[] = [];
+  for (const z of zones) {
+    const paths = z.paths.filter((p) => files.some((f) => globToRegExp(p).test(f)));
+    dropped.push(...z.paths.filter((p) => !paths.includes(p)).map((p) => `${z.id}: ${p}`));
+    if (!paths.length) continue;
+    const res = paths.map(globToRegExp);
+    kept.push({ ...z, paths });
+    matched[z.id] = files.filter((f) => res.some((r) => r.test(f))).length;
+  }
+  return { zones: kept, matched, dropped };
+}
+
+export async function generateZones(provider: LLMProvider, prompt: string): Promise<string> {
+  return parseGeneratedZones(await provider.complete(prompt));
 }
 
 const HEADER = `# Yolont zones: parts of this project where a mistake costs more, so reviews call them out.

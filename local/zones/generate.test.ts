@@ -1,9 +1,9 @@
-import { readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { matchZones, parseZones, ZonesError } from "../../src/zones/zones.js";
 import { ZONE_TEMPLATES_DIR } from "../paths.js";
 import { readSetupState } from "../setup/state.js";
-import { currentZones, draftZones, loadTemplate, renderZonesYaml, saveZones, templatesFor } from "./generate.js";
+import { currentZones, draftZones, keepMatching, loadTemplate, parseGeneratedZones, renderZonesYaml, saveZones, templatesFor, ZONES_EXAMPLE_PATH, zonesPrompt } from "./generate.js";
 
 const ids = (files: string[], stack: string[]) => Object.fromEntries(draftZones(files, stack).zones.map((z) => [z.id, z.level]));
 
@@ -87,5 +87,27 @@ describe("saveZones", () => {
     expect(saveZones("github.com", "o/empty", renderZonesYaml([]))).toBeNull();
     expect(currentZones("github.com", "o/empty").path).toBeNull();
     expect(readSetupState("github.com", "o/empty").zones).toBe("skip");
+  });
+});
+
+describe("LLM zones", () => {
+  it("the shipped format example validates", () => {
+    expect(parseZones(readFileSync(ZONES_EXAMPLE_PATH, "utf8")).length).toBeGreaterThan(5);
+  });
+
+  it("prompt carries tree, conventions and the example, not file contents", () => {
+    const p = zonesPrompt("h/acme/shop", ["react"], "src/\nsrc/pages/", "- Use Redux slices");
+    expect(p).toContain("src/pages/");
+    expect(p).toContain("Use Redux slices");
+    expect(p).toContain("app-bootstrap"); // from the example
+    expect(zonesPrompt("p", [], "src/")).not.toContain("<conventions>");
+  });
+
+  it("parses the <zones> block (fences tolerated) and prunes globs that match nothing", () => {
+    const raw = parseGeneratedZones("blah\n<zones>\n```yaml\nzones:\n  - id: shell\n    level: red\n    paths: ['src/App.tsx', 'src/nope/**']\n    why: x\n  - id: ghost\n    level: green\n    paths: ['ghost/**']\n    why: y\n```\n</zones>");
+    const k = keepMatching(parseZones(raw), ["src/App.tsx", "src/pages/Home.tsx"]);
+    expect(k.zones.map((z) => [z.id, z.paths])).toEqual([["shell", ["src/App.tsx"]]]);
+    expect(k.matched).toEqual({ shell: 1 });
+    expect(k.dropped).toEqual(["shell: src/nope/**", "ghost: ghost/**"]);
   });
 });

@@ -508,6 +508,11 @@ zones:
   `nextjs`, `node-api`, plus `generic`, which applies to every stack). It keeps only globs that
   match real files and shows each zone with its file count. Then you save, edit (validated
   before saving), or skip. **Nothing is sent anywhere**: no LLM is involved.
+- **Generate with the LLM** (optional, when an LLM is set up): sends the folder tree (folder
+  names only, no file contents) and the project's conventions, scanned by gitleaks first, plus a
+  format example (`templates/zones-example.yaml`). The LLM covers topics like bootstrap,
+  providers, shell, tracking/config, routing, store, shared helpers, primitives, lazy pages and
+  tests. Globs that match no real file are dropped before you save, edit or generate again.
 - **See them:** `yolont zones web/shop` prints the zone map as Mermaid.
 - **Import graph:** `yolont zones graph web/shop --repo .` writes `zones.graph.json`. A file
   that *imports into* a red zone gets flagged too. Commit it as `.yolont/zones.graph.json` for

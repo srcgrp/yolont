@@ -1,0 +1,62 @@
+# Format example for LLM-generated zones (a React SPA with SSR, Redux and separate device bundles).
+# Not a template: the wizard shows it to the LLM as the shape and depth to aim for.
+zones:
+  - id: app-bootstrap
+    level: red
+    paths: ["app/index.ts*", "app/client.ts*", "app/App.tsx", "app/*.ssr.ts*", "server/**"]
+    why: "Entry, hydration and SSR: runs before first paint on every page load"
+    watch_for: ["new top-level import", "await before render/hydrate", "new global side effect at module scope"]
+    budget: "initial JS +0 KB; no new blocking work before hydrate"
+
+  - id: root-providers
+    level: red
+    paths: ["app/**/*Provider.tsx", "app/**/providers/**", "app/core/configureStore.ts"]
+    why: "Wraps every route: a change re-renders or delays the whole tree"
+    watch_for: ["new context value not memoized", "fetch/await at mount", "heavy import", "new store middleware"]
+
+  - id: app-shell
+    level: red
+    paths: ["app/**/Layout/**", "app/**/Header/**", "app/**/Navbar/**"]
+    why: "Shell and first viewport: on screen for every route, drives LCP/CLS"
+    watch_for: ["layout shift (missing size/skeleton)", "new image without dimensions", "data fetch blocking shell render"]
+
+  - id: tracking-and-config
+    level: red
+    paths: ["app/helpers/config/**", "app/**/tracker*/**", "app/**/serviceWorker*"]
+    why: "Device config, trackers, feature flags and service worker load with the shell"
+    watch_for: ["sync third-party script", "new tracker on load instead of idle", "config read that blocks render"]
+
+  - id: routing
+    level: amber
+    paths: ["app/**/router/**", "app/**/Loadable.ts"]
+    why: "Route table decides what is lazy: an eager import here moves a page into the initial chunk"
+    watch_for: ["route imported directly instead of via Loadable", "new eager route"]
+
+  - id: store
+    level: amber
+    paths: ["app/core/**"]
+    why: "Slices, selectors and thunks: selector churn re-renders every subscriber"
+    watch_for: ["selector returning new object/array", "thunk fired on every mount"]
+
+  - id: shared-hooks-utils
+    level: amber
+    paths: ["app/helpers/**"]
+    why: "Shared by many routes: a cost here is paid everywhere it is used"
+    watch_for: ["effect without cleanup", "missing deps causing loops", "heavy work in render path"]
+
+  - id: ui-primitives
+    level: amber
+    paths: ["app/components/ui/**"]
+    why: "Atoms render many times per page and inside lists"
+    watch_for: ["inline object/function props breaking memo", "list item doing per-item fetch or selector"]
+
+  - id: lazy-pages
+    level: green
+    paths: ["app/pages/**"]
+    why: "Lazy route chunks: cost only paid when the route is visited"
+    watch_for: ["import that leaks back into the shared/initial chunk"]
+
+  - id: tests-docs-tooling
+    level: green
+    paths: ["**/*.test.ts*", "**/__tests__/**", "**/*.md", "**/*.stories.tsx"]
+    why: "Does not ship to users"
