@@ -13,13 +13,13 @@ import { loadRubric } from "../../src/rubric/loader.js";
 import { computeFinalScore, volumeFactor } from "../../src/scoring/engine.js";
 import { DEFAULT_CATEGORY_DESCRIPTIONS, resolveCategory, type LlmOutcome } from "../../src/scoring/resolve.js";
 import type { ScoredCategory } from "../../src/scoring/types.js";
-import { keepKnownVerdicts, loadZoneGraph, loadZones, matchZones, type ZoneReport } from "../../src/zones/zones.js";
+import { keepKnownVerdicts, type ZoneReport } from "../../src/zones/zones.js";
 import { isCheckoutOf, listConventionFiles, resolveProjectFiles } from "../conventions/resolve.js";
 import { loadConfig } from "../config/config.js";
 import { openDb } from "../db/client.js";
 import { sourceFor, syncSource } from "../sync/source.js";
 import { insertCorrection, insertFindingDiscussion, upsertMergeRequest, upsertProject, upsertScore, upsertZoneHits } from "../db/repo.js";
-import { applyZoneMemory, buildAuthorHistorySummary } from "../memory/context.js";
+import { buildAuthorHistorySummary, zoneReportFor } from "../memory/context.js";
 import { computeAuthorTrend } from "../memory/trend.js";
 import { DEFAULT_CONVENTIONS_PATH } from "../paths.js";
 import { clearSession, getCachedSession, saveSession } from "./sessionCache.js";
@@ -128,19 +128,7 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
     );
     diffText = diff.text;
 
-    try {
-      const zonesPath = projectFiles.zones;
-      const zones = zonesPath ? loadZones(zonesPath) : null;
-      if (zones) {
-        const graph = projectFiles.zonesGraph ? loadZoneGraph(projectFiles.zonesGraph) : null;
-        if (graph) log.info(pc.dim(`Zone graph from ${graph.generated_at}${graph.sha ? ` @ ${graph.sha.slice(0, 8)}` : ""}`));
-        zoneReport = { zones, hits: matchZones(zones, diff.files, graph), verdicts: [] };
-      }
-      else log.info(pc.dim(`No zones.yaml in .yolont/ or ${projectFiles.dir} — only danger-zone tags apply.`));
-    } catch (err) {
-      log.warn(`${(err as Error).message} — continuing with danger-zone tags only.`);
-    }
-    zoneReport = applyZoneMemory(db, dbProjectId, zoneReport, diff.files);
+    zoneReport = zoneReportFor(db, dbProjectId, projectFiles, diff.files, (level, msg) => (level === "warn" ? log.warn(msg) : log.info(pc.dim(msg))));
     if (zoneReport) log.info(`Zones: ${zoneReport.hits.length} of ${zoneReport.zones.length} touched`);
 
     s.start("Scanning for secrets");

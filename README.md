@@ -206,6 +206,7 @@ in the guide: [GitHub](docs/GUIDE.md#13-ci-github-actions) · [GitLab](docs/GUID
 | Use Ollama, OpenRouter or another LLM | [LLM providers](docs/GUIDE.md#15-llm-providers) |
 | Know exactly what leaves my machine | [Security model](docs/GUIDE.md#17-security-model-the-paranoid-chapter) |
 | See every command | [Command reference](docs/GUIDE.md#18-command-reference) |
+| Get team rules and a pre-PR checklist inside Claude Code, Cursor or Codex | [In your coding agent (MCP)](docs/GUIDE.md#before-the-pr-in-your-coding-agent-mcp) |
 | Fix something | [Troubleshooting](docs/GUIDE.md#20-troubleshooting--faq) |
 
 ---

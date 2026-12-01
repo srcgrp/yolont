@@ -114,6 +114,12 @@ async function main(): Promise<void> {
   if (!command && process.stdin.isTTY) return runSetup({ review: true });
 
   switch (command) {
+    case "mcp": {
+      const { runMcpServer } = await import("./mcp/server.js");
+      await runMcpServer();
+      return;
+    }
+
     case "setup": {
       const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { step: { type: "string", multiple: true } } });
       const steps = values.step as Step[] | undefined;
@@ -341,6 +347,7 @@ async function main(): Promise<void> {
           "  yolont sync-replies <MR/PR URL>   (or <project-id> <mr-iid>)",
           "  yolont backfill <project-id | group/project> [--host h] [--max-mrs 1000] [--with-llm] [--zones]   (--zones: match MRs to the project's zones.yaml, no LLM)",
           "  yolont distill [--author <username>] [--project <project-id>] [--host h]",
+          "  yolont mcp   (MCP server for coding agents: team guidelines + a pre-PR checklist; read-only, no LLM call, e.g. `claude mcp add yolont -- yolont mcp`)",
           "  yolont panel [--port 4173]   (alias: dashboard; prints a URL with a per-start access token)",
           "  yolont zones generate|edit [<git address | MR/PR URL>] [--repo <checkout>]   (draft zones from the stack's template; edit / skip)",
           "  yolont zones <group/project> [--host h]   (print the project's zone map as Mermaid)",

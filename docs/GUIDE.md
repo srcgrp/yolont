@@ -361,6 +361,34 @@ Last 5 score(s): 71, 78, 80, 84, 86. Recurring weak category: **maintainability*
 
 🟢 at or above the threshold, 🟡 within 15 points of it, 🔴 below that. Yolont edits its own comment on later runs instead of piling up new ones.
 
+### Before the PR: in your coding agent (MCP)
+
+The review is the referee. `yolont mcp` is the coach: an MCP server that gives your coding
+agent (Claude Code, Cursor, VS Code, Codex…) what this team expects *while* you write, so the
+PR arrives with less to find. It makes no LLM call and needs no Yolont LLM key: your agent's own
+model does the thinking. It doesn't score, store or post anything.
+
+```bash
+claude mcp add yolont -- yolont mcp        # Claude Code; other agents: command "yolont", args ["mcp"]
+```
+
+Run it from your project, or pass `repo` to a tool. It gives your agent:
+
+| | What it gives |
+|---|---|
+| `yolont_guidelines` | the team's conventions, the zones of the files you're about to touch (why they're risky, what to watch for), and lessons from past reviews of **your** PRs |
+| `yolont_check_my_changes` | a checklist for your branch: committed, staged and unstaged changes against the base. A local gitleaks scan, size, the change type's checks (a bug fix wants a regression test), zones touched, conventions, your lessons |
+| `/yolont-check` (a prompt) | "check my changes, fix what fails, check again" in one command |
+
+Why no score? Nobody needs to audit their own score, and an agent can loop until it reports
+100. The real score still comes from the PR review.
+
+What leaves your machine: Yolont sends nothing. Your agent sends the checklist (conventions,
+zones, your lessons) to *its* LLM, like any other context it reads. Only your own lessons are
+included, never a colleague's. "You" means the username behind your saved token for the repo's
+host. If that can't be checked (VPN off, keychain unavailable to the agent), the lessons are left
+out and the checklist says why.
+
 ---
 
 ## 5. How the score is made
@@ -903,6 +931,7 @@ yolont sync-replies <MR/PR URL>
 yolont distill [--author <user>] [--project <id>] [--host h]
 yolont backfill <project-id | group/project> [--host h] [--max-mrs 1000] [--with-llm] [--zones]
 yolont panel [--port 4173]                (alias: dashboard)
+yolont mcp                                MCP server for coding agents (guidelines + pre-PR checklist)
 
 yolont conventions generate|edit [<address>] [--repo <checkout>]
 yolont zones generate|edit [<address>] [--repo <checkout>]
