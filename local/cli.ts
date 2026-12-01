@@ -95,6 +95,7 @@ async function main(): Promise<void> {
     return;
   }
   applyConfigToEnv(loadConfig());
+  (await import("./setup/gitleaks.js")).useLocalGitleaks();
   // ponytail: legacy data has no host, so it's assumed to belong to CI_SERVER_URL; drop with the DB host migration.
   // Only into the default dirs: a sandbox (YOLONT_CONFIG_DIR / YOLONT_DATA_DIR, e.g. a fresh-setup
   // test) must never get a copy of the old install-dir DB — it holds colleagues' review data.

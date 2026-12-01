@@ -24,3 +24,13 @@ describe("scanDiffForSecrets", () => {
     expect(result.scannerError).toBeTruthy();
   });
 });
+
+describe("locateInDiff", () => {
+  it("maps a patch line back to the changed file and its line", async () => {
+    const { locateInDiff } = await import("../src/checks/secrets.js");
+    const diff = "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1,2 +10,3 @@\n const a = 1;\n-const old = 2;\n+const b = 3;\ndiff --git a/c.ts b/c.ts\n--- a/c.ts\n+++ b/c.ts\n@@ -5,1 +20,2 @@\n x\n+const k = 1;\n";
+    expect(locateInDiff(diff, 7)).toEqual({ file: "a.ts", line: 11 }); // +const b
+    expect(locateInDiff(diff, 6)).toEqual({ file: "a.ts", line: 2 }); // -const old (old-file line)
+    expect(locateInDiff(diff, 13)).toEqual({ file: "c.ts", line: 21 });
+  });
+});

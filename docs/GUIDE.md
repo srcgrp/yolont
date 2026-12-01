@@ -130,13 +130,19 @@ What Yolont is **not**:
 | Thing | Why | Check |
 |---|---|---|
 | Node **22.13+** | uses the built-in `node:sqlite` | `node -v` |
-| [gitleaks](https://github.com/gitleaks/gitleaks#installing) on `PATH` | scans every diff before any LLM sees it | `gitleaks version` |
+| [gitleaks](https://github.com/gitleaks/gitleaks#installing) v8+ | scans every diff before any LLM sees it | `gitleaks version` (or let the wizard install it) |
 | git | local diffs, memory repos | `git --version` |
 | A token for your git host | reads MRs, posts comments | see [Tokens](#tokens) |
 | An LLM | does the reading | see [LLM providers](#15-llm-providers) |
 
 No gitleaks means no LLM call. That's on purpose: *fail closed* (see
 [chapter 17](#17-security-model-the-paranoid-chapter)).
+
+gitleaks is a Go program, so `npm install` can't bring it along. If it's missing, the wizard
+offers to download one pinned official release from GitHub, checks its SHA-256 against the sum
+built into Yolont, and keeps it in Yolont's data dir (`~/.local/share/yolont/bin/`). Yolont uses
+that copy first; a gitleaks on `PATH` works too. `YOLONT_GITLEAKS=/path/to/gitleaks` picks
+another one.
 
 ### Quick install: npx, once
 
@@ -931,6 +937,7 @@ alias (`git@work:team/memory.git`), but it can't change a real https host.
 | `YOLONT_DATA_DIR` | CLI | data dir (default `~/.local/share/yolont`) |
 | `YOLONT_NO_KEYCHAIN` | CLI | `1` = use the credentials file, never the OS keychain |
 | `YOLONT_NO_UPDATE_CHECK` | CLI | `1` = don't ask npm for a newer version |
+| `YOLONT_GITLEAKS` | CLI, CI | path to the gitleaks binary (default: Yolont's downloaded copy, then `PATH`) |
 | `YOLONT_PASSPHRASE` | CLI | encrypts `credentials.json` |
 | `YOLONT_CHANGE_TYPE` | CI | `label` (default), `steer` or `off` |
 | `YOLONT_IMAGE` | GitLab CI | image to run (pin a tag) |
@@ -965,8 +972,8 @@ It isn't installed globally. Use `npx yolont`, or `npm install -g yolont`. See [
 (npx reuses its cache otherwise).
 
 **"secret scan could not run"**
-gitleaks isn't on `PATH`. Install it. Yolont won't send a diff it couldn't scan, and that's by
-design.
+gitleaks isn't installed (or is older than v8). Run `yolont`: the wizard offers to download it.
+Or install it yourself. Yolont won't send a diff it couldn't scan, and that's by design.
 
 **The menu shows `□` instead of icons.**
 Your font has no Nerd Font glyphs. Set `icons: plain` in `config.yaml`, or install a Nerd Font.

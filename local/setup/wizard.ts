@@ -36,6 +36,7 @@ import { openDb } from "../db/client.js";
 import { addSource, checkSource, displayUrl, getSource, isKeptLocal, keepLocal, pendingToSend, removeSource, sourceDir, waitingForMerge, pullSource, shareProject, sourceFor, sourcesForHost, stopUsing, syncSource, type SourceStatus, type SyncResult } from "../sync/source.js";
 import type { ImportResult } from "../sync/records.js";
 import type { SourceConfig } from "../config/config.js";
+import { GITLEAKS_VERSION, gitleaksAsset, gitleaksWorks, installGitleaks, LOCAL_GITLEAKS } from "./gitleaks.js";
 import { installKind, installLatest, isNewer, latestVersion, ownVersion } from "./version.js";
 import { PROFILE_NAME, PROVIDER_PRESETS, removeForge, removeLlmProfile, saveForge, saveLlmProfile, currentWeights, missingSteps, normalizeWeights, presetFits, saveWeights, testForge, testLlmProfile, tokenHelpUrl, WEIGHT_PRESETS, type Step } from "./state.js";
 
@@ -133,6 +134,7 @@ export async function runSetup(opts: SetupOptions): Promise<void> {
   latestCheck = latestVersion(); // in the background; the menu shows it if it came back
   header(`${version ? `v${version} · ` : ""}PR reviews that look twice · Esc = back · Ctrl-C = quit`);
   await offerInstallOnce();
+  await ensureGitleaks();
   await askIconsOnce();
   intro(opts.review ? "Yolont" : "Yolont setup");
   trackKeys();
@@ -253,6 +255,33 @@ async function offerInstallOnce(): Promise<void> {
     log.warn(
       `Couldn't install it (often a permissions issue with npm's global folder). Run \`npm install -g yolont\` yourself; for permission errors see https://docs.npmjs.com/resolving-eacces-permissions-errors-when-installing-packages-globally`,
     );
+}
+
+/** Every run while it's missing: without gitleaks no diff is ever sent to the LLM (fail-closed). */
+async function ensureGitleaks(): Promise<void> {
+  if (gitleaksWorks() || !process.stdout.isTTY) return;
+  const help = "https://github.com/gitleaks/gitleaks#installing";
+  if (!gitleaksAsset()) {
+    log.warn(`gitleaks (the secret scanner) isn't installed, so reviews will skip the LLM. Install it: ${help}`);
+    return;
+  }
+  const ok = await confirm({
+    message: `gitleaks (the secret scanner) isn't installed. Without it, reviews never reach the LLM. Download the official v${GITLEAKS_VERSION} (checksum-verified) into ${LOCAL_GITLEAKS}?`,
+    initialValue: true,
+  });
+  if (isCancel(ok) || !ok) {
+    log.warn(`Reviews will skip the LLM until gitleaks is installed: ${help}`);
+    return;
+  }
+  const s = spinner();
+  s.start(`Downloading gitleaks v${GITLEAKS_VERSION}`);
+  try {
+    await installGitleaks();
+    s.stop(gitleaksWorks() ? `gitleaks v${GITLEAKS_VERSION} installed.` : pc.yellow("Downloaded, but it doesn't run on this machine."));
+  } catch (err) {
+    s.stop(pc.red(`gitleaks install failed: ${describeFetchError(err)}`));
+    log.warn(`Install it yourself: ${help}`);
+  }
 }
 
 async function askIconsOnce(): Promise<void> {
