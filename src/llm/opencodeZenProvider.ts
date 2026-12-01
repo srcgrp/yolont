@@ -4,7 +4,8 @@ import { LlmParseError, buildReviewJsonSchema, buildReviewPrompt, type LLMProvid
 const TOOL_NAME = "submit_pr_review";
 
 /**
- * OpenCode Zen (https://opencode.ai/zen) — hosted OpenAI-compatible gateway with a
+ * Any OpenAI-compatible /v1 gateway: OpenCode (https://opencode.ai/zen, formerly "Zen"),
+ * OpenAI, OpenRouter, … Defaults to OpenCode, which has a
  * rotating set of free models. Same schema contract as the other providers via
  * OpenAI-style function-calling (`tools` + forced `tool_choice`).
  *
@@ -20,6 +21,15 @@ export class OpenCodeZenProvider implements LLMProvider {
   private sessionId: string | undefined;
 
   constructor(private opts: { apiKey: string; model: string; baseUrl?: string; useSession?: boolean }) {}
+
+  /** Errors name the host the request went to (api.openai.com, opencode.ai, …), not a fixed brand. */
+  private get label(): string {
+    try {
+      return new URL(this.opts.baseUrl ?? "https://opencode.ai/zen/v1").host;
+    } catch {
+      return "LLM gateway";
+    }
+  }
 
   async review(input: ReviewInput): Promise<LlmReviewResponse> {
     const schema = buildReviewJsonSchema(input.categories.map((c) => c.name), input.zones?.map((h) => h.zone.id), !!input.reviewerFocus);
@@ -43,14 +53,14 @@ export class OpenCodeZenProvider implements LLMProvider {
 
     const raw = toolCallArgs || content;
     if (!raw) {
-      throw new LlmParseError("OpenCode Zen response had neither a tool call nor message content");
+      throw new LlmParseError(`${this.label} response had neither a tool call nor message content`);
     }
 
     let json: unknown;
     try {
       json = JSON.parse(raw);
     } catch (err) {
-      throw new LlmParseError(`OpenCode Zen response was not valid JSON: ${(err as Error).message}`, raw);
+      throw new LlmParseError(`${this.label} response was not valid JSON: ${(err as Error).message}`, raw);
     }
 
     const parsed = LlmReviewResponseSchema.safeParse(json);
@@ -62,7 +72,7 @@ export class OpenCodeZenProvider implements LLMProvider {
 
   async complete(prompt: string): Promise<string> {
     const { content } = await this.stream({ model: this.opts.model, stream: true, messages: [{ role: "user", content: prompt }] });
-    if (!content) throw new LlmParseError("OpenCode Zen response had no message content");
+    if (!content) throw new LlmParseError(`${this.label} response had no message content`);
     return content;
   }
 
@@ -84,7 +94,7 @@ export class OpenCodeZenProvider implements LLMProvider {
     });
 
     if (!res.ok) {
-      throw new LlmParseError(`OpenCode Zen request failed: ${res.status} ${await res.text()}`);
+      throw new LlmParseError(`${this.label} request failed: ${res.status} ${await res.text()}`);
     }
 
     // Streamed SSE: reasoning models can think for 5+ min on a big diff, past undici's

@@ -109,9 +109,9 @@ export interface ProviderPreset {
 // Models aren't guessed for gateways whose catalog we don't track — the user types the id.
 export const PROVIDER_PRESETS: ProviderPreset[] = [
   { label: "Anthropic (Claude API)", provider: "anthropic", name: "anthropic", model: "claude-opus-5-5", hint: "or claude-sonnet-5-5 — cheaper" },
-  { label: "OpenCode Zen", provider: "openai-compatible", name: "opencode-zen", baseUrl: "https://opencode.ai/zen/v1", model: "deepseek-v4-flash-free", hint: "has a free tier" },
+  { label: "OpenCode", provider: "openai-compatible", name: "opencode", baseUrl: "https://opencode.ai/zen/v1", model: "deepseek-v4.1-flash", hint: "formerly Zen · key from opencode.ai/console" },
   { label: "OpenRouter", provider: "openai-compatible", name: "openrouter", baseUrl: "https://openrouter.ai/api/v1" },
-  { label: "OpenAI", provider: "openai-compatible", name: "openai", baseUrl: "https://api.openai.com/v1" },
+  { label: "OpenAI", provider: "openai-compatible", name: "openai", baseUrl: "https://api.openai.com/v1", hint: "an OpenAI model id (gpt-…), not another gateway's" },
   { label: "Other OpenAI-compatible gateway", provider: "openai-compatible", name: "gateway" },
   { label: "Ollama (local, offline)", provider: "ollama", name: "ollama", baseUrl: "http://localhost:11434", model: "qwen2.5-coder", hint: "no key" },
 ];

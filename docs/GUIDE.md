@@ -255,7 +255,7 @@ git address or an MR/PR URL.
 ```
   ╭─ Yolont ─────────────────────────────────────────────╮
   │ Project      web/shop · gitlab.corp.io               │
-  │ LLM          opencode-zen · deepseek-v4-flash-free   │
+  │ LLM          opencode · deepseek-v4.1-flash          │
   │ Memory       frontend · 2 to send                    │
   │ Change type  Label                                   │
   ╰──────────────────────────────────────────────────────╯
@@ -767,7 +767,7 @@ Locally, the wizard's LLM step offers:
 | Preset | Notes |
 |---|---|
 | Anthropic (Claude API) | default model `claude-opus-5-5`; `claude-sonnet-5-5` is cheaper |
-| OpenCode Zen | has a free tier |
+| OpenCode (formerly Zen) | key from opencode.ai/console |
 | OpenRouter | many models, one key |
 | OpenAI | |
 | Other OpenAI-compatible gateway | any base URL |
@@ -781,8 +781,8 @@ In CI, set one of these. **The first one set wins:**
 | Variable | Notes |
 |---|---|
 | `ANTHROPIC_API_KEY` (+ `ANTHROPIC_MODEL`) | Claude API |
-| `OPENCODE_ZEN_API_KEY` (+ `OPENCODE_ZEN_MODEL`) | key at opencode.ai/auth |
-| `OPENCODE_ZEN_GO_API_KEY` (+ `OPENCODE_ZEN_GO_MODEL`) | second gateway |
+| `OPENCODE_ZEN_API_KEY` (+ `OPENCODE_ZEN_MODEL`) | OpenCode (formerly Zen) key, from opencode.ai/console |
+| `OPENCODE_ZEN_GO_API_KEY` (+ `OPENCODE_ZEN_GO_MODEL`) | OpenCode Go subscription gateway |
 | `OMNI_API_KEY` + `OMNI_BASE_URL` (+ `OMNI_MODEL`) | any OpenAI-compatible gateway |
 | `OLLAMA_URL` (+ `OLLAMA_MODEL`) | self-hosted, offline |
 

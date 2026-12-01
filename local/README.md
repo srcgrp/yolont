@@ -52,7 +52,7 @@ Keys: **Esc** = back (leaves the current step without saving it and returns to t
 
 The steps:
 - **Forge:** git address or MR/PR URL (defaults to `origin`). Yolont detects GitLab or GitHub, then asks for a token (with a link to create one) and checks it against the project.
-- **LLM:** a provider (Anthropic, OpenCode Zen, OpenRouter, OpenAI, any OpenAI-compatible gateway, Ollama), a model and a key. A real test review call checks it before anything is saved.
+- **LLM:** a provider (Anthropic, OpenCode (formerly Zen), OpenRouter, OpenAI, any OpenAI-compatible gateway, Ollama), a model and a key. A real test review call checks it before anything is saved.
 - **Conventions:** if the project has no `conventions.md`, pick one of:
   - **Generate:** from this checkout (`git ls-files`), or from the forge API when there's no checkout. First pick the folders that show your conventions best (type to filter, Tab to select; none = sample the whole repo), then untick any file you don't want sent. Yolont reads instruction files (AGENTS.md, CLAUDE.md, CONTRIBUTING, .cursorrules), the README, lint/format/build configs and a spread of source and test samples. It never reads `.env*`, keys, lockfiles, binaries or symlinks. You see the file list before anything is sent. gitleaks scans the exact prompt and drops any flagged file; if gitleaks can't run, you're asked (default: don't send). The LLM then shows a summary of what it understood and a draft.
   - **Start from** the closest existing conventions file (matched on the detected stack).
