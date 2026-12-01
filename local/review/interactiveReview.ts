@@ -153,8 +153,15 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
           ? `${secretsResult.findings.length} potential secret(s) found`
           : "clean",
     );
-    if (secretsBlocked) {
-      log.warn("Secrets check flagged this diff (or the scanner failed) — LLM will be skipped, same fail-closed policy as CI.");
+    if (secretsResult.scannerFailed) {
+      log.warn(
+        `gitleaks couldn't run: ${secretsResult.scannerError}\nInstall or update it (v8+): https://github.com/gitleaks/gitleaks#installing — the LLM is skipped until it runs (fail-closed, same as CI).`,
+      );
+    } else if (secretsResult.findings.length > 0) {
+      const list = secretsResult.findings.map((f) => `  ${f.file}:${f.line}  ${f.ruleId} (${f.description})`).join("\n");
+      log.warn(
+        `gitleaks flagged these lines, so the LLM is skipped (fail-closed, same as CI):\n${list}\nNot a real secret (a test fixture, a hash)? Add a \`gitleaks:allow\` comment on that line and push again.`,
+      );
     }
 
     // Label: the free hint stands if the LLM is skipped; the picker after the review overrides it.

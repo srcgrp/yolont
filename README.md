@@ -18,8 +18,9 @@ it's just:
 yolont
 ```
 
-You need Node 22.13+ and [gitleaks](https://github.com/gitleaks/gitleaks#installing). No config
-files to write: the wizard asks for what it needs.
+You need Node 22.13+. No [gitleaks](https://github.com/gitleaks/gitleaks)? The wizard offers to
+download the official build (checksum-verified). No config files to write: the wizard asks for
+what it needs.
 
 *(YOLO + n't = **yolont**: you only live once, so don't merge like it.
 [The long story](docs/GUIDE.md#0-why-yolont).)*
