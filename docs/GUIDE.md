@@ -368,11 +368,20 @@ agent (Claude Code, Cursor, VS Code, Codex…) what this team expects *while* yo
 PR arrives with less to find. It makes no LLM call and needs no Yolont LLM key: your agent's own
 model does the thinking. It doesn't score, store or post anything.
 
+Easiest: `yolont` → **Connect your coding agent**. It runs the agent's own setup command
+(asking first) or shows what to paste. By hand:
+
 ```bash
-claude mcp add yolont -- yolont mcp        # Claude Code; other agents: command "yolont", args ["mcp"]
+claude mcp add --scope user --transport stdio yolont -- yolont mcp     # Claude Code
+code --add-mcp '{"name":"yolont","type":"stdio","command":"yolont","args":["mcp"]}'   # VS Code
 ```
 
-Run it from your project, or pass `repo` to a tool. It gives your agent:
+Cursor, Codex and others: add a stdio MCP server with command `yolont` and args `["mcp"]` in
+the agent's MCP settings.
+
+Which project it checks: the one your agent has open (Claude Code says so with
+`CLAUDE_PROJECT_DIR`, other agents through MCP "roots"), else the directory it was started in.
+A tool's `repo` argument overrides both. It gives your agent:
 
 | | What it gives |
 |---|---|

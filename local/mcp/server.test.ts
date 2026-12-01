@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createCoachServer } from "./server.js";
 
@@ -16,6 +17,7 @@ const call = async (name: string, args: Record<string, unknown> = {}) => {
 };
 
 beforeAll(async () => {
+  delete process.env.CLAUDE_PROJECT_DIR; // set when the tests themselves run inside Claude Code
   // A throwaway checkout: main with one commit, then a fix/ branch with committed + unstaged + untracked work.
   repo = mkdtempSync(join(tmpdir(), "yolont-mcp-"));
   git("init", "-q", "-b", "main");
@@ -77,6 +79,18 @@ describe("yolont mcp", () => {
     expect(r.text).toContain("regression test");
     expect(r.text).toContain("Zones you touched");
     expect(r.text).toMatch(/## Secrets: (✗ 1 possible secret|⚠ the scan didn't run)/);
+  });
+
+  it("finds the project from the client's roots when not started in it", async () => {
+    const { ListRootsRequestSchema } = await import("@modelcontextprotocol/sdk/types.js");
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await createCoachServer(tmpdir()).connect(st);
+    const rooted = new Client({ name: "rooted", version: "1" }, { capabilities: { roots: {} } });
+    rooted.setRequestHandler(ListRootsRequestSchema, async () => ({ roots: [{ uri: pathToFileURL(repo).href, name: "shop" }] }));
+    await rooted.connect(ct);
+    const r = (await rooted.callTool({ name: "yolont_guidelines", arguments: {} })) as { content: { text: string }[] };
+    expect(r.content[0]!.text).toContain("github.com/acme/shop");
+    await rooted.close();
   });
 
   it("refuses a base that git would read as an option", async () => {
