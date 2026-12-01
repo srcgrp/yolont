@@ -93,7 +93,8 @@ What Yolont is **not**:
   does, so the human can spend their attention on what matters.
 - Something that phones home. No telemetry. Your diff goes only to the LLM *you* configured,
   and only after a secret scan passes. The only other services are the optional ones you
-  switch on yourself (see [Optional services](#optional-services)).
+  switch on yourself (see [Optional services](#optional-services)). The wizard does ask npm
+  "what's the latest yolont?" (a plain GET, nothing about you); `YOLONT_NO_UPDATE_CHECK=1` stops it.
 
 ---
 
@@ -171,6 +172,10 @@ npm install -g yolont
 yolont --help
 npm update -g yolont        # later, to upgrade
 ```
+
+The wizard shows your version in its banner and status panel. When npm has a newer one, the
+menu gets an **Update to vX.Y.Z** entry: on a global install it runs the `npm install -g` for
+you; from npx or a source checkout it tells you the command. `yolont --version` prints it too.
 
 ### From a checkout (contributors)
 
@@ -869,6 +874,8 @@ Yolont reads other people's code and holds tokens that can comment on it. So:
   secret.
 - **Fork PRs are never executed.** With `pull_request_target`, Yolont reads them only through
   the API.
+- **Update check.** The wizard asks `registry.npmjs.org` for yolont's latest version: a GET
+  with no token, no project, no diff. Skipped in CI and with `YOLONT_NO_UPDATE_CHECK=1`.
 - **Optional services leave the machine too.** Jev receives findings plus diff context, and MinIO
   receives author history, but only when you configure them (see
   [Optional services](#optional-services)).
@@ -883,6 +890,7 @@ Found a hole? Report it privately to the maintainers, not as a public issue.
 
 ```
 yolont                                    guided: set up what's missing, then the menu
+yolont --version                          print the installed version
 yolont setup [<address>] [--step forge|llm|conventions|zones|weights]
 yolont review <MR/PR URL> [--pipeline-id N] [--focus "..."]
 yolont sync-replies <MR/PR URL>
@@ -922,6 +930,7 @@ alias (`git@work:team/memory.git`), but it can't change a real https host.
 | `YOLONT_CONFIG_DIR` | CLI | config dir (default `~/.config/yolont`) |
 | `YOLONT_DATA_DIR` | CLI | data dir (default `~/.local/share/yolont`) |
 | `YOLONT_NO_KEYCHAIN` | CLI | `1` = use the credentials file, never the OS keychain |
+| `YOLONT_NO_UPDATE_CHECK` | CLI | `1` = don't ask npm for a newer version |
 | `YOLONT_PASSPHRASE` | CLI | encrypts `credentials.json` |
 | `YOLONT_CHANGE_TYPE` | CI | `label` (default), `steer` or `off` |
 | `YOLONT_IMAGE` | GitLab CI | image to run (pin a tag) |
