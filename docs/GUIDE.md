@@ -27,6 +27,25 @@ npx yolont          # first run: offers to install the `yolont` command, then th
 yolont panel        # browse reviews, authors and memory in your browser
 ```
 
+**Even more in a hurry?** Let your coding agent read this guide for you. Paste this into Claude
+Code, Cursor, Codex or any agent, inside your project:
+
+```text
+Read Yolont's docs:
+https://raw.githubusercontent.com/srcgrp/yolont/main/README.md
+https://raw.githubusercontent.com/srcgrp/yolont/main/docs/GUIDE.md
+
+Then, for the project in this directory:
+1. In a few lines: what Yolont does, and whether it's useful here (git host, team size,
+   stack, existing CI/review tools). Be honest if it isn't worth it.
+2. If it is: check what's missing (Node 22.13+, gitleaks) and list the exact steps.
+   Ask me before installing anything.
+3. Setup needs my tokens and API keys. Don't ask me to paste them here: tell me to run
+   `npx yolont` in my own terminal, and what to pick in each wizard step.
+4. Explain daily use: reviewing a PR, the panel, CI, and connecting you to `yolont mcp`
+   (the wizard's "Connect your coding agent" item) so you can run /yolont-check before I open a PR.
+```
+
 The [README](../README.md) shows what each step looks like. This guide covers everything
 else.
 

@@ -4,6 +4,10 @@
 rules, looks harder where mistakes hurt, scores every MR/PR 0–100, and learns when you tell it
 it's wrong.
 
+✨ **New: Yolont inside your coding agent.** Claude Code, Cursor, VS Code or Codex learns your
+team's rules and *your* past review mistakes **before** you open the PR.
+[See it ↓](#6-new-before-the-pr-inside-your-coding-agent)
+
 🌐 **[srcgrp.dev/yolont](https://srcgrp.dev/yolont)** · 📖 [Guide](docs/GUIDE.md) · 📦 [npm](https://www.npmjs.com/package/yolont)
 
 ```bash
@@ -21,6 +25,27 @@ yolont
 You need Node 22.13+. No [gitleaks](https://github.com/gitleaks/gitleaks)? The wizard offers to
 download the official build (checksum-verified). No config files to write: the wizard asks for
 what it needs.
+
+### TL;DR: let your AI agent set it up
+
+No time for docs? Paste this into Claude Code, Cursor, Codex or any coding agent, inside your
+project:
+
+```text
+Read Yolont's docs:
+https://raw.githubusercontent.com/srcgrp/yolont/main/README.md
+https://raw.githubusercontent.com/srcgrp/yolont/main/docs/GUIDE.md
+
+Then, for the project in this directory:
+1. In a few lines: what Yolont does, and whether it's useful here (git host, team size,
+   stack, existing CI/review tools). Be honest if it isn't worth it.
+2. If it is: check what's missing (Node 22.13+, gitleaks) and list the exact steps.
+   Ask me before installing anything.
+3. Setup needs my tokens and API keys. Don't ask me to paste them here: tell me to run
+   `npx yolont` in my own terminal, and what to pick in each wizard step.
+4. Explain daily use: reviewing a PR, the panel, CI, and connecting you to `yolont mcp`
+   (the wizard's "Connect your coding agent" item) so you can run /yolont-check before I open a PR.
+```
 
 *(YOLO + n't = **yolont**: you only live once, so don't merge like it.
 [The long story](docs/GUIDE.md#0-why-yolont).)*
@@ -139,6 +164,41 @@ yolont panel     # → http://127.0.0.1:4173/?token=…   (local only, new token
 All your reviews, per-author trends, memory, findings, a conventions editor, and weight sliders
 that replay your last 20 reviews with the new weights before you save.
 
+### 6. New: before the PR, inside your coding agent
+
+The review catches mistakes after you push. **`yolont mcp`** stops them while you code: an MCP
+server that hands your coding agent the same playbook the reviewer uses.
+
+```
+> /yolont-check
+
+● yolont_check_my_changes  (fix/retry vs origin/main)
+
+  ## Secrets: ✓ none found
+  ## Size: ✓ 84 changed lines (guideline: 400)
+  ## Change type: Bug fix (branch fix/…)
+     A bug fix needs a regression test that fails without it.
+  ## Zones you touched
+     [red] payments: charges cards
+       watch for: retries of non-idempotent calls
+  ## Your past review lessons (you)
+     - You've retried POSTs without an idempotency key twice before.
+
+● Found 2 issues: no regression test, POST retried without Idempotency-Key. Fixing…
+● yolont_check_my_changes → all clear ✓
+```
+
+- **Team conventions + risky zones** while you write (`yolont_guidelines`), and a **pre-PR
+  checklist** of your branch (`yolont_check_my_changes`): committed, staged and unstaged work.
+- **Your own memory.** Lessons from past reviews of *your* PRs, so you stop repeating them.
+  Never your colleagues'.
+- **Your agent's model does the checking.** Yolont makes no LLM call, keeps no score, stores and
+  posts nothing. Read-only tools, stdio only, and a local gitleaks scan before you push.
+- **One click to connect:** `yolont` → **Connect your coding agent** registers it in Claude Code
+  or VS Code (or prints the snippet for Cursor, Codex and others). Then type `/yolont-check`.
+
+[How it works →](docs/GUIDE.md#before-the-pr-in-your-coding-agent-mcp)
+
 ---
 
 ## Why use it
@@ -153,6 +213,8 @@ that replay your last 20 reviews with the new weights before you save.
   your team through a git repo, using merge requests.
 - **It knows a refactor from a feature.** A refactor that changes behavior gets flagged. A bug
   fix without a regression test gets asked for one.
+- **Coaches before it grades.** Inside your coding agent (MCP), the same rules, zones and your
+  past lessons guide the code before the PR exists, so the review has less to find.
 - **Fails closed.** No gitleaks, no LLM call. Tokens are only ever sent to their own host.
   No telemetry (just an opt-out npm version check).
 
