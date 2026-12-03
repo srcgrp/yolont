@@ -223,6 +223,16 @@ async function main(): Promise<number> {
     }
   }
 
+  // No score without a review. Scoring an LLM failure gave its categories 0 and the PR a bogus
+  // near-zero score. Post the error instead, keep the previous re-review state, and fail the job
+  // only when the rubric gates merges: with a gate, an LLM outage (or a diff crafted to break the
+  // model's output) must not let a PR through.
+  if (llmOutcome.status === "error") {
+    await post(renderErrorComment("LLM review", `${llmOutcome.reason}\n\nNo score this run. Re-run the job once the LLM provider works.`));
+    console.error(`[yolont] No score: the LLM review failed (${llmOutcome.reason}).`);
+    return rubric.gate ? 1 : 0;
+  }
+
   // A new round only counts once the LLM actually reviewed it: a broken build or an LLM error keeps the old state.
   let fixed = 0;
   if (plan?.mode === "full" && llmOutcome.status === "ok") {

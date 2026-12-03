@@ -76,6 +76,8 @@ jobs:
         env:
           # Settings → Secrets and variables → Actions → New repository secret.
           OPENCODE_ZEN_API_KEY: ${{ secrets.OPENCODE_ZEN_API_KEY }}
-          OPENCODE_ZEN_MODEL: ${{ vars.OPENCODE_ZEN_MODEL }} # optional repo variable
+          # Settings → Secrets and variables → Actions → *Variables* tab (not Secrets: `vars.` can't
+          # read a secret). Until v0.10.0, leaving it unset breaks the review: "" reaches the API as the model.
+          OPENCODE_ZEN_MODEL: ${{ vars.OPENCODE_ZEN_MODEL }}
           # Or Anthropic instead:
           # ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}

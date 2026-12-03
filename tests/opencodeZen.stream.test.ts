@@ -28,3 +28,15 @@ it("assembles tool-call arguments from SSE deltas split across chunks", async ()
   });
   expect(res.categories[0]?.category).toBe("correctness");
 });
+
+it("treats an empty model variable (CI's unset `${{ vars.X }}`) as unset, not as model \"\"", async () => {
+  const { createLlmProvider } = await import("../src/llm/index.js");
+  const fetchMock = vi.fn().mockRejectedValue(new Error("stop"));
+  vi.stubGlobal("fetch", fetchMock);
+  await createLlmProvider({ OPENCODE_ZEN_API_KEY: "k", OPENCODE_ZEN_MODEL: "", OPENCODE_ZEN_BASE_URL: "" })
+    .complete("hi")
+    .catch(() => {});
+  const [url, init] = fetchMock.mock.calls[0]!;
+  expect(String(url)).toMatch(/^https:\/\//);
+  expect(JSON.parse(init.body).model).not.toBe("");
+});
