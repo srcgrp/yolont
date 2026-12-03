@@ -56,34 +56,7 @@ Then, for the project in this directory:
 
 ### 1. The wizard sets you up
 
-```
-  ██╗   ██╗ ██████╗ ██╗      ██████╗ ███╗   ██╗████████╗
-  ╚██╗ ██╔╝██╔═══██╗██║     ██╔═══██╗████╗  ██║╚══██╔══╝
-   ╚████╔╝ ██║   ██║██║     ██║   ██║██╔██╗ ██║   ██║
-    ╚██╔╝  ██║   ██║██║     ██║   ██║██║╚██╗██║   ██║
-     ██║   ╚██████╔╝███████╗╚██████╔╝██║ ╚████║   ██║
-     ╚═╝    ╚═════╝ ╚══════╝ ╚═════╝ ╚═╝  ╚═══╝   ╚═╝
-  PR reviews that look twice · Esc = back · Ctrl-C = quit
-
-  ╭─ Yolont ─────────────────────────────────────────────╮
-  │ Project      acme/shop · github.com                  │
-  │ LLM          anthropic · claude-sonnet-5-5           │
-  │ Memory       frontend · 2 to send                    │
-  │ Change type  Label                                   │
-  ╰──────────────────────────────────────────────────────╯
-
-  ◆  acme/shop · github.com
-  │  ● Review an open MR/PR
-  │  ○ ✓ Git host & token
-  │  ○ ✓ LLM
-  │  ○ ✓ Conventions
-  │  ○ ✓ Zones
-  │  ○ ✓ Scoring weights
-  │  ○ Memory repo · frontend · 2 to send
-  │  ○ Change type: Label
-  │  ○ Remove saved…
-  │  ○ Exit
-```
+<p align="center"><img src="https://raw.githubusercontent.com/srcgrp/yolont/main/assets/screenshots/01-wizard.png" alt="The yolont wizard menu" width="640"></p>
 
 On the first run it walks you through: **git host + token** (checked against the project),
 **LLM** (a real test call before anything is saved), **conventions** (drafted from your repo,
@@ -163,6 +136,21 @@ yolont panel     # → http://127.0.0.1:4173/?token=…   (local only, new token
 
 All your reviews, per-author trends, memory, findings, a conventions editor, and weight sliders
 that replay your last 20 reviews with the new weights before you save.
+
+<p align="center"><img src="https://raw.githubusercontent.com/srcgrp/yolont/main/assets/screenshots/02-panel-authors.png" alt="Authors: score trends and projected next score per author" width="860"></p>
+
+<table>
+  <tr>
+    <td width="50%"><img src="https://raw.githubusercontent.com/srcgrp/yolont/main/assets/screenshots/04-panel-review-detail.png" alt="Review detail: findings, votes, zones and corrections"><br><sub><b>Review detail.</b> Findings with replies, confirm or mark false positive, tags, zones, corrections.</sub></td>
+    <td width="50%"><img src="https://raw.githubusercontent.com/srcgrp/yolont/main/assets/screenshots/03-panel-author-detail.png" alt="Author detail: score history, insights and corrections"><br><sub><b>Author detail.</b> Score history and projection, distilled insights, corrections.</sub></td>
+  </tr>
+  <tr>
+    <td><img src="https://raw.githubusercontent.com/srcgrp/yolont/main/assets/screenshots/05-panel-zones.png" alt="Zones: where PRs land and the red-zone log"><br><sub><b>Zones.</b> Where PRs land, ranked danger zones, red-zone log you can vote on.</sub></td>
+    <td><img src="https://raw.githubusercontent.com/srcgrp/yolont/main/assets/screenshots/06-panel-scoring-replay.png" alt="Scoring: weight sliders replaying recent reviews"><br><sub><b>Scoring.</b> Move the weights, see which past reviews would flip pass/fail.</sub></td>
+  </tr>
+</table>
+
+<p align="center"><img src="https://raw.githubusercontent.com/srcgrp/yolont/main/assets/screenshots/07-panel-reviews-light.png" alt="Review history in light mode" width="860"><br><sub>Light mode too.</sub></p>
 
 ### 6. New: before the PR, inside your coding agent
 
