@@ -46,6 +46,20 @@ export const DEFAULT_VOLUME_SCALING: VolumeScaling = {
   max_factor: 3,
 };
 
+// Re-review across pushes to the same PR (CI only — local reviews are one-shot).
+// Remembers each round's findings in the PR comment, tags them new / still open / fixed,
+// tags findings on unchanged context lines as pre-existing, and can cap LLM rounds.
+export const RereviewSchema = z.object({
+  enabled: z.boolean().default(true),
+  /** LLM review rounds per PR before Yolont stops re-reviewing automatically. 0 = no limit. */
+  max_rounds: z.number().int().min(0).max(50).default(0),
+  /** Penalty multiplier for findings on lines the PR didn't change. 0 = listed, not penalized. */
+  preexisting_penalty_factor: z.number().min(0).max(1).default(0),
+  /** Adding this PR label allows one more review past the cap (Yolont removes it after). */
+  label: z.string().min(1).default("yolont-rereview"),
+});
+export type Rereview = z.infer<typeof RereviewSchema>;
+
 export const RubricSchema = z
   .object({
     version: z.literal(1),
@@ -55,6 +69,7 @@ export const RubricSchema = z
     max_lines: z.number().positive().default(500),
     severity_penalties: SeverityPenaltiesSchema.default({ minor: 3, major: 8, critical: 20 }),
     volume_scaling: VolumeScalingSchema.default(DEFAULT_VOLUME_SCALING),
+    rereview: RereviewSchema.default({}),
     categories: z.array(CategorySchema).min(1),
   })
   .superRefine((rubric, ctx) => {

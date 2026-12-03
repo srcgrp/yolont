@@ -164,6 +164,21 @@ export class GitHubForge implements ForgeClient {
     else await this.json("POST", `/repos/${repo}/issues/${mrIid}/comments`, { body });
   }
 
+  // Trusted commenters (bot, owner, member, collaborator) only. A collaborator could forge the
+  // re-review state, but they can also edit the workflow on their own branch, so the gate never
+  // held against them anyway.
+  async getOwnPrScoreNote(project: ProjectRef, mrIid: number): Promise<string | null> {
+    return (await this.scoreComments(project, mrIid))[0]?.body ?? null;
+  }
+
+  async removeLabel(project: ProjectRef, mrIid: number, label: string): Promise<void> {
+    try {
+      await this.request("DELETE", `/repos/${await this.repo(project)}/issues/${mrIid}/labels/${encodeURIComponent(label)}`);
+    } catch (err) {
+      console.warn(`[yolont] could not remove '${label}' label: ${(err as Error).message}`);
+    }
+  }
+
   async markReviewed(project: ProjectRef, mrIid: number): Promise<boolean> {
     try {
       await this.json("POST", `/repos/${await this.repo(project)}/issues/${mrIid}/labels`, { labels: [PR_SCORE_LABEL] });

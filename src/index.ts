@@ -14,6 +14,7 @@ import { appendHistoryRecord, computeTrend, summarizeHistoryForPrompt } from "./
 import type { AuthorHistory, AuthorHistoryRecord } from "./history/types.js";
 import { createLlmProvider, filterNoiseWithJev, LlmParseError, withRetry, type ReviewCategorySpec } from "./llm/index.js";
 import { loadRubric, RubricError } from "./rubric/loader.js";
+import { buildState, carriedOutcome, planReview, readState, tagRound, withState, type ReviewState } from "./rereview.js";
 import { computeFinalScore, volumeFactor } from "./scoring/engine.js";
 import { DEFAULT_CATEGORY_DESCRIPTIONS, resolveCategory, type LlmOutcome } from "./scoring/resolve.js";
 import type { CategoryResult } from "./scoring/types.js";
@@ -61,9 +62,24 @@ async function main(): Promise<number> {
     throw err;
   }
 
+  // Re-review state lives in our own score comment. Every comment written from here on carries it,
+  // errors and skips too, so a broken build or an LLM outage doesn't reset the round count.
+  const rr = rubric.rereview;
+  let prior: ReviewState | null = null;
+  if (rr.enabled) {
+    try {
+      prior = readState(await forge.getOwnPrScoreNote(projectId, mrIid));
+    } catch (err) {
+      console.warn(`[yolont] Could not read the previous review state (${(err as Error).message}) — treating this as round 1.`);
+    }
+  }
+  let nextState = prior;
+  const post = (body: string) => forge.upsertPrScoreNote(projectId, mrIid, withState(body, nextState));
+  const plan = rr.enabled ? planReview({ cfg: rr, prior, headSha: mr.sha, labels: mr.labels, force: env.YOLONT_FORCE_REREVIEW === "1" }) : null;
+
   const skip = evaluateSkipRules(mr);
   if (skip.skip) {
-    await forge.upsertPrScoreNote(projectId, mrIid, renderSkippedComment(skip.reason ?? "Skipped."));
+    await post(renderSkippedComment(skip.reason ?? "Skipped."));
     console.log(`[yolont] ${skip.reason}`);
     return 0;
   }
@@ -87,7 +103,7 @@ async function main(): Promise<number> {
       console.log(`[yolont] Using the ${forge.type === "github" ? "GitHub" : "GitLab"} API diff (${(localErr as Error).message}).`);
     } catch (apiErr) {
       const message = `local: ${(localErr as Error).message}; API: ${(apiErr as Error).message}`;
-      await forge.upsertPrScoreNote(projectId, mrIid, renderErrorComment("diff", message));
+      await post(renderErrorComment("diff", message));
       console.error(`[yolont] ${message}`);
       return 1;
     }
@@ -100,12 +116,12 @@ async function main(): Promise<number> {
     // Our tooling broke, not the developer's diff — stay informational (exit 0) so a
     // missing/broken gitleaks layer in the image doesn't fail every MR in the repo.
     // The LLM is still skipped out of caution (never send an unscanned diff externally).
-    await forge.upsertPrScoreNote(projectId, mrIid, renderSecretsScanFailedComment(secretsResult.scannerError ?? "unknown error"));
+    await post(renderSecretsScanFailedComment(secretsResult.scannerError ?? "unknown error"));
     console.error(`[yolont] gitleaks could not run: ${secretsResult.scannerError}`);
     return 0;
   }
   if (secretsResult.findings.length > 0) {
-    await forge.upsertPrScoreNote(projectId, mrIid, renderSecretsBlockedComment(secretsResult.findings));
+    await post(renderSecretsBlockedComment(secretsResult.findings));
     console.error(`[yolont] Secrets detected (${secretsResult.findings.length}) — failing closed.`);
     return 1;
   }
@@ -154,6 +170,10 @@ async function main(): Promise<number> {
     llmOutcome = { status: "skipped", reason: "build/lint job failed this pipeline" };
   } else if (llmCategories.length === 0) {
     llmOutcome = { status: "ok", categories: new Map() };
+  } else if (plan?.mode === "carry" && prior) {
+    const why = plan.reason === "cap" ? "carried: round cap reached" : "carried: same commit as the last review";
+    console.log(`[yolont] Re-review: ${why} — no LLM call.`);
+    llmOutcome = carriedOutcome(prior, llmCategories.map((c) => c.name), why);
   } else {
     try {
       const provider = createLlmProvider(env);
@@ -176,6 +196,7 @@ async function main(): Promise<number> {
           zones: zoneReport?.hits,
           changeType: typeMode === "steer" ? changeType?.type : undefined,
           askChangeType: typeMode === "label" && !changeType,
+          priorFindings: prior && prior.sha !== mr.sha ? prior.findings : undefined,
         }),
       );
       if (zoneReport) zoneReport.verdicts = keepKnownVerdicts(response.zone_verdicts, zoneReport.hits);
@@ -203,23 +224,39 @@ async function main(): Promise<number> {
   }
 
   // No score without a review. Scoring an LLM failure gave its categories 0 and the PR a bogus
-  // near-zero score. Post the error instead, and fail the job only when the rubric gates merges:
-  // with a gate, an LLM outage (or a diff crafted to break the model's output) must not let a PR through.
+  // near-zero score. Post the error instead, keep the previous re-review state, and fail the job
+  // only when the rubric gates merges: with a gate, an LLM outage (or a diff crafted to break the
+  // model's output) must not let a PR through.
   if (llmOutcome.status === "error") {
-    await forge.upsertPrScoreNote(projectId, mrIid, renderErrorComment("LLM review", `${llmOutcome.reason}\n\nNo score this run. Re-run the job once the LLM provider works.`));
+    await post(renderErrorComment("LLM review", `${llmOutcome.reason}\n\nNo score this run. Re-run the job once the LLM provider works.`));
     console.error(`[yolont] No score: the LLM review failed (${llmOutcome.reason}).`);
     return rubric.gate ? 1 : 0;
   }
 
+  // A new round only counts once the LLM actually reviewed it: a broken build or an LLM error keeps the old state.
+  let fixed = 0;
+  if (plan?.mode === "full" && llmOutcome.status === "ok") {
+    fixed = tagRound(llmOutcome.categories, prior, plan.round, diff.text).fixed;
+    nextState = buildState(plan.round, mr.sha, llmOutcome.categories);
+    if (plan.usedLabel) await forge.removeLabel(projectId, mrIid, rr.label);
+  }
+
   const categoryResults: CategoryResult[] = rubric.categories.map((category) =>
-    resolveCategory(category, detResults, llmOutcome, rubric.severity_penalties, volumeFactor(diff.stats, rubric.volume_scaling)),
+    resolveCategory(
+      category,
+      detResults,
+      llmOutcome,
+      rubric.severity_penalties,
+      volumeFactor(diff.stats, rubric.volume_scaling),
+      rr.enabled ? rr.preexisting_penalty_factor : 1,
+    ),
   );
 
   const { finalScore, pass, categories: scoredCategories } = computeFinalScore(categoryResults, rubric.threshold);
 
   // Fast-fail gets its own explanatory comment instead of a full score card.
   if (buildBroken) {
-    await forge.upsertPrScoreNote(projectId, mrIid, renderFastFailComment("A build/lint job failed on this pipeline."));
+    await post(renderFastFailComment("A build/lint job failed on this pipeline."));
   }
 
   const record: AuthorHistoryRecord = {
@@ -230,16 +267,14 @@ async function main(): Promise<number> {
     finalScore,
     categoryScores: Object.fromEntries(scoredCategories.map((c) => [c.name, c.score])),
     topFindings: scoredCategories
-      .flatMap((c) => c.findings.map((f) => f.issue))
+      .flatMap((c) => c.findings.filter((f) => f.origin !== "pre-existing").map((f) => f.issue))
       .slice(0, 5),
   };
 
   if (!buildBroken) {
     const trend = computeTrend(history);
 
-    await forge.upsertPrScoreNote(
-      projectId,
-      mrIid,
+    await post(
       renderComment({
         finalScore,
         pass,
@@ -254,6 +289,17 @@ async function main(): Promise<number> {
         record,
         zones: zoneReport,
         changeType: changeType ? describeChangeType(changeType.type, changeType.reason) : undefined,
+        rereview:
+          plan && llmOutcome.status === "ok" && nextState
+            ? {
+                round: nextState.round,
+                maxRounds: rr.max_rounds,
+                carried: plan.mode === "carry" ? plan.reason : undefined,
+                label: rr.label,
+                fixed,
+                preexistingFactor: rr.preexisting_penalty_factor,
+              }
+            : undefined,
       }),
     );
     await forge.markReviewed(projectId, mrIid);

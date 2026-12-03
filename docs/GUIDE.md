@@ -589,6 +589,37 @@ Yolont blocks nothing until you **both** set `gate: true` and make the CI job bl
 (`allow_failure: false` on GitLab, a required status check on GitHub). Before turning it on,
 read [CI and `.yolont/`](#ci-and-yolont).
 
+### Re-review and rounds
+
+In CI every push to a PR is a **round**. Yolont keeps the last round's findings (hidden in its
+own PR comment) and uses them on the next push:
+
+- **No repeats.** A finding that's still there is shown as _still open since round N_, not as a
+  new one. The comment counts `new · still open · fixed`.
+- **Pre-existing code.** A finding on a line the PR didn't change goes into a separate
+  _Pre-existing code_ list and doesn't lower the score. It's worth knowing about, but it isn't
+  the author's doing.
+- **Same commit, no LLM.** Re-running the job on the same commit (a retried test job, say)
+  re-scores with the last findings and doesn't call the LLM again.
+- **A round cap**, off by default. With `max_rounds: 3`, the fourth push gets no LLM review:
+  the comment keeps the last findings and says _step back and reconsider the approach_. This
+  stops a coding agent and the reviewer from keeping each other busy all night. To allow one
+  more round, add the `yolont-rereview` label to the PR and re-run the Yolont job, or push.
+  Yolont removes the label once it's used. `YOLONT_FORCE_REREVIEW=1` lifts the cap for a run.
+
+```yaml
+rereview:
+  enabled: true                  # default
+  max_rounds: 3                  # default 0 = no limit
+  preexisting_penalty_factor: 0  # 0..1; 0 = listed, not penalized (default)
+  label: yolont-rereview
+```
+
+Set the cap in the wizard's **Scoring weights** step or the panel's **Scoring** tab, then commit
+the saved `rubric.yml` as `.yolont/rubric.yml` (the limit only applies in CI). A build-broken
+run, an LLM error or a skipped run doesn't use up a round. Local `yolont review` is always a
+single full review.
+
 ---
 
 ## 9. Change type
@@ -771,6 +802,9 @@ threads are mirrored as one reply per thread, edited in place, and 👎 resolves
 2. Copy [`templates/yolont.github-workflow.yml`](../templates/yolont.github-workflow.yml) to
    `.github/workflows/yolont.yml` and point `uses:` at `srcgrp/yolont`, **pinned to a tag or SHA**.
 3. Optionally commit `.yolont/conventions.md`, `.yolont/zones.yaml` and `.yolont/rubric.yml`.
+
+The template runs on every push to the PR (`synchronize`). Each push is a review round: see
+[Re-review and rounds](#re-review-and-rounds) to cap them when coding agents push in a loop.
 
 ```yaml
 permissions:
@@ -1002,6 +1036,7 @@ alias (`git@work:team/memory.git`), but it can't change a real https host.
 | `YOLONT_GITLEAKS` | CLI, CI | path to the gitleaks binary (default: Yolont's downloaded copy, then `PATH`) |
 | `YOLONT_PASSPHRASE` | CLI | encrypts `credentials.json` |
 | `YOLONT_CHANGE_TYPE` | CI | `label` (default), `steer` or `off` |
+| `YOLONT_FORCE_REREVIEW` | CI | `1` = review even past the round cap or on the same commit ([rounds](#re-review-and-rounds)) |
 | `YOLONT_IMAGE` | GitLab CI | image to run (pin a tag) |
 | `YOLONT_GIT_DEPTH` | GitLab CI | fallback fetch depth (default 50) |
 | `RUBRIC_PATH`, `CONVENTIONS_PATH`, `ZONES_PATH`, `ZONES_GRAPH_PATH` | CI | override the `.yolont/` paths |

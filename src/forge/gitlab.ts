@@ -43,9 +43,40 @@ export class GitLabForge implements ForgeClient {
     };
   }
 
-  async upsertPrScoreNote(projectId: ProjectRef, mrIid: number, body: string): Promise<void> {
+  private meId?: Promise<number | null>;
+
+  /**
+   * Our own score note. Anyone on the MR can post a note containing the marker, so match on
+   * author too. If the token can't read its own user, `strict` (re-review state) finds nothing,
+   * and the upsert falls back to the first marker note as before.
+   */
+  private async ownScoreNote(projectId: ProjectRef, mrIid: number, strict: boolean) {
+    this.meId ??= this.getCurrentUser().then(
+      (u) => u.id,
+      () => null,
+    );
+    const meId = await this.meId;
+    if (meId === null && strict) return undefined;
     const notes = await this.api.MergeRequestNotes.all(projectId, mrIid);
-    const existing = notes.find((n) => typeof n.body === "string" && n.body.includes(PR_SCORE_MARKER));
+    return notes.find(
+      (n) => typeof n.body === "string" && n.body.includes(PR_SCORE_MARKER) && (meId === null || (n.author as { id?: number } | undefined)?.id === meId),
+    );
+  }
+
+  async getOwnPrScoreNote(projectId: ProjectRef, mrIid: number): Promise<string | null> {
+    return ((await this.ownScoreNote(projectId, mrIid, true))?.body as string | undefined) ?? null;
+  }
+
+  async removeLabel(projectId: ProjectRef, mrIid: number, label: string): Promise<void> {
+    try {
+      await this.api.MergeRequests.edit(projectId, mrIid, { removeLabels: label });
+    } catch (err) {
+      console.warn(`[yolont] could not remove '${label}' label: ${(err as Error).message}`);
+    }
+  }
+
+  async upsertPrScoreNote(projectId: ProjectRef, mrIid: number, body: string): Promise<void> {
+    const existing = await this.ownScoreNote(projectId, mrIid, false);
     if (existing) {
       await this.api.MergeRequestNotes.edit(projectId, mrIid, existing.id, { body });
     } else {

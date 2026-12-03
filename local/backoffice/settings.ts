@@ -311,12 +311,12 @@ export function registerSettings(app: FastifyInstance, deps: SettingsDeps): void
   });
 
   /** weights null = keep the built-in rubric (remembered). */
-  app.put<{ Body: Q & { weights: Record<string, number> | null; threshold?: number } }>("/api/setup/weights", async (req, reply) => {
+  app.put<{ Body: Q & { weights: Record<string, number> | null; threshold?: number; maxRounds?: number } }>("/api/setup/weights", async (req, reply) => {
     const p = project(req.body);
     if (!p) return bad(reply, "host and path are required");
     if (currentWeights(p.host, p.path).fromRepo) return bad(reply, "This project's weights come from the repo's .yolont/rubric.yml — change them there.");
     try {
-      return { ok: true, path: saveWeights(p.host, p.path, req.body.weights, req.body.threshold) };
+      return { ok: true, path: saveWeights(p.host, p.path, req.body.weights, req.body.threshold, req.body.maxRounds) };
     } catch (err) {
       return bad(reply, msg(err));
     }

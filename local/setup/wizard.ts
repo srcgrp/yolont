@@ -1254,11 +1254,34 @@ async function weightsStep(host: string, path: string, change: boolean): Promise
     // Built-in rubric: remember the answer so it isn't asked again. Own rubric.yml: nothing to change.
     if (cur.rubricPath === DEFAULT_RUBRIC_PATH) saveWeights(host, path, null);
     log.success(cur.rubricPath === DEFAULT_RUBRIC_PATH ? "Using the built-in weights for this project." : "Weights unchanged.");
-    return;
+  } else {
+    const weights = choice === "__custom" ? await customWeights(cur.weights) : { ...WEIGHT_PRESETS[choice]!.weights };
+    const out = saveWeights(host, path, weights);
+    log.success(`Saved ${out}`);
   }
-  const weights = choice === "__custom" ? await customWeights(cur.weights) : { ...WEIGHT_PRESETS[choice]!.weights };
-  const out = saveWeights(host, path, weights);
-  log.success(`Saved ${out}`);
+  await roundsStep(host, path);
+}
+
+/** CI re-review cap (rubric `rereview.max_rounds`): each push to a PR is a round. */
+async function roundsStep(host: string, path: string): Promise<void> {
+  const cur = currentWeights(host, path);
+  const presets = [0, 3, 5];
+  const v = await ask(
+    select({
+      message: "Re-reviews per PR in CI (each push is a round)",
+      initialValue: String(cur.maxRounds),
+      options: [
+        { value: "0", label: "No limit", hint: "every push gets a review; repeats are tagged \"still open\", not re-reported" },
+        { value: "3", label: "3 rounds", hint: "recommended with coding agents: stops review loops and LLM spend" },
+        { value: "5", label: "5 rounds" },
+        ...(presets.includes(cur.maxRounds) ? [] : [{ value: String(cur.maxRounds), label: `${cur.maxRounds} rounds (current)` }]),
+      ],
+    }),
+  );
+  const n = Number(v);
+  if (n === cur.maxRounds) return;
+  const out = saveWeights(host, path, cur.weights, undefined, n);
+  log.success(`Saved ${out}. Commit it as .yolont/rubric.yml: the round limit only applies in CI.`);
 }
 
 async function customWeights(start: Record<string, number>): Promise<Record<string, number>> {
