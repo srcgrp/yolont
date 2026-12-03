@@ -29,6 +29,15 @@ jobs:
       - run: npm ci --prefix local
       - run: npm run build # root typecheck + bundles
       - run: npm --prefix local run typecheck
+      - name: Install gitleaks (sync and secret-scan tests run the real scanner)
+        run: |
+          v=8.30.1
+          f=gitleaks_${v}_linux_x64.tar.gz
+          curl -fsSL -o "$RUNNER_TEMP/$f" "https://github.com/gitleaks/gitleaks/releases/download/v$v/$f"
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $RUNNER_TEMP/$f" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP" gitleaks
+          sudo install "$RUNNER_TEMP/gitleaks" /usr/local/bin/gitleaks
+          gitleaks version
       - run: npm test # vitest.setup.ts sandboxes config/data dirs and disables the keychain
 
   # The GitHub Action builds this Dockerfile on every user's PR: a broken one breaks them all.
