@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            local/package-lock.json
+      - run: npm ci
+      - run: npm ci --prefix local
+      - run: npm run build # root typecheck + bundles
+      - run: npm --prefix local run typecheck
+      - run: npm test # vitest.setup.ts sandboxes config/data dirs and disables the keychain
+
+  # The GitHub Action builds this Dockerfile on every user's PR: a broken one breaks them all.
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t yolont-ci .
+
+  # Yolont reviews its own PRs.
+  #
+  # How the LLM key stays safe:
+  # - `pull_request`, never `pull_request_target`: fork PRs get no secrets at all, so this job
+  #   is skipped for them (and for Dependabot) instead of running untrusted code with the key.
+  # - The reviewer is a pinned release (srcgrp/yolont@vX), not `./`: a PR can't change the code
+  #   that holds the key. Bump the tag after each release.
+  # - The key is only an HTTP header to the LLM provider. It's never in the prompt, the diff or
+  #   the comment, and GitHub masks it in logs. gitleaks scans the diff before anything is sent.
+  # - Use a dedicated key with a spend limit set at the provider, so even a leak is capped.
+  yolont:
+    needs: [test] # test results feed the score
+    if: >-
+      github.event_name == 'pull_request' &&
+      !github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write # summary comment + `llm-reviewed` label
+      actions: read # lets the test job's result feed the score
+    steps:
+      - uses: actions/checkout@v4
+      - uses: srcgrp/yolont@v0.8.0
+        env:
+          # Settings → Secrets and variables → Actions → New repository secret.
+          OPENCODE_ZEN_API_KEY: ${{ secrets.OPENCODE_ZEN_API_KEY }}
+          OPENCODE_ZEN_MODEL: ${{ vars.OPENCODE_ZEN_MODEL }} # optional repo variable
+          # Or Anthropic instead:
+          # ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
