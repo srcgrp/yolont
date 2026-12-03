@@ -1,33 +1,100 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api, type CorrectionEntry, type Finding, type ReviewDetail, type ScoreEntry, type SyncResult } from "../api.js";
+import { CategoryBars } from "../components/Charts.js";
+import {
+  IconAlertTriangle,
+  IconCheck,
+  IconEdit,
+  IconGitBranch,
+  IconMessage,
+  IconRefresh,
+  IconShieldAlert,
+  IconTag,
+  IconThumbDown,
+  IconThumbUp,
+  IconTrash,
+  IconUsers,
+  IconX,
+} from "../components/Icons.js";
+import {
+  Badge,
+  Button,
+  Card,
+  ErrorBanner,
+  LoadingSkeleton,
+  PageHeader,
+  ScoreBadge,
+  SeverityBadge,
+  StatCard,
+  StatGrid,
+  scoreTone,
+  useToast,
+} from "../components/Ui.js";
+import { ZoneHitsCard } from "../components/ZoneHitsCard.js";
 import { FINDING_TAGS } from "../tags.js";
-import { ZoneHitsCard } from "./ZonesPage.js";
 
 function findingKey(f: { file?: string; line?: number; issue: string }): string {
   return `${f.file ?? ""}|${f.line ?? ""}|${f.issue}`;
 }
 
 export function ReviewDetailPage({ mergeRequestId, onBack }: { mergeRequestId: number; onBack: () => void }) {
+  const toast = useToast();
   const [detail, setDetail] = useState<ReviewDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   // On by default: a finding only has a GitLab thread because someone chose to post it.
   const [syncToGitlab, setSyncToGitlab] = useState(true);
   const [replySync, setReplySync] = useState<{ busy: boolean; message?: string; error?: boolean }>({ busy: false });
+  const [deletingReview, setDeletingReview] = useState(false);
 
-  function load() {
-    api.reviewDetail(mergeRequestId).then(setDetail).catch((err) => setError(String(err)));
+  const load = useCallback(() => {
+    setError(null);
+    api
+      .reviewDetail(mergeRequestId)
+      .then(setDetail)
+      .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+  }, [mergeRequestId]);
+
+  useEffect(() => {
+    setDetail(null);
+    setReplySync({ busy: false });
+    load();
+  }, [mergeRequestId, load]);
+
+  if (error) {
+    return (
+      <div>
+        <PageHeader title="Review detail" back={{ label: "Review history", onClick: onBack }} />
+        <ErrorBanner message={error} onRetry={load} />
+      </div>
+    );
+  }
+  if (!detail) {
+    return (
+      <div>
+        <PageHeader title="Review detail" back={{ label: "Review history", onClick: onBack }} />
+        <LoadingSkeleton variant="detail" />
+      </div>
+    );
   }
 
-  useEffect(load, [mergeRequestId]);
-
-  if (error) return <p>Error: {error}</p>;
-  if (!detail) return <p>Loading…</p>;
   const hasThreads = detail.findings.some((f) => f.has_thread);
+  const latestScore = detail.scores[0] ?? null;
+  const criticalCount = detail.findings.filter((f) => f.severity === "critical").length;
+  const majorCount = detail.findings.filter((f) => f.severity === "major").length;
+  const minorCount = detail.findings.filter((f) => f.severity === "minor").length;
+  const projectLabel = detail.mr.project_path ?? String(detail.mr.project_id);
 
   async function handleDeleteReview() {
     if (!confirm(`Delete this whole review — MR !${detail!.mr.mr_iid}? This removes its score(s), corrections, and mined comments.`)) return;
-    await api.deleteReview(mergeRequestId);
-    onBack();
+    setDeletingReview(true);
+    try {
+      await api.deleteReview(mergeRequestId);
+      toast.push(`Deleted review for MR !${detail!.mr.mr_iid}`, "info");
+      onBack();
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : String(err), "error");
+      setDeletingReview(false);
+    }
   }
 
   async function handleSyncReplies() {
@@ -35,49 +102,119 @@ export function ReviewDetailPage({ mergeRequestId, onBack }: { mergeRequestId: n
     try {
       const r = await api.syncReplies(mergeRequestId);
       setReplySync({ busy: false, message: r.summary });
+      toast.push(r.summary, "success");
       load();
     } catch (err) {
-      setReplySync({ busy: false, message: err instanceof Error ? err.message : String(err), error: true });
+      const message = err instanceof Error ? err.message : String(err);
+      setReplySync({ busy: false, message, error: true });
+      toast.push(message, "error");
     }
   }
 
   async function handleDeleteScore(scoreId: number) {
     if (!confirm("Delete this score entry?")) return;
-    await api.deleteScore(scoreId);
-    load();
+    try {
+      await api.deleteScore(scoreId);
+      toast.push("Score entry deleted", "info");
+      load();
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : String(err), "error");
+    }
   }
+
+  const latestTone = latestScore ? scoreTone(latestScore.final_score) : "default";
+  const statScoreTone = latestTone === "green" || latestTone === "amber" || latestTone === "red" ? latestTone : "default";
 
   return (
     <div>
-      <button className="link-btn" onClick={onBack}>
-        ← Review history
-      </button>
-      <h2>
-        {detail.mr.project_path ?? detail.mr.project_id} · MR !{detail.mr.mr_iid} — {detail.mr.title}
-      </h2>
-      <p style={{ color: "#8b8f98", fontSize: 13 }}>
-        Author: {detail.mr.author_username} · sha {detail.mr.sha.slice(0, 8)}
-        {detail.mr.merged_at ? ` · merged ${new Date(detail.mr.merged_at).toLocaleString()}` : ""}
-      </p>
-      <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-        {hasThreads && (
-          <button className="btn" onClick={handleSyncReplies} disabled={replySync.busy} title="Get the authors' new and edited replies on the findings you posted">
-            {replySync.busy ? "Getting replies…" : "Get latest replies"}
-          </button>
-        )}
-        <button className="btn danger" onClick={handleDeleteReview}>
-          Delete entire review
-        </button>
-      </div>
-      {replySync.message && <p style={{ fontSize: 13, color: replySync.error ? "#e57373" : "#8b8f98" }}>{replySync.message}</p>}
+      <PageHeader
+        back={{ label: "Review history", onClick: onBack }}
+        title={detail.mr.title}
+        badge={latestScore ? <ScoreBadge score={latestScore.final_score} size="lg" /> : undefined}
+        subtitle={
+          <div className="row" style={{ marginTop: 6 }}>
+            <Badge tone="accent" mono>
+              {projectLabel} · !{detail.mr.mr_iid}
+            </Badge>
+            <Badge tone="neutral">
+              <IconUsers size={12} /> {detail.mr.author_username}
+            </Badge>
+            <Badge tone="neutral" mono>
+              <IconGitBranch size={12} /> {detail.mr.sha.slice(0, 8)}
+            </Badge>
+            {detail.mr.merged_at && <Badge tone="purple">merged {new Date(detail.mr.merged_at).toLocaleString()}</Badge>}
+          </div>
+        }
+        actions={
+          <>
+            {hasThreads && (
+              <Button
+                variant="secondary"
+                loading={replySync.busy}
+                onClick={handleSyncReplies}
+                title="Get the authors' new and edited replies on the findings you posted"
+              >
+                {!replySync.busy && <IconRefresh size={14} />}
+                {replySync.busy ? "Getting replies…" : "Get latest replies"}
+              </Button>
+            )}
+            <Button variant="danger" loading={deletingReview} onClick={handleDeleteReview}>
+              <IconTrash size={14} /> Delete entire review
+            </Button>
+          </>
+        }
+      />
 
-      <h3 style={{ marginTop: 24 }}>Scores ({detail.scores.length})</h3>
-      {hasThreads && (
-        <label style={{ display: "block", fontSize: 13, marginBottom: 8 }}>
-          <input type="checkbox" checked={syncToGitlab} onChange={(e) => setSyncToGitlab(e.target.checked)} /> Post votes & tags to the
-          finding's GitLab thread{detail.mr.merged_at ? " (MR is merged — participants will be notified)" : ""}
-        </label>
+      {replySync.message && (
+        <div className={`alert ${replySync.error ? "alert-error" : "alert-info"}`} role={replySync.error ? "alert" : "status"}>
+          {replySync.error ? <IconAlertTriangle size={15} /> : <IconCheck size={15} />}
+          <span className="alert-text">{replySync.message}</span>
+        </div>
       )}
+
+      <StatGrid>
+        <StatCard
+          label="Latest score"
+          value={latestScore ? `${latestScore.final_score}/100` : "—"}
+          tone={statScoreTone}
+          hint={
+            latestScore
+              ? `${detail.scores.length} ${detail.scores.length === 1 ? "run" : "runs"} · ${latestScore.source}`
+              : "No score entries"
+          }
+        />
+        <StatCard
+          label="Findings"
+          value={detail.findings.length}
+          tone={criticalCount > 0 ? "red" : majorCount > 0 ? "amber" : "default"}
+          hint={`${criticalCount} critical · ${majorCount} major · ${minorCount} minor`}
+        />
+        <StatCard
+          label="Corrections"
+          value={detail.corrections.length}
+          tone={detail.corrections.length > 0 ? "amber" : "default"}
+          hint={detail.corrections.length === 0 ? "Score accepted as-is" : "Feeding future review memory"}
+        />
+        <StatCard
+          label="Human comments"
+          value={detail.comments.length}
+          hint={detail.zoneHits.length > 0 ? `${detail.zoneHits.length} zone ${detail.zoneHits.length === 1 ? "hit" : "hits"}` : "Mined from MR"}
+        />
+      </StatGrid>
+
+      <div className="row-between" style={{ marginBottom: 10 }}>
+        <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>Scores ({detail.scores.length})</h2>
+        {hasThreads && (
+          <label className="row" style={{ fontSize: 12.5, cursor: "pointer", color: "var(--text-secondary)" }}>
+            <input type="checkbox" checked={syncToGitlab} onChange={(e) => setSyncToGitlab(e.target.checked)} />
+            <span>
+              Post votes &amp; tags to the finding&apos;s GitLab thread
+              {detail.mr.merged_at && <span className="text-amber"> (MR is merged — participants will be notified)</span>}
+            </span>
+          </label>
+        )}
+      </div>
+
       {detail.scores.map((s) => (
         <ScoreCard
           key={s.id}
@@ -90,35 +227,67 @@ export function ReviewDetailPage({ mergeRequestId, onBack }: { mergeRequestId: n
       ))}
 
       {detail.zoneHits.length > 0 && (
-        <>
-          <h3 style={{ marginTop: 24 }}>Zones ({detail.zoneHits.length})</h3>
-          <ZoneHitsCard hits={detail.zoneHits} onChanged={load} />
-        </>
-      )}
-
-      <h3 style={{ marginTop: 24 }}>Corrections ({detail.corrections.length})</h3>
-      {detail.corrections.length === 0 ? (
-        <p>None — score was accepted as-is.</p>
-      ) : (
-        detail.corrections.map((c) => <CorrectionCard key={c.id} correction={c} onChanged={load} />)
-      )}
-
-      <h3 style={{ marginTop: 24 }}>Mined human comments ({detail.comments.length})</h3>
-      {detail.comments.length === 0 ? (
-        <p>None mined for this MR.</p>
-      ) : (
-        detail.comments.map((c) => (
-          <div key={c.id} className="finding">
-            {c.file && (
-              <span style={{ color: "#8b8f98" }}>
-                {c.file}
-                {c.line ? `:${c.line}` : ""}{" "}
-              </span>
-            )}
-            {c.body}
+        <div style={{ marginTop: 24 }}>
+          <div className="row" style={{ marginBottom: 10 }}>
+            <IconShieldAlert size={16} className="text-amber" />
+            <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>Zones ({detail.zoneHits.length})</h2>
           </div>
-        ))
+          <ZoneHitsCard hits={detail.zoneHits} onChanged={load} />
+        </div>
       )}
+
+      <div style={{ marginTop: 24 }}>
+        <h2 style={{ margin: "0 0 10px", fontSize: 16, fontWeight: 600 }}>Corrections ({detail.corrections.length})</h2>
+        {detail.corrections.length === 0 ? (
+          <Card>
+            <p className="muted" style={{ margin: 0 }}>
+              None — score was accepted as-is.
+            </p>
+          </Card>
+        ) : (
+          detail.corrections.map((c) => <CorrectionCard key={c.id} correction={c} onChanged={load} />)
+        )}
+      </div>
+
+      <div style={{ marginTop: 24 }}>
+        <Card
+          title={`Mined human comments (${detail.comments.length})`}
+          subtitle={detail.comments.length > 0 ? "Reviewer comments captured from this MR" : undefined}
+          padded={detail.comments.length === 0}
+        >
+          {detail.comments.length === 0 ? (
+            <p className="muted" style={{ margin: 0 }}>
+              None mined for this MR.
+            </p>
+          ) : (
+            <div className="list-divided">
+              {detail.comments.map((c) => (
+                <div key={c.id} className="finding-row">
+                  <div className="row-between" style={{ marginBottom: 6 }}>
+                    <div className="row">
+                      <Badge tone="neutral">
+                        <IconMessage size={12} /> {c.author_username}
+                      </Badge>
+                      {c.file && (
+                        <code className="file-chip">
+                          {c.file}
+                          {c.line ? `:${c.line}` : ""}
+                        </code>
+                      )}
+                    </div>
+                    {c.created_at && (
+                      <span className="muted tabular" style={{ fontSize: 12 }}>
+                        {new Date(c.created_at).toLocaleString()}
+                      </span>
+                    )}
+                  </div>
+                  <div style={{ whiteSpace: "pre-wrap", lineHeight: 1.5 }}>{c.body}</div>
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
+      </div>
     </div>
   );
 }
@@ -136,40 +305,88 @@ function ScoreCard({
   onDelete: () => void;
   onFindingChanged: () => void;
 }) {
+  const [showAll, setShowAll] = useState(false);
   const findingsByKey = new Map(findings.map((f) => [findingKey(f), f]));
+  const visibleFindings = showAll ? score.findings : score.findings.slice(0, 20);
+  const hasCategories = Object.keys(score.category_scores).length > 0;
 
   return (
-    <div className="card">
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
-        <strong>
-          {score.source} — {score.final_score}/100
-        </strong>
-        <button className="link-btn danger" onClick={onDelete}>
-          Delete score
-        </button>
-      </div>
-      <div style={{ color: "#8b8f98", fontSize: 12, marginBottom: 8 }}>
-        {new Date(score.scored_at).toLocaleString()}
-        {score.model_used ? ` · ${score.model_used}` : ""}
-      </div>
-      <div style={{ fontSize: 13, marginBottom: 8 }}>
-        {Object.entries(score.category_scores).map(([name, val]) => (
-          <span key={name} style={{ marginRight: 12 }}>
-            {name}: {val}
-          </span>
-        ))}
-      </div>
-      {score.findings.slice(0, 20).map((f, i) => {
-        const matched = findingsByKey.get(findingKey(f));
-        return (
-          <div key={i} className="finding">
-            <span className={`sev-${f.severity}`}>[{f.severity}]</span> {f.issue}
-            {matched && <FindingThread finding={matched} />}
-            {matched && <FindingControls finding={matched} syncToGitlab={syncToGitlab} onChanged={onFindingChanged} />}
-          </div>
-        );
-      })}
-    </div>
+    <Card
+      padded={false}
+      title={
+        <span className="row">
+          <ScoreBadge score={score.final_score} size="md" />
+          <span>{score.source}</span>
+          {score.model_used && (
+            <Badge tone="neutral" mono>
+              {score.model_used}
+            </Badge>
+          )}
+        </span>
+      }
+      subtitle={`${new Date(score.scored_at).toLocaleString()} · ${score.findings.length} ${score.findings.length === 1 ? "finding" : "findings"}`}
+      actions={
+        <Button variant="danger" size="sm" onClick={onDelete}>
+          <IconTrash size={13} /> Delete score
+        </Button>
+      }
+    >
+      {hasCategories && (
+        <div style={{ padding: "14px 18px", borderBottom: score.findings.length > 0 ? "1px solid var(--border)" : undefined }}>
+          <CategoryBars scores={score.category_scores} />
+        </div>
+      )}
+
+      {score.findings.length === 0 ? (
+        <div style={{ padding: "14px 18px" }}>
+          <p className="muted" style={{ margin: 0 }}>
+            No findings recorded for this score entry.
+          </p>
+        </div>
+      ) : (
+        <div className="list-divided">
+          {visibleFindings.map((f, i) => {
+            const matched = findingsByKey.get(findingKey(f));
+            const file = f.file ?? matched?.file;
+            const line = f.line ?? matched?.line;
+            const category = f.category ?? matched?.category;
+            const suggestion = f.suggestion ?? matched?.suggestion;
+            return (
+              <div key={matched?.id ?? i} className="finding-row">
+                <div className="row" style={{ marginBottom: 6 }}>
+                  <SeverityBadge severity={f.severity} />
+                  {category && <Badge tone="neutral">{category}</Badge>}
+                  {file && (
+                    <code className="file-chip">
+                      {file}
+                      {line ? `:${line}` : ""}
+                    </code>
+                  )}
+                </div>
+                <div style={{ lineHeight: 1.5 }}>{f.issue}</div>
+                {suggestion && (
+                  <div className="inline-drawer" style={{ marginTop: 8, padding: "8px 12px", fontSize: 12.5 }}>
+                    <span className="muted" style={{ fontWeight: 600, marginRight: 6 }}>
+                      Suggestion:
+                    </span>
+                    <span className="secondary">{suggestion}</span>
+                  </div>
+                )}
+                {matched && <FindingThread finding={matched} />}
+                {matched && <FindingControls finding={matched} syncToGitlab={syncToGitlab} onChanged={onFindingChanged} />}
+              </div>
+            );
+          })}
+          {!showAll && score.findings.length > 20 && (
+            <div style={{ padding: "10px 18px", textAlign: "center" }}>
+              <Button variant="ghost" size="sm" onClick={() => setShowAll(true)}>
+                Show all {score.findings.length} findings
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+    </Card>
   );
 }
 
@@ -192,245 +409,472 @@ function FindingThread({ finding }: { finding: Finding }) {
 }
 
 function FindingControls({ finding, syncToGitlab, onChanged }: { finding: Finding; syncToGitlab: boolean; onChanged: () => void }) {
+  const toast = useToast();
   const sync = syncToGitlab && !!finding.has_thread;
-
-  function done(result: SyncResult) {
-    if (result.error) alert(`Saved locally, but posting to GitLab failed: ${result.error}`);
-    else if (sync && result.synced === undefined) alert("Saved locally, but the dashboard server didn't post to GitLab — restart it (`pnpm dashboard`) to pick up the sync code.");
-    onChanged();
-  }
 
   const [voting, setVoting] = useState<"up" | "down" | null>(null);
   const [note, setNote] = useState("");
   const [adjustScore, setAdjustScore] = useState(false);
   const [category, setCategory] = useState(finding.category ?? "");
   const [correctedScore, setCorrectedScore] = useState("");
+  const [formError, setFormError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  function done(result: SyncResult, okMessage?: string) {
+    if (result.error) {
+      toast.push(`Saved locally, but posting to GitLab failed: ${result.error}`, "warning");
+    } else if (sync && result.synced === undefined) {
+      toast.push("Saved locally, but the dashboard server didn't post to GitLab — restart it (`pnpm dashboard`) to pick up the sync code.", "warning");
+    } else if (okMessage) {
+      toast.push(okMessage, "success");
+    }
+    onChanged();
+  }
+
+  function openVote(direction: "up" | "down") {
+    setVoting(direction);
+    setAdjustScore(direction === "down");
+    setCategory(finding.category ?? "");
+    setCorrectedScore("");
+    setFormError(null);
+  }
 
   async function submitVote() {
     if (!voting) return;
+    setFormError(null);
     if (!note.trim()) {
-      alert("Note is required");
+      setFormError("Note is required.");
       return;
     }
     // Blank on a 👎 = server gives back the finding's severity penalty.
     const score = adjustScore && correctedScore.trim() ? Number(correctedScore) : undefined;
     if (adjustScore && voting === "up" && score === undefined) {
-      alert("Corrected score is required");
+      setFormError("Corrected score is required.");
       return;
     }
     if (score !== undefined && (!Number.isFinite(score) || score < 0 || score > 100)) {
-      alert("Corrected score must be 0-100");
+      setFormError("Corrected score must be 0-100.");
       return;
     }
-    const result = await api.voteFinding(
-      finding.id,
-      {
-        vote: voting,
-        note: note.trim(),
-        adjustScore,
-        category: adjustScore ? category.trim() || null : undefined,
-        correctedScore: score,
-      },
-      sync,
-    );
-    setVoting(null);
-    setNote("");
-    setAdjustScore(false);
-    setCorrectedScore("");
-    done(result);
+    setBusy(true);
+    try {
+      const result = await api.voteFinding(
+        finding.id,
+        {
+          vote: voting,
+          note: note.trim(),
+          adjustScore,
+          category: adjustScore ? category.trim() || null : undefined,
+          correctedScore: score,
+        },
+        sync,
+      );
+      setVoting(null);
+      setNote("");
+      setAdjustScore(false);
+      setCorrectedScore("");
+      done(result, voting === "up" ? "Confirmed finding" : "Marked finding as false positive");
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setFormError(message);
+      toast.push(message, "error");
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function undoVote() {
     if (!confirm("Undo this vote? Any linked correction/insight will be removed too.")) return;
-    done(await api.unvoteFinding(finding.id, sync));
+    setBusy(true);
+    try {
+      done(await api.unvoteFinding(finding.id, sync), "Vote removed");
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function addTag(tag: string) {
     if (!tag) return;
-    done(await api.addFindingTag(finding.id, tag, sync));
+    setBusy(true);
+    try {
+      done(await api.addFindingTag(finding.id, tag, sync), `Added tag ${tag}`);
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function removeTag(tag: string) {
-    done(await api.removeFindingTag(finding.id, tag, sync));
+    setBusy(true);
+    try {
+      done(await api.removeFindingTag(finding.id, tag, sync), `Removed tag ${tag}`);
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setBusy(false);
+    }
   }
 
+  async function resync() {
+    setBusy(true);
+    try {
+      done(await api.resyncFinding(finding.id), "Posted decision to GitLab thread");
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const availableTags = FINDING_TAGS.filter((t) => !finding.tags.includes(t));
+
   return (
-    <div style={{ marginTop: 4, fontSize: 12 }}>
+    <div className="stack-sm" style={{ marginTop: 10 }}>
       {finding.has_thread && !finding.sync_error && (
-        <div style={{ color: "#8b8f98" }}>
+        <div className="row" style={{ fontSize: 12 }}>
           {finding.posted ? (
-            "✓ decision posted on GitLab thread"
+            <Badge tone="green">
+              <IconCheck size={12} /> decision posted on GitLab thread
+            </Badge>
           ) : (
             <>
-              GitLab thread — no decision posted yet
+              <span className="muted">GitLab thread — no decision posted yet</span>
               {(finding.vote || finding.tags.length > 0) && (
-                <>
-                  {" "}
-                  <button className="link-btn" onClick={async () => done(await api.resyncFinding(finding.id))}>
-                    Post now
-                  </button>
-                </>
+                <button type="button" className="link-btn" disabled={busy} onClick={resync}>
+                  Post now
+                </button>
               )}
             </>
           )}
         </div>
       )}
+
       {finding.sync_error && (
-        <div style={{ color: "#f87171" }}>
-          ⚠ Not synced to GitLab: {finding.sync_error}{" "}
-          <button className="link-btn" onClick={async () => done(await api.resyncFinding(finding.id))}>
+        <div className="row text-red" style={{ fontSize: 12 }}>
+          <IconAlertTriangle size={13} />
+          <span>Not synced to GitLab: {finding.sync_error}</span>
+          <button type="button" className="link-btn" disabled={busy} onClick={resync}>
             Retry
           </button>
         </div>
       )}
-      {finding.vote ? (
-        <div style={{ color: "#8b8f98" }}>
-          {finding.vote === "up" ? "👍" : "👎"} {finding.note}{" "}
-          <button className="link-btn" onClick={undoVote}>
-            Undo
-          </button>
+
+      <div className="row-between">
+        <div className="row">
+          {finding.vote ? (
+            <>
+              <Badge tone={finding.vote === "up" ? "green" : "red"}>
+                {finding.vote === "up" ? <IconThumbUp size={12} /> : <IconThumbDown size={12} />}
+                {finding.vote === "up" ? "Confirmed" : "False positive"}
+              </Badge>
+              {finding.note && (
+                <span className="secondary" style={{ fontSize: 12.5 }}>
+                  {finding.note}
+                </span>
+              )}
+              <button type="button" className="link-btn" style={{ fontSize: 12 }} disabled={busy} onClick={undoVote}>
+                Undo
+              </button>
+            </>
+          ) : !voting ? (
+            <div className="vote-group">
+              <button
+                type="button"
+                className="vote-btn"
+                title="Finding is correct"
+                aria-label="Confirm finding is correct"
+                disabled={busy}
+                onClick={() => openVote("up")}
+              >
+                <IconThumbUp size={13} />
+                <span>Correct</span>
+              </button>
+              <button
+                type="button"
+                className="vote-btn"
+                title="False positive — contributor was right"
+                aria-label="Mark finding as false positive"
+                disabled={busy}
+                onClick={() => openVote("down")}
+              >
+                <IconThumbDown size={13} />
+                <span>False positive</span>
+              </button>
+            </div>
+          ) : null}
         </div>
-      ) : voting ? (
-        <div style={{ marginTop: 4 }}>
-          <div>
-            {voting === "up"
-              ? "👍 Finding is correct — stays on the author's score and in their memory"
-              : "👎 False positive — contributor was right; the reviewer learns to stop flagging this"}
+
+        <div className="row">
+          {finding.tags.map((tag) => (
+            <span key={tag} className="tag-chip">
+              <IconTag size={11} />
+              <span>{tag}</span>
+              <button
+                type="button"
+                className="link-btn"
+                aria-label={`Remove tag ${tag}`}
+                disabled={busy}
+                onClick={() => removeTag(tag)}
+                style={{ display: "inline-flex", color: "var(--text-muted)" }}
+              >
+                <IconX size={12} />
+              </button>
+            </span>
+          ))}
+          {availableTags.length > 0 && (
+            <select
+              aria-label="Add tag"
+              value=""
+              disabled={busy}
+              onChange={(e) => addTag(e.target.value)}
+              style={{ padding: "3px 8px", fontSize: 12 }}
+            >
+              <option value="">+ tag</option>
+              {availableTags.map((t) => (
+                <option key={t} value={t}>
+                  {t}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+      </div>
+
+      {!finding.vote && voting && (
+        <div className="inline-drawer stack-sm">
+          <div className="row" style={{ fontSize: 12.5, fontWeight: 500 }}>
+            {voting === "up" ? (
+              <>
+                <IconThumbUp size={14} className="text-green" />
+                <span>Finding is correct — stays on the author&apos;s score and in their memory</span>
+              </>
+            ) : (
+              <>
+                <IconThumbDown size={14} className="text-red" />
+                <span>False positive — contributor was right; the reviewer learns to stop flagging this</span>
+              </>
+            )}
           </div>
-          <textarea placeholder={sync ? "Note (required) — posted to the GitLab thread" : "Note (required)"} value={note} onChange={(e) => setNote(e.target.value)} rows={2} style={{ width: "100%" }} />
-          <label style={{ display: "block" }}>
-            <input type="checkbox" checked={adjustScore} onChange={(e) => setAdjustScore(e.target.checked)} /> adjust contributor's score for
-            this MR
+          <textarea
+            placeholder={sync ? "Note (required) — posted to the GitLab thread" : "Note (required)"}
+            value={note}
+            onChange={(e) => {
+              setNote(e.target.value);
+              if (formError) setFormError(null);
+            }}
+            rows={2}
+            style={{ width: "100%" }}
+          />
+          <label className="row" style={{ fontSize: 12.5, cursor: "pointer", color: "var(--text-secondary)" }}>
+            <input type="checkbox" checked={adjustScore} onChange={(e) => setAdjustScore(e.target.checked)} />
+            <span>Adjust contributor&apos;s score for this MR</span>
           </label>
           {adjustScore && (
-            <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
-              <input placeholder="category" value={category} onChange={(e) => setCategory(e.target.value)} />
-              <input
-                placeholder={voting === "down" ? "corrected score (blank = refund penalty)" : "corrected score"}
-                value={correctedScore}
-                onChange={(e) => setCorrectedScore(e.target.value)}
-              />
+            <div className="field-grid">
+              <label className="field">
+                <span>Category</span>
+                <input placeholder="category (blank = overall)" value={category} onChange={(e) => setCategory(e.target.value)} />
+              </label>
+              <label className="field">
+                <span>Corrected score (0–100)</span>
+                <input
+                  placeholder={voting === "down" ? "blank = refund penalty" : "required (0-100)"}
+                  value={correctedScore}
+                  onChange={(e) => {
+                    setCorrectedScore(e.target.value);
+                    if (formError) setFormError(null);
+                  }}
+                />
+              </label>
             </div>
           )}
-          <button className="btn" onClick={submitVote}>
-            Submit
-          </button>{" "}
-          <button className="link-btn" onClick={() => setVoting(null)}>
-            Cancel
-          </button>
+          {formError && (
+            <div className="row text-red" style={{ fontSize: 12.5 }} role="alert">
+              <IconAlertTriangle size={13} />
+              <span>{formError}</span>
+            </div>
+          )}
+          <div className="row">
+            <Button variant="primary" size="sm" loading={busy} onClick={submitVote}>
+              Submit vote
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={busy}
+              onClick={() => {
+                setVoting(null);
+                setFormError(null);
+              }}
+            >
+              Cancel
+            </Button>
+          </div>
         </div>
-      ) : (
-        <span style={{ display: "inline-flex", gap: 6 }}>
-          <button className="vote-btn" title="Finding is correct" onClick={() => { setVoting("up"); setAdjustScore(false); }}>
-            👍
-          </button>
-          <button className="vote-btn" title="False positive — contributor was right" onClick={() => { setVoting("down"); setAdjustScore(true); }}>
-            👎
-          </button>
-        </span>
       )}
-      <div style={{ marginTop: 4 }}>
-        {finding.tags.map((tag) => (
-          <span key={tag} className="tag-chip">
-            {tag}{" "}
-            <button className="link-btn" onClick={() => removeTag(tag)}>
-              ×
-            </button>
-          </span>
-        ))}
-        <select value="" onChange={(e) => addTag(e.target.value)}>
-          <option value="">+ tag</option>
-          {FINDING_TAGS.filter((t) => !finding.tags.includes(t)).map((t) => (
-            <option key={t} value={t}>
-              {t}
-            </option>
-          ))}
-        </select>
-      </div>
     </div>
   );
 }
 
 function CorrectionCard({ correction, onChanged }: { correction: CorrectionEntry; onChanged: () => void }) {
+  const toast = useToast();
   const [editing, setEditing] = useState(false);
   const [category, setCategory] = useState(correction.category ?? "");
   const [correctedScore, setCorrectedScore] = useState(String(correction.corrected_score));
   const [correctedNote, setCorrectedNote] = useState(correction.corrected_note ?? "");
   const [reason, setReason] = useState(correction.reason);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  function startEdit() {
+    setCategory(correction.category ?? "");
+    setCorrectedScore(String(correction.corrected_score));
+    setCorrectedNote(correction.corrected_note ?? "");
+    setReason(correction.reason);
+    setFormError(null);
+    setEditing(true);
+  }
 
   async function save() {
+    setFormError(null);
     const n = Number(correctedScore);
-    if (!Number.isFinite(n) || n < 0 || n > 100) {
-      alert("Corrected score must be 0-100");
+    if (!correctedScore.trim() || !Number.isFinite(n) || n < 0 || n > 100) {
+      setFormError("Corrected score must be 0-100.");
       return;
     }
     if (!reason.trim()) {
-      alert("Reason is required — it's what feeds future review memory");
+      setFormError("Reason is required — it's what feeds future review memory.");
       return;
     }
-    await api.updateCorrection(correction.id, {
-      category: category.trim() || null,
-      correctedScore: n,
-      correctedNote: correctedNote.trim() || null,
-      reason: reason.trim(),
-    });
-    setEditing(false);
-    onChanged();
+    setBusy(true);
+    try {
+      await api.updateCorrection(correction.id, {
+        category: category.trim() || null,
+        correctedScore: n,
+        correctedNote: correctedNote.trim() || null,
+        reason: reason.trim(),
+      });
+      toast.push("Correction updated", "success");
+      setEditing(false);
+      onChanged();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setFormError(message);
+      toast.push(message, "error");
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function remove() {
     if (!confirm("Delete this correction? It will stop feeding future review memory for this author.")) return;
-    await api.deleteCorrection(correction.id);
-    onChanged();
+    setBusy(true);
+    try {
+      await api.deleteCorrection(correction.id);
+      toast.push("Correction deleted", "info");
+      onChanged();
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setBusy(false);
+    }
   }
+
+  const delta = correction.corrected_score - correction.original_score;
 
   if (!editing) {
     return (
-      <div className="card">
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
-          <strong>{correction.category ?? "overall"}</strong>
-          <span>
-            <button className="link-btn" onClick={() => setEditing(true)}>
-              Edit
-            </button>{" "}
-            <button className="link-btn danger" onClick={remove}>
-              Delete
-            </button>
+      <Card
+        title={
+          <span className="row">
+            <Badge tone="accent">{correction.category ?? "overall"}</Badge>
+            <span className="tabular" style={{ fontSize: 13.5 }}>
+              {correction.original_score} → <strong>{correction.corrected_score}</strong>
+            </span>
+            <Badge tone={delta > 0 ? "green" : delta < 0 ? "red" : "neutral"} mono>
+              {delta > 0 ? `+${delta}` : String(delta)}
+            </Badge>
           </span>
+        }
+        subtitle={new Date(correction.created_at).toLocaleString()}
+        actions={
+          <>
+            <Button variant="secondary" size="sm" disabled={busy} onClick={startEdit}>
+              <IconEdit size={13} /> Edit
+            </Button>
+            <Button variant="danger" size="sm" loading={busy} onClick={remove}>
+              <IconTrash size={13} /> Delete
+            </Button>
+          </>
+        }
+      >
+        <div className="stack-sm">
+          {correction.corrected_note && (
+            <div className="inline-drawer" style={{ marginTop: 0, padding: "8px 12px", fontSize: 13 }}>
+              <span className="muted" style={{ fontWeight: 600, marginRight: 6 }}>
+                Note:
+              </span>
+              <span>{correction.corrected_note}</span>
+            </div>
+          )}
+          <div style={{ lineHeight: 1.5 }}>{correction.reason}</div>
         </div>
-        <div>
-          {correction.original_score} → {correction.corrected_score}
-        </div>
-        <div style={{ fontSize: 13, marginTop: 4 }}>{correction.reason}</div>
-        <div style={{ color: "#6b7280", fontSize: 12, marginTop: 4 }}>{new Date(correction.created_at).toLocaleString()}</div>
-      </div>
+      </Card>
     );
   }
 
   return (
-    <div className="card">
-      <label>
-        Category (blank = overall)
-        <input value={category} onChange={(e) => setCategory(e.target.value)} />
-      </label>
-      <label>
-        Corrected score
-        <input value={correctedScore} onChange={(e) => setCorrectedScore(e.target.value)} />
-      </label>
-      <label>
-        Corrected description
-        <textarea value={correctedNote} onChange={(e) => setCorrectedNote(e.target.value)} rows={2} />
-      </label>
-      <label>
-        Why (feeds memory)
-        <textarea value={reason} onChange={(e) => setReason(e.target.value)} rows={2} />
-      </label>
-      <button className="btn" onClick={save}>
-        Save
-      </button>{" "}
-      <button className="link-btn" onClick={() => setEditing(false)}>
-        Cancel
-      </button>
-    </div>
+    <Card title="Edit correction" subtitle={`Original score: ${correction.original_score}`}>
+      <div className="stack-sm">
+        <div className="field-grid">
+          <label className="field">
+            <span>Category (blank = overall)</span>
+            <input value={category} onChange={(e) => setCategory(e.target.value)} />
+          </label>
+          <label className="field">
+            <span>Corrected score (0–100)</span>
+            <input
+              value={correctedScore}
+              onChange={(e) => {
+                setCorrectedScore(e.target.value);
+                if (formError) setFormError(null);
+              }}
+            />
+          </label>
+        </div>
+        <label className="field">
+          <span>Corrected description</span>
+          <textarea value={correctedNote} onChange={(e) => setCorrectedNote(e.target.value)} rows={2} />
+        </label>
+        <label className="field">
+          <span>Why (feeds memory)</span>
+          <textarea
+            value={reason}
+            onChange={(e) => {
+              setReason(e.target.value);
+              if (formError) setFormError(null);
+            }}
+            rows={2}
+          />
+        </label>
+        {formError && (
+          <div className="row text-red" style={{ fontSize: 12.5 }} role="alert">
+            <IconAlertTriangle size={13} />
+            <span>{formError}</span>
+          </div>
+        )}
+        <div className="row">
+          <Button variant="primary" size="sm" loading={busy} onClick={save}>
+            Save
+          </Button>
+          <Button variant="ghost" size="sm" disabled={busy} onClick={() => setEditing(false)}>
+            Cancel
+          </Button>
+        </div>
+      </div>
+    </Card>
   );
 }
