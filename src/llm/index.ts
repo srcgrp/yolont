@@ -58,7 +58,10 @@ export function createProviderFromProfile(profile: LlmProfileSpec, apiKey: strin
   return withToneSanitizer(new OpenCodeZenProvider({ apiKey, model: profile.model, baseUrl: profile.baseUrl }));
 }
 
-function createRawLlmProvider(env: LlmEnv): LLMProvider {
+function createRawLlmProvider(rawEnv: LlmEnv): LLMProvider {
+  // CI passes unset variables as "" (GitHub's `${{ vars.X }}`, GitLab's empty CI/CD variables), and
+  // `??` keeps "" — an empty model id then reaches the API as a 400. Empty means unset.
+  const env = Object.fromEntries(Object.entries(rawEnv).filter(([, v]) => v !== "")) as LlmEnv;
   if (env.ANTHROPIC_API_KEY) {
     return new AnthropicProvider({ apiKey: env.ANTHROPIC_API_KEY, model: env.ANTHROPIC_MODEL });
   }
