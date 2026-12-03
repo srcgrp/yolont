@@ -85,6 +85,10 @@ export interface ForgeClient {
   getMergeRequest(project: ProjectRef, mrIid: number): Promise<MrMetadata>;
   upsertPrScoreNote(project: ProjectRef, mrIid: number, body: string): Promise<void>;
   markReviewed(project: ProjectRef, mrIid: number): Promise<boolean>;
+  /** Body of the score comment upsertPrScoreNote edits (our own), or null. Re-review state lives in it. */
+  getOwnPrScoreNote(project: ProjectRef, mrIid: number): Promise<string | null>;
+  /** Best-effort: a missing label or missing rights only logs. */
+  removeLabel(project: ProjectRef, mrIid: number, label: string): Promise<void>;
   listPrScoreNotes(project: ProjectRef, mrIid: number): Promise<PastMrNote[]>;
   /** `within`: limit to this project where the forge's search would otherwise span every repo. */
   listAuthorMergeRequests(authorUsername: string, limit?: number, within?: ProjectRef): Promise<{ projectId: ProjectRef; iid: number }[]>;

@@ -190,15 +190,16 @@ export function normalizeWeights(weights: Record<string, number>): Record<string
  * resolveProjectFiles picks it up. Commit it as .yolont/rubric.yml to share it with the team/CI.
  * ponytail: a copy, so later changes to the built-in rubric's other fields don't flow into it.
  */
-export function saveWeights(host: string, path: string, weights: Record<string, number> | null, threshold?: number): string | null {
+export function saveWeights(host: string, path: string, weights: Record<string, number> | null, threshold?: number, maxRounds?: number): string | null {
   if (!weights) {
     writeSetupState(host, path, { weights: "default" });
     return null;
   }
   const source = resolveProjectFiles(host, path).rubric;
-  const raw = yaml.load(readFileSync(source, "utf8")) as { categories: { name: string; weight: number }[]; threshold?: number };
+  const raw = yaml.load(readFileSync(source, "utf8")) as { categories: { name: string; weight: number }[]; threshold?: number; rereview?: Record<string, unknown> };
   for (const c of raw.categories) if (c.name in weights) c.weight = weights[c.name]!;
   if (threshold !== undefined) raw.threshold = threshold;
+  if (maxRounds !== undefined) raw.rereview = { ...raw.rereview, max_rounds: maxRounds };
   RubricSchema.parse(raw); // must still sum to 100 etc. — never write a rubric the loader rejects
   const out = join(projectSettingsDir(host, path), "rubric.yml");
   mkdirSync(projectSettingsDir(host, path), { recursive: true });
@@ -207,12 +208,13 @@ export function saveWeights(host: string, path: string, weights: Record<string, 
   return out;
 }
 
-export function currentWeights(host: string, path: string): { weights: Record<string, number>; threshold: number; rubricPath: string; fromRepo: boolean } {
+export function currentWeights(host: string, path: string): { weights: Record<string, number>; threshold: number; maxRounds: number; rubricPath: string; fromRepo: boolean } {
   const rubricPath = resolveProjectFiles(host, path).rubric;
   const rubric = loadRubric(rubricPath);
   return {
     weights: Object.fromEntries(rubric.categories.map((c) => [c.name, c.weight])),
     threshold: rubric.threshold,
+    maxRounds: rubric.rereview.max_rounds,
     rubricPath,
     // Not the built-in and not ours: it's the repo's committed .yolont/rubric.yml, which wins.
     fromRepo: rubricPath !== DEFAULT_RUBRIC_PATH && !rubricPath.startsWith(projectSettingsDir(host, path)),

@@ -293,7 +293,7 @@ export interface ProjectSetup {
   missing: Step[];
   conventions: { path: string | null; fromRepo: boolean; text: string | null; maxLines: number };
   zones: { path: string | null; fromRepo: boolean; graph: string | null; text: string | null; skipped: boolean };
-  weights: { weights: Record<string, number>; threshold: number; rubricPath: string; fromRepo: boolean };
+  weights: { weights: Record<string, number>; threshold: number; maxRounds: number; rubricPath: string; fromRepo: boolean };
   llmReady: boolean;
 }
 
@@ -341,7 +341,8 @@ export const setupApi = {
   saveZones: (p: P, text: string) => sendJson<{ path: string | null; skipped: boolean }>("/api/setup/zones", "PUT", { ...p, text }),
   draftZones: (p: P) => sendJson<{ yaml: string; matched: Record<string, number>; templates: string[]; stack: string[] }>("/api/setup/zones/draft", "POST", p),
   skipZones: (p: P) => sendJson("/api/setup/zones/skip", "POST", p),
-  saveWeights: (p: P, weights: Record<string, number> | null, threshold?: number) => sendJson("/api/setup/weights", "PUT", { ...p, weights, threshold }),
+  saveWeights: (p: P, weights: Record<string, number> | null, threshold?: number, maxRounds?: number) =>
+    sendJson("/api/setup/weights", "PUT", { ...p, weights, threshold, maxRounds }),
   replay: (p: P, weights: Record<string, number>, threshold: number) => sendJson<{ rows: ReplayRow[]; skipped: number }>("/api/setup/weights/replay", "POST", { ...p, weights, threshold }),
 };
 

@@ -201,6 +201,9 @@ server that hands your coding agent the same playbook the reviewer uses.
   your team through a git repo, using merge requests.
 - **It knows a refactor from a feature.** A refactor that changes behavior gets flagged. A bug
   fix without a regression test gets asked for one.
+- **Re-reviews converge.** On each push it tags findings new, still open or fixed instead of
+  repeating itself, doesn't blame the author for code the PR didn't touch, and can cap the
+  rounds so a coding agent can't loop all night.
 - **Coaches before it grades.** Inside your coding agent (MCP), the same rules, zones and your
   past lessons guide the code before the PR exists, so the review has less to find.
 - **Fails closed.** No gitleaks, no LLM call. Tokens are only ever sent to their own host.

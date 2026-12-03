@@ -21,6 +21,16 @@ export interface RenderInput {
   zones?: ZoneReport;
   /** "Refactor (title prefix "refactor:")" */
   changeType?: string;
+  /** Re-review across pushes (src/rereview.ts). Unset = disabled, comment as before. */
+  rereview?: {
+    round: number;
+    maxRounds: number;
+    /** Set when this run carried the last round's findings instead of calling the LLM. */
+    carried?: "same-commit" | "cap";
+    label: string;
+    fixed: number;
+    preexistingFactor: number;
+  };
 }
 
 const LEVEL_EMOJI = { red: "🔴", amber: "🟡", green: "🟢" } as const;
@@ -38,6 +48,7 @@ export function renderComment(input: RenderInput): string {
   lines.push("");
   lines.push(`**Status:** ${badge} (threshold ${input.threshold}${input.gate ? "" : " — not gating this pipeline"})`);
   if (input.changeType) lines.push("", `**Type:** ${escapeHtml(input.changeType)}`);
+  if (input.rereview) lines.push(...renderRereviewHeader(input.rereview, input.categories));
   if (input.truncatedDiff) {
     lines.push("");
     lines.push("_Diff truncated to fit the configured size limit — review is based on the truncated content._");
@@ -70,20 +81,33 @@ export function renderComment(input: RenderInput): string {
     lines.push("");
   }
 
-  const allFindings = input.categories
-    .flatMap((c) => c.findings.map((f) => ({ ...f, category: c.name })))
+  const tagged = input.categories.flatMap((c) => c.findings.map((f) => ({ ...f, category: c.name })));
+  const allFindings = tagged
+    .filter((f) => f.origin !== "pre-existing")
     .sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity])
     .slice(0, MAX_FINDINGS);
+  const preexisting = tagged.filter((f) => f.origin === "pre-existing");
+  const round = input.rereview?.round ?? 0;
+  const renderFinding = (f: (typeof tagged)[number]) => {
+    const location = f.file ? ` (${linkToFile(input.projectWebUrl, input.forge ?? "gitlab", input.sha, f.file, f.line)})` : "";
+    const suggestion = f.suggestion ? ` — _${escapeHtml(f.suggestion)}_` : "";
+    const open = f.firstRound && f.firstRound < round ? ` _(still open since round ${f.firstRound})_` : "";
+    return `- **[${f.severity}/${f.category}]** ${escapeHtml(f.issue)}${location}${suggestion}${open}`;
+  };
 
   if (allFindings.length > 0) {
     lines.push("### Top findings");
-    for (const f of allFindings) {
-      const location = f.file ? ` (${linkToFile(input.projectWebUrl, input.forge ?? "gitlab", input.sha, f.file, f.line)})` : "";
-      const issue = escapeHtml(f.issue);
-      const suggestion = f.suggestion ? ` — _${escapeHtml(f.suggestion)}_` : "";
-      lines.push(`- **[${f.severity}/${f.category}]** ${issue}${location}${suggestion}`);
-    }
+    for (const f of allFindings) lines.push(renderFinding(f));
     lines.push("");
+  }
+
+  if (preexisting.length > 0) {
+    const factor = input.rereview?.preexistingFactor ?? 1;
+    const how = factor === 0 ? "not penalized" : `penalized ×${factor}`;
+    lines.push(`<details><summary>Pre-existing code (${preexisting.length}, ${how})</summary>`, "");
+    lines.push("_On lines this PR didn't change: worth knowing, not the author's doing._", "");
+    for (const f of preexisting.slice(0, 10)) lines.push(renderFinding(f));
+    lines.push("", "</details>", "");
   }
 
   if (input.zones && input.zones.hits.length > 0) {
@@ -114,6 +138,30 @@ export function renderComment(input: RenderInput): string {
   lines.push("</details>");
 
   return lines.join("\n");
+}
+
+function renderRereviewHeader(r: NonNullable<RenderInput["rereview"]>, categories: ScoredCategory[]): string[] {
+  const all = categories.flatMap((c) => c.findings);
+  const fresh = all.filter((f) => f.origin !== "pre-existing" && (f.firstRound ?? r.round) >= r.round).length;
+  const open = all.filter((f) => f.origin !== "pre-existing" && (f.firstRound ?? r.round) < r.round).length;
+  const pre = all.filter((f) => f.origin === "pre-existing").length;
+  const out: string[] = [];
+  if (r.carried === "cap") {
+    out.push(
+      "",
+      `> ⏸ **Round cap reached (${r.round}/${r.maxRounds}).** Yolont stopped re-reviewing automatically. ` +
+        `The score below carries ${open + fresh} finding(s) from the last review. Step back and reconsider the approach rather than patching line by line. ` +
+        `To allow one more review, add the \`${escapeHtml(r.label)}\` label and re-run the Yolont job (or push).`,
+    );
+  } else if (r.carried === "same-commit") {
+    out.push("", "_Same commit as the last review: no new LLM review, findings carried over._");
+  }
+  if (r.round > 1 || r.maxRounds > 0 || pre > 0) {
+    const roundText = r.maxRounds > 0 ? `Round ${r.round} of ${r.maxRounds}` : `Round ${r.round}`;
+    const counts = r.carried ? [] : [`${fresh} new`, ...(r.round > 1 ? [`${open} still open`, `${r.fixed} fixed`] : [])];
+    out.push("", [`**${roundText}**`, ...counts, ...(pre > 0 ? [`${pre} pre-existing`] : [])].join(" · "));
+  }
+  return out;
 }
 
 /** Informational only — zone verdicts never feed the score. */

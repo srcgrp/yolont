@@ -53,6 +53,15 @@ volume_scaling:
   min_factor: 0.25
   max_factor: 3
 
+# Re-review across pushes to the same PR (CI only; docs/GUIDE.md "Re-review and rounds").
+# Each push is a round: findings are tagged new / still open / fixed instead of re-reported,
+# and findings on lines the PR didn't change are listed as pre-existing.
+rereview:
+  enabled: true
+  max_rounds: 0                  # LLM rounds per PR; 0 = no limit, 3 is a good cap with coding agents
+  preexisting_penalty_factor: 0  # 0 = pre-existing findings are listed but not penalized
+  label: yolont-rereview         # PR label that allows one more review past the cap
+
 categories:
   # tests / lint_and_types (hybrid/deterministic, pipeline-sourced) intentionally
   # removed for now — not reviewing pipeline test/lint results here. Re-add with

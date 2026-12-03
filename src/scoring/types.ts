@@ -6,6 +6,10 @@ export interface Finding {
   line?: number;
   issue: string;
   suggestion?: string;
+  /** Set by re-review (src/rereview.ts): "pre-existing" = on an unchanged context line of the diff. */
+  origin?: "introduced" | "pre-existing";
+  /** Re-review round this finding was first reported in. */
+  firstRound?: number;
 }
 
 export interface SeverityPenalties {

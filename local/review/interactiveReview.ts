@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import pc from "picocolors";
 import { renderComment } from "../../src/comment/render.js";
+import { readState, withState } from "../../src/rereview.js";
 import { scanDiffForSecrets } from "../../src/checks/secrets.js";
 import { runDeterministicChecks } from "../../src/checks/runner.js";
 import { getMrDiff, resolveDiffPosition, truncateDiff, type DiffResult } from "../../src/git.js";
@@ -425,10 +426,12 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
 
   if (shouldPost) {
     const trend = computeAuthorTrend(db, { host: client.host, username: mr.authorUsername });
+    // Same comment CI writes: keep CI's re-review state in it, or the next push restarts at round 1.
+    const ciState = readState(await client.getOwnPrScoreNote(pid, opts.mrIid).catch(() => null));
     await client.upsertPrScoreNote(
       pid,
       opts.mrIid,
-      renderComment({
+      withState(renderComment({
         finalScore,
         pass,
         gate: rubric.gate,
@@ -451,7 +454,7 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
           topFindings: scoredCategories.flatMap((c) => c.findings.map((f) => f.issue)).slice(0, 5),
         },
         zones: zoneReport,
-      }),
+      }), ciState),
     );
     log.success(`Posted to ${client.host}.`);
 

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { GitHubForge, normalizeConclusion } from "../src/forge/github.js";
+import { GitLabForge } from "../src/forge/gitlab.js";
 import { parseChangeUrl, PR_SCORE_MARKER } from "../src/forge/index.js";
 
 interface Call {
@@ -205,5 +206,41 @@ describe("probeForgeType", () => {
   it("returns null when unreachable", async () => {
     const f = (async () => Promise.reject(new Error("ENOTFOUND"))) as unknown as typeof fetch;
     expect(await probeForgeType("nowhere.test", f)).toBeNull();
+  });
+});
+
+describe("re-review forge calls", () => {
+  it("GitHub removes a label by name, and only logs when that fails", async () => {
+    const { fn, calls } = stubFetch([["DELETE /labels/", () => ({ status: 404, json: { message: "Label does not exist" } })]]);
+    await new GitHubForge({ token: "t", fetch: fn }).removeLabel("o/r", 5, "yolont rereview");
+    expect(calls[0]!.url).toContain("/repos/o/r/issues/5/labels/yolont%20rereview");
+  });
+
+  const gitlab = (me: () => Promise<{ id: number; username: string }>, notes: { id: number; body: string; author: { id: number } }[]) => {
+    const forge = new GitLabForge({ url: "https://gitlab.example.com", token: "t" });
+    const edits: number[] = [];
+    (forge as unknown as { api: unknown }).api = {
+      Users: { showCurrentUser: me },
+      MergeRequestNotes: { all: async () => notes, edit: async (_p: unknown, _m: unknown, id: number) => void edits.push(id), create: async () => void edits.push(-1) },
+    };
+    return { forge, edits };
+  };
+  const notes = [
+    { id: 1, body: `${PR_SCORE_MARKER} forged by the author`, author: { id: 99 } },
+    { id: 2, body: `${PR_SCORE_MARKER} ours`, author: { id: 7 } },
+  ];
+
+  it("GitLab reads and edits only the bot's own score note, not a pasted marker", async () => {
+    const { forge, edits } = gitlab(async () => ({ id: 7, username: "bot" }), notes);
+    expect(await forge.getOwnPrScoreNote(1, 5)).toContain("ours");
+    await forge.upsertPrScoreNote(1, 5, "new");
+    expect(edits).toEqual([2]);
+  });
+
+  it("GitLab without its own user: no re-review state, upsert falls back to the first marker note", async () => {
+    const { forge, edits } = gitlab(() => Promise.reject(new Error("403")), notes);
+    expect(await forge.getOwnPrScoreNote(1, 5)).toBeNull();
+    await forge.upsertPrScoreNote(1, 5, "new");
+    expect(edits).toEqual([1]);
   });
 });

@@ -544,6 +544,7 @@ function ScoringTab({ p, s, reload }: { p: P; s: ProjectSetup; reload: () => voi
   const toast = useToast();
   const [w, setW] = useState(s.weights.weights);
   const [threshold, setThreshold] = useState(s.weights.threshold);
+  const [maxRounds, setMaxRounds] = useState(s.weights.maxRounds);
   const [presets, setPresets] = useState<Settings["weightPresets"]>({});
   const [replay, setReplay] = useState<{ rows: ReplayRow[]; skipped: number } | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
@@ -655,6 +656,25 @@ function ScoringTab({ p, s, reload }: { p: P; s: ProjectSetup; reload: () => voi
             </div>
           </div>
 
+          <div style={{ borderTop: "1px solid var(--border)", paddingTop: 12 }}>
+            <div className="row" style={{ flexWrap: "nowrap" }}>
+              <label htmlFor="max-rounds" style={{ width: 150, fontSize: 13, fontWeight: 500, flexShrink: 0 }}>
+                Re-reviews per PR
+              </label>
+              <select id="max-rounds" value={maxRounds} onChange={(e) => setMaxRounds(Number(e.target.value))}>
+                {[...new Set([0, 3, 5, maxRounds])].map((n) => (
+                  <option key={n} value={n}>
+                    {n === 0 ? "No limit" : `${n} rounds${n === 3 ? " (recommended with coding agents)" : ""}`}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 6 }}>
+              CI only: each push to a PR is a round. After the limit Yolont stops calling the LLM and keeps the last findings; the
+              PR label <code>yolont-rereview</code> allows one more.
+            </div>
+          </div>
+
           <div className="row" style={{ paddingTop: 4 }}>
             <Button
               variant="primary"
@@ -663,7 +683,7 @@ function ScoringTab({ p, s, reload }: { p: P; s: ProjectSetup; reload: () => voi
               onClick={async () => {
                 setSaving(true);
                 try {
-                  await setupApi.saveWeights(p, w, threshold);
+                  await setupApi.saveWeights(p, w, threshold, maxRounds);
                   setMsg("Saved as this project's rubric.yml. Commit it as .yolont/rubric.yml to share it.");
                   toast.push("Scoring weights saved", "success");
                   reload();

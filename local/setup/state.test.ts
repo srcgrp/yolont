@@ -52,6 +52,13 @@ describe("missingSteps + saveWeights", () => {
     expect(currentWeights("github.com", "o/custom").fromRepo).toBe(false);
   });
 
+  it("saves the CI re-review round limit next to the weights", () => {
+    expect(currentWeights("github.com", "o/rounds").maxRounds).toBe(0);
+    const out = saveWeights("github.com", "o/rounds", currentWeights("github.com", "o/rounds").weights, undefined, 3)!;
+    expect(loadRubric(out).rereview).toMatchObject({ enabled: true, max_rounds: 3 });
+    expect(currentWeights("github.com", "o/rounds").maxRounds).toBe(3);
+  });
+
   it("refuses weights that don't sum to 100", () => {
     expect(() => saveWeights("github.com", "o/bad", { security: 99 })).toThrow();
   });

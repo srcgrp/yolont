@@ -26,6 +26,8 @@ export interface ReviewInput {
   changeType?: ChangeType;
   /** Label mode: ask the model to name the change type (change_type in the response). */
   askChangeType?: boolean;
+  /** Re-review: what the previous round on this PR reported (src/rereview.ts). */
+  priorFindings?: { category: string; file?: string; line?: number; issue: string }[];
 }
 
 /**
@@ -155,10 +157,20 @@ ${input.conventions}
 Author history (context only — do not penalize for past MRs, only for issues present in this diff):
 ${input.authorHistorySummary}
 
-${input.zones?.length ? `${buildZonesPromptSection(input.zones)}\n` : ""}${input.truncated ? "NOTE: this diff was truncated to fit size limits; review only what is shown.\n" : ""}
+${input.zones?.length ? `${buildZonesPromptSection(input.zones)}\n` : ""}${input.priorFindings?.length ? buildPriorPromptSection(input.priorFindings) : ""}${input.truncated ? "NOTE: this diff was truncated to fit size limits; review only what is shown.\n" : ""}
 Diff (each added "+" or unchanged " " line starts with its line number in the new file; removed "-" lines have none).
 For a finding's "line", copy that number exactly from the line the issue is on, preferably a "+" line. Never count lines yourself.
 ${numberDiffLines(input.diff)}
+`;
+}
+
+function buildPriorPromptSection(prior: NonNullable<ReviewInput["priorFindings"]>): string {
+  const list = prior.map((f) => `- [${f.category}] ${f.file ? `${f.file}${f.line ? `:${f.line}` : ""} — ` : ""}${f.issue}`).join("\n");
+  return `The previous review of this PR (an earlier commit) reported:
+${list}
+
+For each one still present in the diff below, report it again in the same category and file, with the same wording, so it is tracked as still open. Leave out the ones that were fixed. Line numbers may have moved: use the current ones.
+
 `;
 }
 
