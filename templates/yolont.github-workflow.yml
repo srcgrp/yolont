@@ -25,7 +25,21 @@ jobs:
     # needs: [lint, test]  # only jobs in this same workflow are visible to the score
     steps:
       - uses: actions/checkout@v4
+      # Team memory repo (optional): its conventions, zones, rubric, corrections and insights feed
+      # the review. Variable YOLONT_MEMORY_REPO = "owner/repo"; secret YOLONT_MEMORY_TOKEN = a
+      # fine-grained token with read-only Contents on that one repo (a public memory repo needs none).
+      - uses: actions/checkout@v4
+        id: memory
+        if: vars.YOLONT_MEMORY_REPO != ''
+        continue-on-error: true # no memory is better than no review
+        with:
+          repository: ${{ vars.YOLONT_MEMORY_REPO }}
+          token: ${{ secrets.YOLONT_MEMORY_TOKEN || github.token }}
+          path: .yolont-memory
+          persist-credentials: false
       - uses: srcgrp/yolont@main # pin a release tag or commit sha
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          YOLONT_MEMORY_DIR: ${{ steps.memory.outcome == 'success' && '.yolont-memory' || '' }}
+          # YOLONT_MEMORY_RECORDS: "0"  # memory repo files only, not its corrections/insights
           # YOLONT_CHANGE_TYPE: label   # label (default) | steer (type-specific checks) | off

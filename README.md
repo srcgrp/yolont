@@ -198,7 +198,7 @@ server that hands your coding agent the same playbook the reviewer uses.
 - **The score is math, not vibes.** It's recomputed from the findings and scaled to the
   change's size, so the LLM can't wave a PR through.
 - **It learns.** Corrections become memory per author and per project. Share that memory with
-  your team through a git repo, using merge requests.
+  your team through a git repo, using merge requests, and CI reviews use it too.
 - **It knows a refactor from a feature.** A refactor that changes behavior gets flagged. A bug
   fix without a regression test gets asked for one.
 - **Re-reviews converge.** On each push it tags findings new, still open or fixed instead of

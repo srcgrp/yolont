@@ -20,6 +20,12 @@
 #   ZONES_GRAPH_PATH   default .yolont/zones.graph.json
 #   MINIO_ENDPOINT, MINIO_ACCESS_KEY, MINIO_SECRET_KEY, MINIO_BUCKET
 #                      cache author history (without it Yolont rescans past MR comments)
+#   YOLONT_MEMORY_REPO team memory repo on this GitLab, e.g. "team/frontend-memory": its
+#                      conventions, zones, rubric, corrections and insights feed the review.
+#                      Cloned with the job token: add this project to the memory repo's
+#                      Settings > CI/CD > Job token permissions allowlist. Or set
+#                      YOLONT_MEMORY_TOKEN (masked) to a token with read_repository.
+#   YOLONT_MEMORY_RECORDS "0" = use the memory repo's files only, not its corrections/insights
 #
 # The .yolont/ files are read from the MR's own checkout, so an MR can change its own rubric.
 # Keep `allow_failure: true` (informational) unless you protect .yolont/ with CODEOWNERS.
@@ -36,5 +42,19 @@ yolont:
   allow_failure: true # informational by default (rubric `gate:`); set false to gate merges
   before_script:
     - git fetch --depth="$YOLONT_GIT_DEPTH" origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+    # The token goes to git through a credential helper that reads it from the environment: it is
+    # never in a URL, a process argument or .git/config. A failed clone only means no team memory.
+    - |
+      if [ -n "$YOLONT_MEMORY_REPO" ]; then
+        export YM_USER=gitlab-ci-token YM_PASS="$CI_JOB_TOKEN"
+        if [ -n "$YOLONT_MEMORY_TOKEN" ]; then export YM_USER=oauth2 YM_PASS="$YOLONT_MEMORY_TOKEN"; fi
+        if git -c credential.helper= -c 'credential.helper=!f() { echo "username=$YM_USER"; echo "password=$YM_PASS"; }; f' \
+             clone --quiet --depth 1 "$CI_SERVER_URL/$YOLONT_MEMORY_REPO.git" .yolont-memory; then
+          export YOLONT_MEMORY_DIR=.yolont-memory
+        else
+          echo "[yolont] Could not clone the memory repo '$YOLONT_MEMORY_REPO': reviewing without it."
+        fi
+        unset YM_USER YM_PASS
+      fi
   script:
     - node /opt/yolont/index.js

@@ -756,6 +756,33 @@ yolont source rm frontend --force              #   ...even with unsent changes (
 yolont source ls                               # what's connected, and what uses what
 ```
 
+### Memory repos in CI
+
+Point the CI job at the memory repo and CI reviews use the same team memory as local ones.
+**Nothing is trained**: memory is plain text records, and the relevant ones go into the prompt.
+
+| From the memory repo (`projects/<host>/<path>/`) | In the CI review |
+|---|---|
+| `conventions.md`, `zones.yaml`, `zones.graph.json`, `rubric.yml` | Used when the PR repo has no `.yolont/` version (the repo's own `.yolont/` wins, same as locally) |
+| Insights for this author, or for the whole team | Prompt: _Learned insights (team memory)_ |
+| Corrections on this author's PRs ("scored 40, corrected to 90, because…") | Prompt, marked _weight these heavily_ |
+
+- **Read-only.** CI never writes memory. It grows from your local reviews, corrections and
+  `yolont sync`, and **only what's merged to the memory repo's `main`** reaches CI.
+- **No token for Yolont.** The job clones the repo (GitHub `actions/checkout`, GitLab `git clone`
+  with the job token) and passes the folder as `YOLONT_MEMORY_DIR`. A failed clone means a
+  review without team memory, never a failed review.
+- **Keep it private.** A memory repo holds reviews, scores and corrections with people's names.
+  Public is only fine when you are the only author it reviews.
+- **Files only?** `YOLONT_MEMORY_RECORDS=0` uses the conventions, zones and rubric but no
+  corrections or insights, so nothing about specific people reaches CI.
+- **Who can read it:** anyone who can push a branch to the code repo can edit the workflow and
+  read the memory token, so they can read the memory repo (colleagues' scores included). Fork
+  PRs get no secrets. Use a read-only token for that one repo, and `YOLONT_MEMORY_RECORDS=0` if
+  the code repo has pushers who shouldn't see the team's memory.
+
+Setup: [GitHub](#13-ci-github-actions) and [GitLab](#14-ci-gitlab) below.
+
 `source rm` removes the local copy and everything that came *from* that repo. Your own reviews
 stay, and the remote repo is untouched.
 
@@ -803,6 +830,31 @@ threads are mirrored as one reply per thread, edited in place, and 👎 resolves
    `.github/workflows/yolont.yml` and point `uses:` at `srcgrp/yolont`, **pinned to a tag or SHA**.
 3. Optionally commit `.yolont/conventions.md`, `.yolont/zones.yaml` and `.yolont/rubric.yml`.
 
+**Team memory (optional).** To use a [memory repo](#memory-repos-in-ci):
+
+1. Variables tab: `YOLONT_MEMORY_REPO` = `owner/memory-repo`.
+2. Private memory repo: create a fine-grained token (GitHub → Settings → Developer settings →
+   Fine-grained tokens), **only that repository**, permission **Contents: Read-only**. Save it
+   as the secret `YOLONT_MEMORY_TOKEN`. A public memory repo needs no token.
+3. The template already has the step:
+
+```yaml
+      - uses: actions/checkout@v4          # after the code checkout
+        id: memory
+        if: vars.YOLONT_MEMORY_REPO != ''
+        continue-on-error: true
+        with:
+          repository: ${{ vars.YOLONT_MEMORY_REPO }}
+          token: ${{ secrets.YOLONT_MEMORY_TOKEN || github.token }}
+          path: .yolont-memory
+          persist-credentials: false
+      - uses: srcgrp/yolont@<tag-or-sha>
+        env:
+          YOLONT_MEMORY_DIR: ${{ steps.memory.outcome == 'success' && '.yolont-memory' || '' }}
+```
+
+The job log says `Using the memory repo at …`. If the checkout step failed (wrong token, no access), Yolont reviews without memory and the step shows the error.
+
 The template runs on every push to the PR (`synchronize`). Each push is a review round: see
 [Re-review and rounds](#re-review-and-rounds) to cap them when coding agents push in a loop.
 
@@ -846,6 +898,18 @@ include:
     ref: main
     file: 'templates/yolont.gitlab-ci.yml'
 ```
+
+**Team memory (optional).** Set the CI/CD variable `YOLONT_MEMORY_REPO` to the memory repo's
+path on the same GitLab (`team/frontend-memory`). The template clones it with the job token, so:
+
+1. In the **memory repo**: Settings → CI/CD → Job token permissions → add this code project
+   to the allowlist.
+2. The person whose push runs the pipeline needs read access to the memory repo (the job token
+   acts as them). If that doesn't fit, create a project access token on the memory repo (role
+   Reporter, scope `read_repository`) and save it here as the masked variable
+   `YOLONT_MEMORY_TOKEN` instead.
+
+The token reaches git through a credential helper, never a URL or `.git/config`.
 
 A **group** token sees the author's MRs across the whole group, so the author trend covers all
 those repos. A project token sees only its own project.
@@ -971,6 +1035,9 @@ Yolont reads other people's code and holds tokens that can comment on it. So:
 - **Memory doesn't leak.** A project's prompt only includes memory from its own memory repo (or
   yours). Only projects *you* bound to a repo, on that repo's host, are exported to it. What a
   memory repo's manifest claims binds nothing.
+- **Memory repos in CI** are read-only, and Yolont never gets their token: the job clones them.
+  Anyone who can push to the code repo can read a memory token through the workflow, so use a
+  read-only, single-repo one (see [Memory repos in CI](#memory-repos-in-ci)).
 - **The panel** listens on `127.0.0.1`, needs a per-start token, and never returns a saved
   secret.
 - **Fork PRs are never executed.** With `pull_request_target`, Yolont reads them only through
@@ -1036,6 +1103,10 @@ alias (`git@work:team/memory.git`), but it can't change a real https host.
 | `YOLONT_GITLEAKS` | CLI, CI | path to the gitleaks binary (default: Yolont's downloaded copy, then `PATH`) |
 | `YOLONT_PASSPHRASE` | CLI | encrypts `credentials.json` |
 | `YOLONT_CHANGE_TYPE` | CI | `label` (default), `steer` or `off` |
+| `YOLONT_MEMORY_REPO` | CI | team memory repo to clone: `owner/repo` (GitHub variable) or `group/repo` (GitLab variable) |
+| `YOLONT_MEMORY_TOKEN` | CI | read-only token for a private memory repo (GitHub secret; optional on GitLab, which uses the job token) |
+| `YOLONT_MEMORY_DIR` | CI | the cloned memory repo folder, set by the templates ([memory in CI](#memory-repos-in-ci)) |
+| `YOLONT_MEMORY_RECORDS` | CI | `0` = memory repo files only, no corrections or insights |
 | `YOLONT_FORCE_REREVIEW` | CI | `1` = review even past the round cap or on the same commit ([rounds](#re-review-and-rounds)) |
 | `YOLONT_IMAGE` | GitLab CI | image to run (pin a tag) |
 | `YOLONT_GIT_DEPTH` | GitLab CI | fallback fetch depth (default 50) |

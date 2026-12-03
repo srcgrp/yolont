@@ -14,6 +14,7 @@ import { appendHistoryRecord, computeTrend, summarizeHistoryForPrompt } from "./
 import type { AuthorHistory, AuthorHistoryRecord } from "./history/types.js";
 import { createLlmProvider, filterNoiseWithJev, LlmParseError, withRetry, type ReviewCategorySpec } from "./llm/index.js";
 import { loadRubric, RubricError } from "./rubric/loader.js";
+import { memoryFile, memoryNotesForPrompt, memoryProjectDir } from "./memoryRepo.js";
 import { buildState, carriedOutcome, planReview, readState, tagRound, withState, type ReviewState } from "./rereview.js";
 import { computeFinalScore, volumeFactor } from "./scoring/engine.js";
 import { DEFAULT_CATEGORY_DESCRIPTIONS, resolveCategory, type LlmOutcome } from "./scoring/resolve.js";
@@ -37,18 +38,40 @@ async function main(): Promise<number> {
     return 0;
   }
   const { project: projectId, mrIid, pipelineId, baseSha, apiDiffOnly, projectWebUrl } = detected.ctx;
-  // .yolont/ is the current layout; the .pr-reviewer/ + CONVENTIONS.md names still work for older repos.
-  // Last resort: the built-ins shipped next to the bundle (/opt/yolont/ in the image, the repo
-  // root for a `node dist/index.js` dry run), so a repo without .yolont/ still gets reviewed.
-  const firstExisting = (...paths: string[]) => paths.find((p) => existsSync(p)) ?? paths[0]!;
-  const builtin = (inImage: string, inRepo: string) => [fileURLToPath(new URL(inImage, import.meta.url)), fileURLToPath(new URL(inRepo, import.meta.url))];
-  const rubricPath = env.RUBRIC_PATH ?? firstExisting(".yolont/rubric.yml", ".ethos/rubric.yml", ".pr-reviewer/rubric.yml", ...builtin("rubric.yml", "../.pr-reviewer/rubric.yml"));
-  const conventionsPath = env.CONVENTIONS_PATH ?? firstExisting(".yolont/conventions.md", ".ethos/conventions.md", "CONVENTIONS.md", ...builtin("conventions.md", "../conventions/default.md"));
-  const zonesPath = env.ZONES_PATH ?? firstExisting(".yolont/zones.yaml", ".ethos/zones.yaml", ".pr-reviewer/zones.yml");
-  const zonesGraphPath = env.ZONES_GRAPH_PATH ?? firstExisting(".yolont/zones.graph.json", ".ethos/zones.graph.json", ".pr-reviewer/zones.graph.json");
-
   const forge = createForge(detected.ctx.forge);
   const mr = await forge.getMergeRequest(projectId, mrIid);
+
+  // A team memory repo the job checked out (YOLONT_MEMORY_DIR): its conventions, zones and rubric
+  // for this project, and its corrections and insights for the prompt. Read-only.
+  const memoryDir = env.YOLONT_MEMORY_DIR || null;
+  let memory: { dir: string; projectDir: string; path: string } | null = null;
+  if (memoryDir) {
+    if (!existsSync(memoryDir)) {
+      console.warn(`[yolont] YOLONT_MEMORY_DIR=${memoryDir} doesn't exist — did the memory repo checkout run? Continuing without it.`);
+    } else {
+      try {
+        const path = typeof projectId === "string" ? projectId : (await forge.getProject(projectId)).pathWithNamespace;
+        const projectDir = memoryProjectDir(memoryDir, detected.ctx.forge.host, path);
+        memory = { dir: memoryDir, projectDir, path };
+        if (!existsSync(projectDir)) console.warn(`[yolont] The memory repo has no folder for this project (expected ${projectDir}). Run \`yolont source use\` for it and sync.`);
+        else console.log(`[yolont] Using the memory repo at ${projectDir}.`);
+      } catch (err) {
+        console.warn(`[yolont] Memory repo skipped: ${(err as Error).message}`);
+      }
+    }
+  }
+  const fromMemory = (name: string) => (memory ? memoryFile(memory.projectDir, name) : null);
+
+  // .yolont/ is the current layout; the .pr-reviewer/ + CONVENTIONS.md names still work for older repos.
+  // Then the memory repo (same order as local reviews: the repo's own .yolont/ wins). Last resort:
+  // the built-ins shipped next to the bundle (/opt/yolont/ in the image, the repo root for a
+  // `node dist/index.js` dry run), so a repo without .yolont/ still gets reviewed.
+  const firstExisting = (...paths: (string | null)[]) => paths.find((p): p is string => !!p && existsSync(p)) ?? paths[0]!;
+  const builtin = (inImage: string, inRepo: string) => [fileURLToPath(new URL(inImage, import.meta.url)), fileURLToPath(new URL(inRepo, import.meta.url))];
+  const rubricPath = env.RUBRIC_PATH ?? firstExisting(".yolont/rubric.yml", ".ethos/rubric.yml", ".pr-reviewer/rubric.yml", fromMemory("rubric.yml"), ...builtin("rubric.yml", "../.pr-reviewer/rubric.yml"));
+  const conventionsPath = env.CONVENTIONS_PATH ?? firstExisting(".yolont/conventions.md", ".ethos/conventions.md", "CONVENTIONS.md", fromMemory("conventions.md"), ...builtin("conventions.md", "../conventions/default.md"));
+  const zonesPath = env.ZONES_PATH ?? firstExisting(".yolont/zones.yaml", ".ethos/zones.yaml", ".pr-reviewer/zones.yml", fromMemory("zones.yaml"));
+  const zonesGraphPath = env.ZONES_GRAPH_PATH ?? firstExisting(".yolont/zones.graph.json", ".ethos/zones.graph.json", ".pr-reviewer/zones.graph.json", fromMemory("zones.graph.json"));
 
   let rubric;
   try {
@@ -184,7 +207,14 @@ async function main(): Promise<number> {
         description: c.description ?? DEFAULT_CATEGORY_DESCRIPTIONS[c.name] ?? "Review this category based on the team conventions above.",
       }));
 
-      const authorHistorySummary = summarizeHistoryForPrompt(history);
+      // YOLONT_MEMORY_RECORDS=0: the memory repo's files only, none of its people data.
+      let memoryNotes = "";
+      try {
+        if (memory && env.YOLONT_MEMORY_RECORDS !== "0") memoryNotes = memoryNotesForPrompt(memory.dir, detected.ctx.forge.host, memory.path, mr.authorUsername);
+      } catch (err) {
+        console.warn(`[yolont] Team memory skipped: ${(err as Error).message}`); // never cost the review its score
+      }
+      const authorHistorySummary = [summarizeHistoryForPrompt(history), memoryNotes].filter(Boolean).join("\n");
       if (typeMode === "steer") changeType = await guessForSteer((p) => provider.complete(p), mr, diff.text, diff.files);
       const response = await withRetry(() =>
         provider.review({
