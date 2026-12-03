@@ -1,4 +1,8 @@
-# Yolont
+<p align="center">
+  <img src="https://raw.githubusercontent.com/srcgrp/yolont/main/assets/logo.png" alt="Yolont logo" width="160">
+</p>
+
+<h1 align="center">Yolont</h1>
 
 **PR reviews that look twice.** An LLM reviewer for GitHub and GitLab that knows *your* team's
 rules, looks harder where mistakes hurt, scores every MR/PR 0–100, and learns when you tell it
