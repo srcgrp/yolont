@@ -72,10 +72,21 @@ jobs:
       actions: read # lets the test job's result feed the score
     steps:
       - uses: actions/checkout@v4
+      # Team memory repo, when the YOLONT_MEMORY_REPO variable is set (docs/GUIDE.md "Memory repos in CI").
+      - uses: actions/checkout@v4
+        id: memory
+        if: vars.YOLONT_MEMORY_REPO != ''
+        continue-on-error: true
+        with:
+          repository: ${{ vars.YOLONT_MEMORY_REPO }}
+          token: ${{ secrets.YOLONT_MEMORY_TOKEN || github.token }}
+          path: .yolont-memory
+          persist-credentials: false
       - uses: srcgrp/yolont@v0.8.0
         env:
           # Settings → Secrets and variables → Actions → New repository secret.
           OPENCODE_ZEN_API_KEY: ${{ secrets.OPENCODE_ZEN_API_KEY }}
+          YOLONT_MEMORY_DIR: ${{ steps.memory.outcome == 'success' && '.yolont-memory' || '' }} # needs >= v0.11.0
           # Settings → Secrets and variables → Actions → *Variables* tab (not Secrets: `vars.` can't
           # read a secret). Until v0.10.0, leaving it unset breaks the review: "" reaches the API as the model.
           OPENCODE_ZEN_MODEL: ${{ vars.OPENCODE_ZEN_MODEL }}
