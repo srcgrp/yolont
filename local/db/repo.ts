@@ -367,6 +367,8 @@ export interface FindingRow {
   nearby: ThreadNote[];
   /** Posted as its own GitLab thread, so votes/tags can be synced back to it. */
   has_thread: boolean;
+  /** Posted from this machine: votes/tags may be posted on it (an imported thread is read-only). */
+  own_thread: boolean;
   /** Our decision reply currently exists on that thread. */
   posted: boolean;
   sync_error: string | null;
@@ -416,7 +418,7 @@ export function getFindingThread(
 export function listFindingsForMr(db: DatabaseSync, mergeRequestId: number): FindingRow[] {
   const rows = db
     .prepare(
-      `SELECT f.*, fv.vote AS vote, fv.note AS note, fd.id IS NOT NULL AS has_thread, fd.decision_note_id IS NOT NULL AS posted, fd.decision_sync_error AS sync_error,
+      `SELECT f.*, fv.vote AS vote, fv.note AS note, fd.id IS NOT NULL AS has_thread, fd.id IS NOT NULL AND fd.origin IS NULL AS own_thread, fd.decision_note_id IS NOT NULL AS posted, fd.decision_sync_error AS sync_error,
               (SELECT GROUP_CONCAT(ft.tag) FROM finding_tags ft WHERE ft.finding_id = f.id) AS tags_concat
        FROM findings f
        LEFT JOIN finding_votes fv ON fv.finding_id = f.id
@@ -425,14 +427,16 @@ export function listFindingsForMr(db: DatabaseSync, mergeRequestId: number): Fin
        WHERE f.merge_request_id = ?
        ORDER BY f.id ASC`,
     )
-    .all(mergeRequestId) as unknown as (Omit<FindingRow, "tags" | "replies" | "nearby" | "has_thread" | "posted"> & {
+    .all(mergeRequestId) as unknown as (Omit<FindingRow, "tags" | "replies" | "nearby" | "has_thread" | "own_thread" | "posted"> & {
     tags_concat: string | null;
     has_thread: number;
+    own_thread: number;
     posted: number;
   })[];
-  return rows.map(({ tags_concat, has_thread, posted, ...f }) => ({
+  return rows.map(({ tags_concat, has_thread, own_thread, posted, ...f }) => ({
     ...f,
     has_thread: has_thread === 1,
+    own_thread: own_thread === 1,
     posted: posted === 1,
     tags: tags_concat ? tags_concat.split(",") : [],
     ...getFindingThread(db, f),

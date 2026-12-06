@@ -204,7 +204,7 @@ export function ReviewDetailPage({ mergeRequestId, onBack }: { mergeRequestId: n
 
       <div className="row-between" style={{ marginBottom: 10 }}>
         <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>Scores ({detail.scores.length})</h2>
-        {hasThreads && (
+        {detail.findings.some((f) => f.own_thread) && (
           <label className="row" style={{ fontSize: 12.5, cursor: "pointer", color: "var(--text-secondary)" }}>
             <input type="checkbox" checked={syncToGitlab} onChange={(e) => setSyncToGitlab(e.target.checked)} />
             <span>
@@ -443,7 +443,7 @@ function FindingThread({ finding }: { finding: Finding }) {
 
 function FindingControls({ finding, syncToGitlab, onChanged }: { finding: Finding; syncToGitlab: boolean; onChanged: () => void }) {
   const toast = useToast();
-  const sync = syncToGitlab && !!finding.has_thread;
+  const sync = syncToGitlab && !!finding.own_thread;
 
   const [voting, setVoting] = useState<"up" | "down" | null>(null);
   const [note, setNote] = useState("");
@@ -566,7 +566,7 @@ function FindingControls({ finding, syncToGitlab, onChanged }: { finding: Findin
 
   return (
     <div className="stack-sm" style={{ marginTop: 10 }}>
-      {finding.has_thread && !finding.sync_error && (
+      {finding.own_thread && !finding.sync_error && (
         <div className="row" style={{ fontSize: 12 }}>
           {finding.posted ? (
             <Badge tone="green">

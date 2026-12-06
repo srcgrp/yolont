@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { openDb } from "../db/client.js";
-import { addFindingTag, deleteCorrection, insertCorrection, listFindingsForMr, listInsights, upsertFindingVote, upsertMergeRequest, upsertProject, upsertScore } from "../db/repo.js";
+import { addFindingTag, deleteCorrection, insertCorrection, insertFindingDiscussion, insertFindingResponse, listFindingsForMr, listInsights, upsertFindingVote, upsertMergeRequest, upsertProject, upsertScore } from "../db/repo.js";
 import { exportRecords, importRecords, projectKey, sourceProjectDir, type SyncScope } from "./records.js";
 
 const WORK = projectKey("git.corp.io", "g/app");
@@ -171,5 +171,42 @@ describe("team sync records", () => {
     copyFileSync(join(ownDir, file!), join(other, file!));
     writeFileSync(join(other, "junk.json"), "{not json");
     expect(importRecords(b, scope("mb")).rejected).toHaveLength(2);
+  });
+});
+
+describe("posted finding threads and their replies", () => {
+  it("travel with the review: teammates see the thread and replies, read-only, and later replies follow", () => {
+    const { a, b, scope, dir } = team();
+    const mr = review(a, "2026-01-01T00:00:00Z");
+    insertFindingDiscussion(a, { mergeRequestId: mr, discussionId: "abc123", category: "conventions", severity: "major", issue: "bad name", file: "a.ts", line: 3, postedNoteId: 10 });
+    const fd = (a.prepare("SELECT id FROM finding_discussions").get() as { id: number }).id;
+    insertFindingResponse(a, { findingDiscussionId: fd, noteId: 11, authorUsername: "alice", body: "fixed", createdAt: "2026-01-02T00:00:00Z" });
+    exportRecords(a, scope("ma"));
+    importRecords(b, scope("mb"));
+    const bMr = (b.prepare("SELECT id FROM merge_requests").get() as { id: number }).id;
+    const [f] = listFindingsForMr(b, bMr);
+    expect(f).toMatchObject({ has_thread: true, own_thread: false, replies: [{ author_username: "alice", body: "fixed" }] });
+
+    // Only a new reply: the score is unchanged, the reply must still arrive.
+    insertFindingResponse(a, { findingDiscussionId: fd, noteId: 12, authorUsername: "alice", body: "and tested", createdAt: "2026-01-03T00:00:00Z" });
+    expect(exportRecords(a, scope("ma")).written).toHaveLength(1);
+    importRecords(b, scope("mb"));
+    expect(listFindingsForMr(b, bMr)[0]!.replies.map((r) => r.body)).toEqual(["fixed", "and tested"]);
+    // b doesn't echo a's thread back in its own files.
+    exportRecords(b, scope("mb"));
+    const bFiles = readdirSync(join(sourceProjectDir(dir, WORK)), { recursive: true }).filter((p) => String(p).includes("/mb/"));
+    expect(bFiles.every((p) => !readFileSync(join(sourceProjectDir(dir, WORK), String(p)), "utf8").includes("abc123"))).toBe(true);
+  });
+
+  it("rejects a thread id that isn't a forge id; an old record without threads still imports", () => {
+    const { a, b, scope, dir } = team();
+    review(a, "2026-01-01T00:00:00Z");
+    exportRecords(a, scope("ma"));
+    const file = readdirSync(join(sourceProjectDir(dir, WORK)), { recursive: true }).map(String).find((p) => p.endsWith(".json"))!;
+    expect(importRecords(b, scope("mb")).imported).toBe(1);
+    const path = join(sourceProjectDir(dir, WORK), file);
+    const rec = JSON.parse(readFileSync(path, "utf8"));
+    writeFileSync(path, JSON.stringify({ ...rec, threads: [{ discussionId: "../../x", postedNoteId: 1, category: "c", severity: "major", file: null, line: null, issue: "i", replies: [] }] }));
+    expect(importRecords(openDb(":memory:"), scope("mc")).rejected).toHaveLength(1);
   });
 });

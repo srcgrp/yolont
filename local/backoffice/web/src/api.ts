@@ -31,6 +31,8 @@ export interface Finding {
   tags: string[];
   /** Only set on the review-detail page: posted as its own GitLab thread, so decisions can sync back. */
   has_thread?: boolean;
+  /** The thread was posted from this machine; a teammate's (imported) thread is read-only. */
+  own_thread?: boolean;
   posted?: boolean;
   sync_error?: string | null;
   /** Notes on the finding's own GitLab thread (exact). */

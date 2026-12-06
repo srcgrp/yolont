@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { dirname, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
-import { refreshScores, scoreFromBase, upsertFindingsForScore, upsertMergeRequest, upsertProject, type ScoreBase } from "../db/repo.js";
+import { insertFindingResponse, refreshScores, scoreFromBase, upsertFindingsForScore, upsertMergeRequest, upsertProject, type ScoreBase } from "../db/repo.js";
 
 /**
  * Memory repos, file side. A source folder holds one JSON file per record:
@@ -38,6 +38,18 @@ const MrRef = z.object({
 });
 const FindingRef = z.object({ file: z.string().nullable(), line: z.number().int().nullable(), issue: z.string() });
 const Base = { uid: z.string().uuid(), by: z.string().min(1) };
+// A teammate's file is untrusted: ids end up in forge API paths (GitLab hex, GitHub numeric).
+const NoteId = z.number().int().positive();
+const Thread = z.object({
+  discussionId: z.string().regex(/^[0-9a-f]{1,64}$/i),
+  postedNoteId: NoteId,
+  category: z.string(),
+  severity: z.string(),
+  file: z.string().nullable(),
+  line: z.number().int().nullable(),
+  issue: z.string(),
+  replies: z.array(z.object({ noteId: NoteId, author: z.string().min(1), body: z.string(), createdAt: z.string() })),
+});
 
 const Review = z.object({
   ...Base,
@@ -64,6 +76,8 @@ const Review = z.object({
       createdAt: z.string(),
     }),
   ),
+  /** Findings posted as their own forge threads, with the replies fetched so far. */
+  threads: z.array(Thread).optional(),
 });
 const Correction = z.object({
   ...Base,
@@ -173,6 +187,7 @@ export function collectOwnRecords(db: DatabaseSync, scope: SyncScope): { key: Pr
         volumeFactor: s.volume_factor,
         base: s.base_json ? JSON.parse(s.base_json) : null,
         zoneHits: hits.map((h) => ({ zoneId: h.zone_id, level: h.level, files: JSON.parse(h.files_json), impact: h.impact, verdict: h.verdict, vote: h.vote, voteNote: h.vote_note, createdAt: h.created_at })),
+        ...threadsOf(db, s.mr_id),
       },
     });
   }
@@ -387,6 +402,42 @@ function findingId(db: DatabaseSync, mrId: number, f: z.infer<typeof FindingRef>
   return row?.id;
 }
 
+/** Your own posted threads (origin NULL: an imported one goes back to its own poster's file). Omitted when none, so older files stay byte-identical. */
+function threadsOf(db: DatabaseSync, mrId: number): { threads?: z.infer<typeof Thread>[] } {
+  const rows = db.prepare(`SELECT * FROM finding_discussions WHERE merge_request_id = ? AND origin IS NULL ORDER BY id`).all(mrId) as unknown as { id: number; discussion_id: string; posted_note_id: number; category: string; severity: string; file: string | null; line: number | null; issue: string }[];
+  if (rows.length === 0) return {};
+  const replies = db.prepare(`SELECT note_id, author_username, body, created_at FROM finding_responses WHERE finding_discussion_id = ? ORDER BY note_id`);
+  return {
+    threads: rows.map((t) => ({
+      discussionId: t.discussion_id,
+      postedNoteId: t.posted_note_id,
+      category: t.category,
+      severity: t.severity,
+      file: t.file,
+      line: t.line,
+      issue: t.issue,
+      replies: (replies.all(t.id) as unknown as { note_id: number; author_username: string; body: string; created_at: string }[]).map((n) => ({ noteId: n.note_id, author: n.author_username, body: n.body, createdAt: n.created_at })),
+    })),
+  };
+}
+
+/** Merges threads and replies in (never deletes: the forge thread still exists). A thread already here keeps its row, origin and decision note. Returns whether anything changed. */
+function applyThreads(db: DatabaseSync, mrId: number, threads: z.infer<typeof Thread>[], origin: string | null): boolean {
+  let changed = false;
+  for (const t of threads) {
+    let row = db.prepare(`SELECT id FROM finding_discussions WHERE merge_request_id = ? AND file IS ? AND line IS ? AND issue = ?`).get(mrId, t.file, t.line, t.issue) as unknown as { id: number } | undefined;
+    if (!row) {
+      const id = db.prepare(`INSERT INTO finding_discussions (merge_request_id, discussion_id, category, severity, issue, file, line, posted_note_id, origin) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(mrId, t.discussionId, t.category, t.severity, t.issue, t.file, t.line, t.postedNoteId, origin).lastInsertRowid;
+      row = { id: Number(id) };
+      changed = true;
+    }
+    for (const n of t.replies) {
+      if (insertFindingResponse(db, { findingDiscussionId: row.id, noteId: n.noteId, authorUsername: n.author, body: n.body, createdAt: n.createdAt })) changed = true;
+    }
+  }
+  return changed;
+}
+
 /** Inserts or updates the row for one record. `origin` NULL = restoring this member's own row. Returns whether anything changed. */
 function applyRecord(db: DatabaseSync, r: SyncRecord, origin: string | null): boolean {
   const existing = findByUid(db, r);
@@ -394,11 +445,14 @@ function applyRecord(db: DatabaseSync, r: SyncRecord, origin: string | null): bo
   switch (r.kind) {
     case "review": {
       const mrId = ensureMr(db, r.mr);
+      // Before the score checks below: a new reply changes nothing else in the record, and the
+      // threads are real even when someone's newer review of the MR wins the score.
+      const threadsChanged = applyThreads(db, mrId, r.threads ?? [], origin);
       let target = existing?.id;
       if (target === undefined) {
         // One score per MR and source across the team: the newest review wins.
         const current = db.prepare(`SELECT id, scored_at FROM scores WHERE merge_request_id = ? AND source = ?`).get(mrId, r.source) as unknown as { id: number; scored_at: string } | undefined;
-        if (current && current.scored_at >= r.scoredAt) return false;
+        if (current && current.scored_at >= r.scoredAt) return threadsChanged;
         target = current?.id;
       }
       const values = [r.scoredAt, r.finalScore, JSON.stringify(r.categoryScores), JSON.stringify(r.findings), r.modelUsed, r.volumeFactor, r.base == null ? null : JSON.stringify(r.base), r.changeType ?? null, r.uid, origin];
@@ -406,7 +460,7 @@ function applyRecord(db: DatabaseSync, r: SyncRecord, origin: string | null): bo
         db.prepare(`INSERT INTO scores (merge_request_id, source, scored_at, final_score, category_scores_json, findings_json, model_used, volume_factor, base_json, change_type, uid, origin) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(mrId, r.source, ...values);
       } else {
         const before = db.prepare(`SELECT scored_at, findings_json, base_json, change_type FROM scores WHERE id = ?`).get(target) as unknown as { scored_at: string; findings_json: string; base_json: string | null; change_type: string | null };
-        if (existing && before.scored_at === r.scoredAt && before.findings_json === values[3] && before.base_json === values[6] && before.change_type === values[7]) return false;
+        if (existing && before.scored_at === r.scoredAt && before.findings_json === values[3] && before.base_json === values[6] && before.change_type === values[7]) return threadsChanged;
         db.prepare(`UPDATE scores SET scored_at = ?, final_score = ?, category_scores_json = ?, findings_json = ?, model_used = ?, volume_factor = ?, base_json = ?, change_type = ?, uid = ?, origin = ? WHERE id = ?`).run(...values, target);
       }
       db.prepare(`DELETE FROM zone_hits WHERE merge_request_id = ?`).run(mrId);
