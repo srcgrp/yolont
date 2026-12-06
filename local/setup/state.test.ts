@@ -59,6 +59,15 @@ describe("missingSteps + saveWeights", () => {
     expect(currentWeights("github.com", "o/rounds").maxRounds).toBe(3);
   });
 
+  it("saves finding verification (voters, 0 = off) next to the weights", () => {
+    expect(currentWeights("github.com", "o/verify").verifyVoters).toBe(0);
+    const out = saveWeights("github.com", "o/verify", currentWeights("github.com", "o/verify").weights, undefined, undefined, 2)!;
+    expect(loadRubric(out).verification).toMatchObject({ enabled: true, voters: 2, min_agree: 1 });
+    expect(currentWeights("github.com", "o/verify").verifyVoters).toBe(2);
+    saveWeights("github.com", "o/verify", currentWeights("github.com", "o/verify").weights, undefined, undefined, 0);
+    expect(currentWeights("github.com", "o/verify").verifyVoters).toBe(0);
+  });
+
   it("refuses weights that don't sum to 100", () => {
     expect(() => saveWeights("github.com", "o/bad", { security: 99 })).toThrow();
   });

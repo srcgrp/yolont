@@ -24,6 +24,8 @@ export interface RenderInput {
   changeType?: string;
   /** Risk tier from .yolont/policy.yml (src/risk.ts). Unset = no policy file. */
   risk?: RiskAssessment;
+  /** Verification (src/llm/verify.ts). Unset = off. */
+  verification?: { dropped: number; unavailable?: string; nitHandling: "keep" | "collapse" | "drop"; nitFactor: number };
   /** Re-review across pushes (src/rereview.ts). Unset = disabled, comment as before. */
   rereview?: {
     round: number;
@@ -57,6 +59,11 @@ export function renderComment(input: RenderInput): string {
     lines.push("");
     lines.push("_Diff truncated to fit the configured size limit — review is based on the truncated content._");
   }
+  if (input.verification) {
+    const v = input.verification;
+    if (v.unavailable) lines.push("", `_Findings not verified: ${escapeHtml(v.unavailable)}. All are counted._`);
+    else if (v.dropped > 0) lines.push("", `_${v.dropped} finding(s) dropped by verification._`);
+  }
   if (input.omittedFiles && input.omittedFiles.length > 0) {
     lines.push("");
     lines.push(`_${input.omittedFiles.length} generated/vendored file(s) omitted from review: ${input.omittedFiles.join(", ")}._`);
@@ -86,23 +93,35 @@ export function renderComment(input: RenderInput): string {
   }
 
   const tagged = input.categories.flatMap((c) => c.findings.map((f) => ({ ...f, category: c.name })));
+  const collapseNits = input.verification?.nitHandling === "collapse";
+  const isNit = (f: (typeof tagged)[number]) => collapseNits && f.tier === "nit" && f.origin !== "pre-existing";
   const allFindings = tagged
-    .filter((f) => f.origin !== "pre-existing")
+    .filter((f) => f.origin !== "pre-existing" && !isNit(f))
     .sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity])
     .slice(0, MAX_FINDINGS);
   const preexisting = tagged.filter((f) => f.origin === "pre-existing");
+  const nits = tagged.filter(isNit);
   const round = input.rereview?.round ?? 0;
   const renderFinding = (f: (typeof tagged)[number]) => {
     const location = f.file ? ` (${linkToFile(input.projectWebUrl, input.forge ?? "gitlab", input.sha, f.file, f.line)})` : "";
     const suggestion = f.suggestion ? ` — _${escapeHtml(f.suggestion)}_` : "";
     const open = f.firstRound && f.firstRound < round ? ` _(still open since round ${f.firstRound})_` : "";
-    return `- **[${f.severity}/${f.category}]** ${escapeHtml(f.issue)}${location}${suggestion}${open}`;
+    const tier = f.tier === "nit" && !collapseNits ? " · nit" : "";
+    const disputed = f.verification?.verdict === "disputed" ? " _(disputed by verification; kept because it's critical)_" : "";
+    return `- **[${f.severity}/${f.category}${tier}]** ${escapeHtml(f.issue)}${location}${suggestion}${open}${disputed}`;
   };
 
   if (allFindings.length > 0) {
     lines.push("### Top findings");
     for (const f of allFindings) lines.push(renderFinding(f));
     lines.push("");
+  }
+
+  if (nits.length > 0) {
+    const factor = input.verification?.nitFactor ?? 1;
+    lines.push(`<details><summary>Nits (${nits.length}, ${factor === 0 ? "not penalized" : `penalized ×${factor}`})</summary>`, "");
+    for (const f of nits.slice(0, 10)) lines.push(renderFinding(f));
+    lines.push("", "</details>", "");
   }
 
   if (preexisting.length > 0) {

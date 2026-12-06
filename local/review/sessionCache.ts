@@ -7,6 +7,7 @@ import { SESSIONS_PATH as CACHE_PATH } from "../paths.js";
 const MAX_SESSIONS = 3;
 
 import type { RiskAssessment } from "../../src/risk.js";
+import type { RenderInput } from "../../src/comment/render.js";
 import type { ChangeType } from "../../src/changeType.js";
 
 export interface CachedReviewSession {
@@ -23,6 +24,7 @@ export interface CachedReviewSession {
   reviewerFocus?: string;
   zoneReport?: ZoneReport;
   risk?: RiskAssessment;
+  verification?: RenderInput["verification"];
   /** Settled change type (src/changeType.ts) and why. */
   changeType?: { type: ChangeType; reason: string } | null;
 }

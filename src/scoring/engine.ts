@@ -6,8 +6,10 @@ import type { CategoryResult, Finding, FinalScoreResult, ScoredCategory, Severit
  * score is always recomputed here from findings + severity, so a model can
  * never freehand the number.
  */
-export function scoreFromFindings(findings: Finding[], penalties: SeverityPenalties, volumeFactor = 1, preexistingFactor = 1): number {
-  const totalPenalty = findings.reduce((sum, f) => sum + penalties[f.severity] * (f.origin === "pre-existing" ? preexistingFactor : 1), 0) * volumeFactor;
+export function scoreFromFindings(findings: Finding[], penalties: SeverityPenalties, volumeFactor = 1, preexistingFactor = 1, nitFactor = 1): number {
+  // A pre-existing nit takes the smaller of the two discounts, not both.
+  const factor = (f: Finding) => Math.min(f.tier === "nit" ? nitFactor : 1, f.origin === "pre-existing" ? preexistingFactor : 1);
+  const totalPenalty = findings.reduce((sum, f) => sum + penalties[f.severity] * factor(f), 0) * volumeFactor;
   return Math.round(clamp(100 - totalPenalty, 0, 100));
 }
 

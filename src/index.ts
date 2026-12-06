@@ -12,14 +12,14 @@ import { rebuildAuthorHistoryFromGitlab } from "./history/rebuild.js";
 import { MinioHistoryStore } from "./history/minioStore.js";
 import { appendHistoryRecord, computeTrend, summarizeHistoryForPrompt } from "./history/summarize.js";
 import type { AuthorHistory, AuthorHistoryRecord } from "./history/types.js";
-import { createLlmProvider, filterNoiseWithJev, LlmParseError, withRetry, type ReviewCategorySpec } from "./llm/index.js";
+import { createLlmProvider, filterNoiseWithJev, LlmParseError, resolveVerification, verifyFindings, withRetry, type ReviewCategorySpec, type VerifyResult } from "./llm/index.js";
 import { loadRubric, RubricError } from "./rubric/loader.js";
 import { memoryFile, memoryNotesForPrompt, memoryProjectDir } from "./memoryRepo.js";
 import { buildState, carriedOutcome, planReview, readState, tagRound, withState, type ReviewState } from "./rereview.js";
 import { computeFinalScore, volumeFactor } from "./scoring/engine.js";
 import { DEFAULT_CATEGORY_DESCRIPTIONS, resolveCategory, type LlmOutcome } from "./scoring/resolve.js";
 import type { CategoryResult } from "./scoring/types.js";
-import { assessRisk, loadPolicy, narrowForDepth, writeRiskOutputs, type Policy, type RiskAssessment } from "./risk.js";
+import { assessRisk, deepVoters, loadPolicy, narrowForDepth, writeRiskOutputs, type Policy, type RiskAssessment } from "./risk.js";
 import { keepKnownVerdicts, loadZoneGraph, loadZones, matchZones, type ZoneReport } from "./zones/zones.js";
 import {
   renderComment,
@@ -209,6 +209,8 @@ async function main(): Promise<number> {
     if (risk) risk.mode = "report"; // reviewed everything: show the depth as a suggestion only
   }
   if (risk) writeRiskOutputs(risk, env);
+  const verification = resolveVerification(rubric.verification, env.YOLONT_VERIFY, deepVoters(policy, risk));
+  let verified: VerifyResult | undefined;
   let llmOutcome: LlmOutcome;
   // No one to confirm in CI: steer trusts the hints or the classifier; label asks the review call.
   const typeMode = parseChangeTypeMode(env.YOLONT_CHANGE_TYPE ?? env.ETHOS_CHANGE_TYPE);
@@ -268,7 +270,13 @@ async function main(): Promise<number> {
         }
       }
 
-      const filteredCategories = await filterNoiseWithJev(response.categories, diff.text, env, authorHistorySummary);
+      let reviewed = response.categories;
+      if (verification.enabled) {
+        verified = await verifyFindings(reviewed, diff.text, verification, (p) => withRetry(() => provider.complete(p), { attempts: 2 }), { memory: authorHistorySummary });
+        reviewed = verified.categories;
+        console.log(`[yolont] Verification (${verification.voters} voter(s)): ${verified.unavailable ? `unavailable — ${verified.unavailable}` : `${verified.rejected.length} finding(s) dropped`}.`);
+      }
+      const filteredCategories = verification.use_jev === "off" ? reviewed : await filterNoiseWithJev(reviewed, diff.text, env, authorHistorySummary);
       const categoryMap = new Map(filteredCategories.map((c) => [c.category, { findings: c.findings, summary: c.summary }]));
       llmOutcome = { status: "ok", categories: categoryMap, ...(notRequested ? { notRequested } : {}) };
     } catch (err) {
@@ -293,7 +301,7 @@ async function main(): Promise<number> {
   let fixed = 0;
   if (plan?.mode === "full" && llmOutcome.status === "ok" && !(notRequested && llmCategories.length === 0)) {
     const skipped = notRequested ?? new Set<string>();
-    fixed = tagRound(llmOutcome.categories, prior, plan.round, diff.text, skipped).fixed;
+    fixed = tagRound(llmOutcome.categories, prior, plan.round, diff.text, skipped, verified?.rejected).fixed;
     nextState = buildState(plan.round, mr.sha, llmOutcome.categories, { prior, skipped });
     if (plan.usedLabel) await forge.removeLabel(projectId, mrIid, rr.label);
   }
@@ -306,6 +314,7 @@ async function main(): Promise<number> {
       rubric.severity_penalties,
       volumeFactor(diff.stats, rubric.volume_scaling),
       rr.enabled ? rr.preexisting_penalty_factor : 1,
+      verification.enabled ? verification.nit_penalty_factor : 1,
     ),
   );
 
@@ -347,6 +356,9 @@ async function main(): Promise<number> {
         record,
         zones: zoneReport,
         risk,
+        verification: verified
+          ? { dropped: verified.rejected.length, unavailable: verified.unavailable, nitHandling: verification.nit_handling, nitFactor: verification.nit_penalty_factor }
+          : undefined,
         changeType: changeType ? describeChangeType(changeType.type, changeType.reason) : undefined,
         rereview:
           plan && llmOutcome.status === "ok" && nextState

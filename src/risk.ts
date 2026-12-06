@@ -29,6 +29,8 @@ export const PolicySchema = z.object({
   automation_tier: TierEnum.default("medium"),
   /** Quick depth reviews only these LLM categories; [] = no LLM call at all. */
   quick: z.object({ categories: z.array(z.string()).default(["security", "conventions"]) }).default({}),
+  /** Deep depth turns finding verification on with at least this many voters (src/llm/verify.ts). */
+  deep: z.object({ voters: z.number().int().min(1).max(5).default(2) }).default({}),
 });
 export type Policy = z.infer<typeof PolicySchema>;
 
@@ -154,6 +156,11 @@ export function categoriesForDepth(policy: Policy, risk: RiskAssessment, llmCate
   if (unknown.length) throw new PolicyError(`policy.yml quick.categories: ${unknown.join(", ")} isn't an LLM category in the rubric (${llmCategories.join(", ") || "none"}). Reviewing everything.`);
   const keep = new Set(policy.quick.categories);
   return { review: llmCategories.filter((c) => keep.has(c)), skipped: llmCategories.filter((c) => !keep.has(c)) };
+}
+
+/** Steer + deep: the minimum verification voters; 0 = no change. risk.mode is the policy actually applied. */
+export function deepVoters(policy: Policy | null, risk: RiskAssessment | undefined): number {
+  return policy && risk?.mode === "steer" && risk.depth === "deep" ? policy.deep.voters : 0;
 }
 
 /**

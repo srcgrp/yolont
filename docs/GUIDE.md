@@ -669,7 +669,8 @@ quick: { categories: [security, conventions] }
   | Depth | What the LLM reviews |
   |---|---|
   | quick | only `quick.categories` (default `security`, `conventions`); `[]` = no LLM call at all |
-  | standard, deep | the whole rubric, as today (deep gets more once finding verification lands) |
+  | standard | the whole rubric, as today |
+  | deep | the whole rubric, plus [finding verification](#finding-verification) with at least `deep.voters` (default 2) checkers |
 
   Categories a quick review leaves out are **not scored**, not scored 0: the weights of the rest
   are rescaled, like a missing job. So a quick score isn't directly comparable with a full one,
@@ -685,6 +686,56 @@ quick: { categories: [security, conventions] }
 - **Local reviews** show the tier before the LLM call, and a posted comment carries it.
 - CI reads `.yolont/policy.yml` from the PR's checkout, then the memory repo. A broken file is
   logged and the review runs without tiers.
+
+### Finding verification
+
+Every finding lowers the score, so a false one costs the author points. With verification on,
+a second LLM pass (a **checker**) reads each finding against the diff and votes **real**,
+**not real** or **nit** (real, but only style, naming or cleanup). All findings go in one call
+per checker.
+
+```yaml
+# .yolont/rubric.yml
+verification:
+  enabled: true
+  voters: 1            # checkers, 1-5: each is one more LLM call with the whole diff
+  min_agree: 1         # real-or-nit votes a finding needs to count
+  nit_handling: collapse   # keep (inline, tagged) | collapse (folded) | drop
+  nit_penalty_factor: 0.5  # a nit costs half
+  nit_categories: [conventions]  # a minor finding here is a nit without asking
+  max_findings: 20     # checked, most severe first; the rest count unchecked
+  max_diff_bytes: 60000    # bigger diffs skip verification (everything counts)
+  use_jev: auto        # off = skip the Jev filter even with TYPESAFE_API_KEY
+```
+
+Or in the wizard: **Scoring weights → Check findings** (Off / 1 / 2 checkers). One-off:
+`YOLONT_VERIFY=1` (or `0`) in CI, `yolont review <url> --verify` / `--no-verify` locally.
+
+The comment says how many findings were dropped, folds nits into their own section, and marks a
+critical the checkers disputed. A local review lists each dropped finding with the checkers'
+reasons.
+
+**It leans towards keeping findings**, because a dropped finding raises the score:
+
+- An error, a timeout or an unreadable answer counts as a "keep" vote. If no checker answers,
+  every finding counts and the comment says verification was unavailable.
+- A **critical** is never dropped, only marked *disputed*, and votes can't make it a nit.
+- Votes can still make a major a nit, which halves its penalty (or drops it with
+  `nit_handling: drop`, where nits voted away count towards the guard below).
+- The checker reads the diff, and the PR author wrote the diff. If the checkers reject more than
+  80% of 5+ findings (`max_drop_ratio`), that looks like a broken checker or a diff talking it
+  round, so everything is kept.
+- Findings on files that aren't in the diff are dropped first: the reviewer saw the same diff.
+- In re-reviews, a finding dropped this round isn't counted as *fixed*.
+
+Checkers with the same model think alike. Locally, give each checker its own model with
+`verifyProfiles: [opus, local-qwen]` in `config.yaml` (saved LLM profile names; each profile's
+key goes only to its own provider). In CI every checker uses the job's LLM key, with a different
+reviewer persona each.
+
+Cost: each checker sends the whole diff again, so 2 checkers is roughly 3× the input tokens of a
+plain review. Turn it on for repos with `gate: true`, or only for high-risk PRs via
+[risk tiers](#risk-tiers) in `steer` mode (`deep.voters` in `policy.yml`).
 
 ---
 
@@ -1126,7 +1177,7 @@ Found a hole? Report it privately to the maintainers, not as a public issue.
 yolont                                    guided: set up what's missing, then the menu
 yolont --version                          print the installed version
 yolont setup [<address>] [--step forge|llm|conventions|zones|weights]
-yolont review <MR/PR URL> [--pipeline-id N] [--focus "..."]
+yolont review <MR/PR URL> [--pipeline-id N] [--focus "..."] [--verify|--no-verify]
 yolont sync-replies <MR/PR URL>
 yolont distill [--author <user>] [--project <id>] [--host h]
 yolont backfill <project-id | group/project> [--host h] [--max-mrs 1000] [--with-llm] [--zones]
@@ -1173,6 +1224,7 @@ alias (`git@work:team/memory.git`), but it can't change a real https host.
 | `YOLONT_MEMORY_TOKEN` | CI | read-only token for a private memory repo (GitHub secret; optional on GitLab, which uses the job token) |
 | `YOLONT_MEMORY_DIR` | CI | the cloned memory repo folder, set by the templates ([memory in CI](#memory-repos-in-ci)) |
 | `YOLONT_MEMORY_RECORDS` | CI | `0` = memory repo files only, no corrections or insights |
+| `YOLONT_VERIFY` | both | `1` / `0` = turn [finding verification](#finding-verification) on or off whatever the rubric says |
 | `YOLONT_FORCE_REREVIEW` | CI | `1` = review even past the round cap or on the same commit ([rounds](#re-review-and-rounds)) |
 | `YOLONT_IMAGE` | GitLab CI | image to run (pin a tag) |
 | `YOLONT_GIT_DEPTH` | GitLab CI | fallback fetch depth (default 50) |

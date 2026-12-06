@@ -166,6 +166,8 @@ async function main(): Promise<void> {
         options: {
           "pipeline-id": { type: "string" },
           focus: { type: "string" },
+          verify: { type: "boolean" },
+          "no-verify": { type: "boolean" },
         },
       });
       // No target: same as bare `yolont` — setup check, then the open-PR picker.
@@ -177,6 +179,7 @@ async function main(): Promise<void> {
         ...changeArgs(positionals, 'yolont review <MR/PR URL> | <project-id> <mr-iid> [--pipeline-id N] [--focus "..."]'),
         pipelineId: values["pipeline-id"] ? Number(values["pipeline-id"]) : undefined,
         reviewerFocus: values.focus,
+        verify: values["no-verify"] ? false : values.verify ? true : undefined,
       });
       return;
     }
@@ -343,7 +346,7 @@ async function main(): Promise<void> {
           "  yolont   (no args)   guided: set up whatever is missing, then pick an open MR/PR to review",
           "  yolont conventions generate|edit [<git address | MR/PR URL>] [--repo <checkout>]   (LLM drafts from the repo; you approve/edit; max 300 lines, conventionsMaxLines in config.yaml)",
           "  yolont setup [<git address | MR/PR URL>] [--step forge|llm|conventions|zones|weights]   (re-run setup; every step shows the saved value first)",
-          "  yolont review <MR/PR URL> [--pipeline-id N] [--focus \"...\"]   (or <project-id> <mr-iid> on the default host)",
+          "  yolont review <MR/PR URL> [--pipeline-id N] [--focus \"...\"] [--verify|--no-verify]   (or <project-id> <mr-iid> on the default host)",
           "  yolont sync-replies <MR/PR URL>   (or <project-id> <mr-iid>)",
           "  yolont backfill <project-id | group/project> [--host h] [--max-mrs 1000] [--with-llm] [--zones]   (--zones: match MRs to the project's zones.yaml, no LLM)",
           "  yolont distill [--author <username>] [--project <project-id>] [--host h]",

@@ -52,6 +52,8 @@ const ConfigSchema = z.object({
   conventionsMaxLines: z.number().int().min(20).max(2000).optional(),
   /** Change type (src/changeType.ts): off, label (named with the review) or steer (settled first, then type-specific checks). */
   changeType: z.enum(["off", "label", "steer"]).optional(),
+  /** Finding verification: voter i uses this saved LLM profile (default: the review's own). */
+  verifyProfiles: z.array(z.string()).optional(),
   /** Projects ("host/path") you chose to keep on your own memory only, so the wizard doesn't ask again. */
   localProjects: z.array(z.string()).optional(),
 });

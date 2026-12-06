@@ -208,6 +208,8 @@ server that hands your coding agent the same playbook the reviewer uses.
 - **Re-reviews converge.** On each push it tags findings new, still open or fixed instead of
   repeating itself, doesn't blame the author for code the PR didn't touch, and can cap the
   rounds so a coding agent can't loop all night.
+- **Double-checks its findings.** Optionally, a second pass drops findings it can't confirm in
+  the diff and folds style nits away, so a false alarm doesn't cost the author points.
 - **Says how many humans a PR needs.** Risk tiers come from what the PR changes (red zones, CI
   files, migrations, size), never from its title or author, and the comment recommends 0, 1 or 2
   approvals for your branch protection to enforce. Optionally, low-risk PRs get a cheaper quick

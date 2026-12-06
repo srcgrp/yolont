@@ -62,6 +62,15 @@ rereview:
   preexisting_penalty_factor: 0  # 0 = pre-existing findings are listed but not penalized
   label: yolont-rereview         # PR label that allows one more review past the cap
 
+# Finding verification (docs/GUIDE.md "Finding verification"): a second LLM pass per voter drops
+# findings it can't confirm in the diff. Off by default: each voter is one more LLM call.
+verification:
+  enabled: false
+  voters: 1                      # 1-5; each uses a different reviewer persona
+  min_agree: 1                   # votes (real or nit) a finding needs to count
+  nit_handling: collapse         # keep | collapse (folded, ×nit_penalty_factor) | drop
+  nit_penalty_factor: 0.5
+
 categories:
   # tests / lint_and_types (hybrid/deterministic, pipeline-sourced) intentionally
   # removed for now — not reviewing pipeline test/lint results here. Re-add with

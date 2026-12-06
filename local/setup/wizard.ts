@@ -1392,6 +1392,7 @@ async function weightsStep(host: string, path: string, change: boolean): Promise
     log.success(`Saved ${out}`);
   }
   await roundsStep(host, path);
+  await verifyStep(host, path);
 }
 
 /** CI re-review cap (rubric `rereview.max_rounds`): each push to a PR is a round. */
@@ -1414,6 +1415,26 @@ async function roundsStep(host: string, path: string): Promise<void> {
   if (n === cur.maxRounds) return;
   const out = saveWeights(host, path, cur.weights, undefined, n);
   log.success(`Saved ${out}. Commit it as .yolont/rubric.yml: the round limit only applies in CI.`);
+}
+
+async function verifyStep(host: string, path: string): Promise<void> {
+  const cur = currentWeights(host, path);
+  const v = await ask(
+    select({
+      message: "Check findings before they count? (a second LLM pass drops findings it can't confirm in the diff)",
+      initialValue: String(cur.verifyVoters),
+      options: [
+        { value: "0", label: "Off", hint: "every finding counts; no extra cost" },
+        { value: "1", label: "1 checker", hint: "+1 LLM call per review; style-only findings become nits (half penalty)" },
+        { value: "2", label: "2 checkers", hint: "+2 calls; a finding needs one checker to agree. Best with `verifyProfiles` (two different models)" },
+        ...(["0", "1", "2"].includes(String(cur.verifyVoters)) ? [] : [{ value: String(cur.verifyVoters), label: `${cur.verifyVoters} checkers (current)` }]),
+      ],
+    }),
+  );
+  const n = Number(v);
+  if (n === cur.verifyVoters) return;
+  const out = saveWeights(host, path, cur.weights, undefined, undefined, n);
+  log.success(`Saved ${out}. Commit it as .yolont/rubric.yml so CI checks findings too.`);
 }
 
 async function customWeights(start: Record<string, number>): Promise<Record<string, number>> {

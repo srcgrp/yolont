@@ -22,6 +22,7 @@ const StoredFindingSchema = z.object({
   issue: z.string(),
   origin: z.enum(["introduced", "pre-existing"]),
   firstRound: z.number().int().min(1),
+  tier: z.enum(["important", "nit"]).optional(),
 });
 
 const ReviewStateSchema = z.object({
@@ -110,7 +111,15 @@ export function similar(a: string, b: string): boolean {
  * issue, so a match is usually near-exact. A mismatch only mislabels new vs still open —
  * scores never depend on it.
  */
-export function tagRound(categories: Map<string, { findings: Finding[] }>, prior: ReviewState | null, round: number, diffText: string, skipped: Set<string> = new Set()): { fixed: number } {
+export function tagRound(
+  categories: Map<string, { findings: Finding[] }>,
+  prior: ReviewState | null,
+  round: number,
+  diffText: string,
+  skipped: Set<string> = new Set(),
+  /** Findings verification rejected this round: still in the code, so not "fixed" either. */
+  rejected: { category: string; finding: Finding }[] = [],
+): { fixed: number } {
   // A category this round didn't review can't tell what got fixed: its findings stay open.
   const unmatched = new Set(prior && prior.round < round ? prior.findings.filter((f) => !skipped.has(f.category)) : []);
   for (const [category, { findings }] of categories) {
@@ -120,6 +129,10 @@ export function tagRound(categories: Map<string, { findings: Finding[] }>, prior
       if (hit) unmatched.delete(hit);
       f.firstRound = hit?.firstRound ?? round;
     }
+  }
+  for (const { category, finding } of rejected) {
+    const hit = [...unmatched].find((p) => p.category === category && (p.file ?? "") === (finding.file ?? "") && similar(p.issue, finding.issue));
+    if (hit) unmatched.delete(hit);
   }
   return { fixed: unmatched.size };
 }
@@ -140,6 +153,7 @@ export function buildState(
       issue: f.issue.slice(0, 300),
       origin: f.origin ?? "introduced",
       firstRound: f.firstRound ?? round,
+      ...(f.tier ? { tier: f.tier } : {}),
     })),
   );
   findings.push(...kept);
@@ -163,7 +177,7 @@ export function carriedOutcome(state: ReviewState, categoryNames: string[], why:
         {
           findings: state.findings
             .filter((f) => f.category === name)
-            .map((f) => ({ severity: f.severity, file: f.file, line: f.line, issue: f.issue, origin: f.origin, firstRound: f.firstRound })),
+            .map((f) => ({ severity: f.severity, file: f.file, line: f.line, issue: f.issue, origin: f.origin, firstRound: f.firstRound, ...(f.tier ? { tier: f.tier } : {}) })),
           summary: `${state.summaries[name] ?? ""} (${why})`.trim(),
         },
       ]),
