@@ -860,8 +860,13 @@ yolont sync
   `yolont sync --source frontend` (one repo).
 - **Squash-merged?** Fine. Yolont notices, rebuilds your branch on top of `main`, and carries
   on.
-- **Solo repo, no MRs wanted?** Set `review: false` in the repo's `yolont-source.yaml` and sync
-  pushes straight to `main`.
+- **No MRs wanted?** Wizard → **Memory repo → Sending: straight to main** (or `review: false` in
+  the repo's `yolont-source.yaml`). Every sync, and so every review with `autoSync`, then pushes
+  straight to `main`: teammates get it on their next sync, and a record you fix or delete later
+  syncs the same way. gitleaks still checks everything first. Members need push rights on `main`.
+  The mode is read from `main`, not your clone, so the switch itself goes through your merge
+  request and applies to everyone once merged. Switching back to merge requests is pushed to
+  `main` at once.
 - **The MR** opens automatically if you've saved a token for that host. Otherwise sync prints a
   link to open it yourself.
 

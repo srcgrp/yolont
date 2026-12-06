@@ -38,7 +38,7 @@ import { scanDiffForSecrets } from "../../src/checks/secrets.js";
 import { DEFAULT_RUBRIC_PATH, bareHost } from "../paths.js";
 import { runInteractiveReview } from "../review/interactiveReview.js";
 import { openDb } from "../db/client.js";
-import { addSource, checkSource, displayUrl, getSource, isKeptLocal, keepLocal, pendingToSend, removeSource, sourceDir, waitingForMerge, pullSource, shareProject, sourceFor, sourcesForHost, stopUsing, syncSource, type SourceStatus, type SyncResult } from "../sync/source.js";
+import { addSource, checkSource, displayUrl, getSource, isKeptLocal, keepLocal, pendingToSend, removeSource, reviewMode, setReviewMode, sourceDir, waitingForMerge, pullSource, shareProject, sourceFor, sourcesForHost, stopUsing, syncSource, type SourceStatus, type SyncResult } from "../sync/source.js";
 import type { ImportResult } from "../sync/records.js";
 import type { SourceConfig } from "../config/config.js";
 import { agentSetups, onPath } from "./agents.js";
@@ -717,7 +717,7 @@ async function offerSync(source: SourceConfig, quietIfUpToDate: boolean): Promis
 /** Connects a new memory repo on `host`; null when cancelled or it failed (the error is shown). */
 async function connectSource(host: string): Promise<SourceConfig | null> {
   note(
-    `A git repo on ${host} that holds Yolont memory for some of your projects: reviews, corrections,\nmemory, conventions and zones. Create an empty private repo (members need read + write; protect\nits main branch so changes come in as merge requests), then paste its address.\nOnly projects you choose use it, and gitleaks checks everything before it's sent.`,
+    `A git repo on ${host} that holds Yolont memory for some of your projects: reviews, corrections,\nmemory, conventions and zones. Create an empty private repo (members need read + write), then paste its address.\nProtect main if changes should come in as merge requests; or switch the repo to\n"straight to main" later under Memory repo, so every review is shared on the next sync.\nOnly projects you choose use it, and gitleaks checks everything before it's sent.`,
     "Memory repo",
   );
   const url = await askLine<string>(
@@ -806,16 +806,38 @@ async function teamMenu(address: GitAddress): Promise<void> {
       message: `Memory repo ${source.name}`,
       options: [
         { value: "sync", label: "Sync now" },
+        reviewMode(sourceDir(source.name))
+          ? { value: "mode", label: "Sending: through merge requests", hint: "switch the team to straight to main" }
+          : { value: "mode", label: "Sending: straight to main", hint: "switch the team to merge requests" },
         { value: "switch", label: "Switch to another memory repo (or none)" },
         { value: "back", label: "Back" },
       ],
     }),
   );
   if (choice === "sync") await offerSync(source, false);
+  if (choice === "mode") await sendingMode(source);
   if (choice === "switch") {
     const chosen = await chooseMemoryRepo(address);
     if (chosen && chosen.name !== source.name) await offerSync(chosen, false);
   }
+}
+
+/**
+ * Team-wide: the repo's manifest says how members send. Straight to main = every review is shared
+ * on the next sync (after each review with autoSync); fix or delete a record later and that syncs too.
+ */
+async function sendingMode(source: SourceConfig): Promise<void> {
+  const dir = sourceDir(source.name);
+  const review = reviewMode(dir);
+  note(
+    review
+      ? `Every member's reviews, corrections and memory go straight to main on each sync (after every review when auto sync is on),\nso teammates get them on their next sync. Nothing waits for a merge; a record you change or delete later syncs the same way.\ngitleaks still checks everything before it's sent. Members need push rights on main: unprotect it, or allow pushes for members.\nThis change itself goes through your merge request; once it's merged, everyone sends directly.`
+      : `Every member's changes wait in a merge request until a maintainer merges them into main.\nSlower, but someone checks what's shared. Protect main so pushes go through merge requests.\nThis change is pushed to main now and applies to everyone on their next sync.`,
+    review ? "Send straight to main" : "Send through merge requests",
+  );
+  if (!(await ask<boolean>(confirm({ message: review ? "Switch the team to straight to main?" : "Switch the team to merge requests?", initialValue: true })))) return;
+  setReviewMode(dir, !review);
+  await runSync(source, "sync");
 }
 
 function parseAddress(s: string | undefined): GitAddress | null {
