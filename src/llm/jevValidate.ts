@@ -48,8 +48,7 @@ export async function filterNoiseWithJev(
 ): Promise<LlmCategoryResult[]> {
   if (!jevEnabled(env)) return categories;
   const diffFiles = new Set(listDiffFiles(diffText));
-  // filter, not map: interactiveReview finds dropped findings by object identity.
-  const grounded = categories.map((c) => ({ ...c, findings: c.findings.filter((f) => !f.file || diffPath(f.file, diffFiles)) }));
+  const grounded = groundFindings(categories, diffText);
   if (grounded.every((c) => c.findings.length === 0)) return grounded;
 
   const questions: Record<string, { type: "noul"; instructions: string }> = {};
@@ -105,6 +104,15 @@ export async function filterNoiseWithJev(
       return typeof noul !== "number" || !Number.isFinite(noul) || noul >= threshold;
     }),
   }));
+}
+
+/**
+ * Drops findings naming a file absent from the diff: the LLM saw this same diff, so that location
+ * can't be real. Filter, not map: interactiveReview finds dropped findings by object identity.
+ */
+export function groundFindings(categories: LlmCategoryResult[], diffText: string): LlmCategoryResult[] {
+  const diffFiles = new Set(listDiffFiles(diffText));
+  return categories.map((c) => ({ ...c, findings: c.findings.filter((f) => !f.file || diffPath(f.file, diffFiles)) }));
 }
 
 /** The finding's path as the diff spells it (LLMs sometimes keep the a/ b/ ./ prefix), or null if not in the diff. */

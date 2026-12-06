@@ -60,6 +60,25 @@ export const RereviewSchema = z.object({
 });
 export type Rereview = z.infer<typeof RereviewSchema>;
 
+/** Second-pass check of the review's findings (src/llm/verify.ts). Off by default: it costs one LLM call per voter. */
+export const VerificationSchema = z
+  .object({
+    enabled: z.boolean().default(false),
+    voters: z.number().int().min(1).max(5).default(1),
+    min_agree: z.number().int().min(1).max(5).default(1),
+    max_findings: z.number().int().min(1).max(100).default(20),
+    max_diff_bytes: z.number().int().positive().default(60_000),
+    timeout_ms: z.number().int().positive().default(60_000),
+    /** More rejected than this share of ≥5 findings = suspected verifier failure (or a diff talking it round): keep all. */
+    max_drop_ratio: z.number().min(0).max(1).default(0.8),
+    nit_handling: z.enum(["keep", "collapse", "drop"]).default("collapse"),
+    nit_penalty_factor: z.number().min(0).max(1).default(0.5),
+    nit_categories: z.array(z.string()).default(["conventions"]),
+    use_jev: z.enum(["auto", "off"]).default("auto"),
+  })
+  .refine((v) => v.min_agree <= v.voters, { message: "min_agree must be <= voters", path: ["min_agree"] });
+export type Verification = z.infer<typeof VerificationSchema>;
+
 export const RubricSchema = z
   .object({
     version: z.literal(1),
@@ -70,6 +89,7 @@ export const RubricSchema = z
     severity_penalties: SeverityPenaltiesSchema.default({ minor: 3, major: 8, critical: 20 }),
     volume_scaling: VolumeScalingSchema.default(DEFAULT_VOLUME_SCALING),
     rereview: RereviewSchema.default({}),
+    verification: VerificationSchema.default({}),
     categories: z.array(CategorySchema).min(1),
   })
   .superRefine((rubric, ctx) => {

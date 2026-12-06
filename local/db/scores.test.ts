@@ -55,3 +55,19 @@ describe("refreshScores", () => {
     expect(total(db).final_score).toBe(70);
   });
 });
+
+describe("verification tiers and rejected findings (PRD 03)", () => {
+  it("stores each finding's tier (updated on re-review, same row) and the rejected list", () => {
+    const db = seed();
+    const save = (tier: string, rejected?: Parameters<typeof upsertScore>[1]["rejected"]) =>
+      upsertScore(db, { mergeRequestId: 1, scoredAt: "2026-01-02T00:00:00.000Z", finalScore: 90, categoryScores: {}, findings: [{ category: "conventions", severity: "minor", file: "a.ts", line: 1, issue: "naming", tier }], source: "llm_live", base: [], rejected });
+    save("nit", [{ category: "security", severity: "major", file: "a.ts", line: 2, issue: "made up", reasons: ["not in the diff"] }]);
+    const row = () => db.prepare("SELECT id, tier FROM findings WHERE issue = 'naming'").get() as { id: number; tier: string };
+    const first = row();
+    expect(first.tier).toBe("nit");
+    expect(JSON.parse((db.prepare("SELECT rejected_json FROM scores").get() as { rejected_json: string }).rejected_json)).toMatchObject([{ issue: "made up", reasons: ["not in the diff"] }]);
+    save("important");
+    expect(row()).toEqual({ id: first.id, tier: "important" });
+    expect(db.prepare("SELECT rejected_json FROM scores").get()).toEqual({ rejected_json: null });
+  });
+});

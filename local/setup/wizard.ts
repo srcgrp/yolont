@@ -1,9 +1,9 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { header, icon, iconSample, nerdIcons, panel, type IconName } from "./ui.js";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir, userInfo } from "node:os";
 import { emitKeypressEvents } from "node:readline";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { autocompleteMultiselect, confirm, intro, isCancel, log, multiselect, note, outro, password, select, spinner, text } from "@clack/prompts";
 import pc from "picocolors";
 import { changeLabel, createForge, parseGitAddress, probeForgeType, type ForgeClient, type ForgeType, type GitAddress } from "../../src/forge/index.js";
@@ -30,6 +30,10 @@ import {
 } from "../conventions/generate.js";
 import { currentZones, draftZones, generateZones, keepMatching, renderZonesYaml, saveZones, skipZones, zonesPrompt } from "../zones/generate.js";
 import { parseZones, ZonesError } from "../../src/zones/zones.js";
+import { loadRubric } from "../../src/rubric/loader.js";
+import { DEFAULT_ALWAYS_HIGH, loadPolicy, parsePolicy, PolicyError, renderPolicyYaml, type Policy } from "../../src/risk.js";
+import { listAuthors } from "../db/repo.js";
+import { repoYolontDir, resolveProjectFiles } from "../conventions/resolve.js";
 import { scanDiffForSecrets } from "../../src/checks/secrets.js";
 import { DEFAULT_RUBRIC_PATH, bareHost } from "../paths.js";
 import { runInteractiveReview } from "../review/interactiveReview.js";
@@ -330,6 +334,7 @@ async function mainMenu(ctx: { forge: ForgeClient; address: GitAddress }, opts: 
             })),
             { value: "team", label: `${icon("memory")}${teamLabel}` },
             { value: "changeType", label: `${icon("type")}Change type: ${CHANGE_TYPE_MODES[loadConfig().changeType ?? "label"].label}` },
+            { value: "risk", label: `${icon("zones")}Risk policy: ${riskLabel(ctx.address)}`, hint: "how many humans a PR should get, by what it changes" },
             { value: "agent", label: `${icon("llm")}Connect your coding agent`, hint: "team rules + a pre-PR checklist in Claude Code, VS Code, Cursor…" },
             { value: "remove", label: `${icon("remove")}Remove saved…`, hint: "LLM keys, git host tokens, memory repos" },
             { value: "exit", label: `${icon("exit")}Exit` },
@@ -351,6 +356,10 @@ async function mainMenu(ctx: { forge: ForgeClient; address: GitAddress }, opts: 
     }
     if (choice === "remove") {
       await orBack(() => removeMenu(ctx.address));
+      continue;
+    }
+    if (choice === "risk") {
+      await orBack(() => riskMenu(ctx.address));
       continue;
     }
     if (choice === "changeType") {
@@ -486,6 +495,129 @@ async function changeTypeMenu(): Promise<void> {
   );
   saveConfig({ ...loadConfig(), changeType: mode });
   log.success(`Change type: ${CHANGE_TYPE_MODES[mode].label}. CI uses YOLONT_CHANGE_TYPE=${mode} (default label).`);
+}
+
+// ---- risk policy (src/risk.ts) ----
+
+function riskLabel(address: GitAddress): string {
+  try {
+    const p = loadPolicy(resolveProjectFiles(address.host, address.projectPath).policy);
+    return p ? (p.mode === "steer" ? "Steer" : "Report") : "Off";
+  } catch {
+    return "Off";
+  }
+}
+
+/** Writes policy.yml: the repo's .yolont/ when we're in its checkout (commit it), else this project's settings folder. */
+async function riskMenu(address: GitAddress): Promise<void> {
+  note(
+    "Each PR gets a risk tier from what it changes: red/amber zones, always-high paths\n(CI, migrations…), Yolont's own config, size, and whether the author is trusted.\nThe comment then recommends how many humans should approve (low 0, medium 1, high 2).\nNo LLM call, no score change; your branch protection does the enforcing.",
+    "Risk policy",
+  );
+  const existing = resolveProjectFiles(address.host, address.projectPath).policy;
+  let current: Policy | null = null;
+  try {
+    current = loadPolicy(existing);
+  } catch (err) {
+    log.warn((err as Error).message);
+  }
+  const action = await ask(
+    select({
+      message: existing ? `Risk policy is on (${existing})` : "Risk policy is off",
+      options: [
+        { value: "set", label: existing ? "Change it" : "Turn on", hint: "trusted authors, always-high paths, approvals" },
+        ...(existing ? [{ value: "edit", label: "Edit in $EDITOR" }, { value: "off", label: "Turn off", hint: "deletes the file" }] : []),
+        { value: "back", label: "Back" },
+      ],
+    }),
+  );
+  if (action === "back") return;
+  if (action === "off") {
+    if (await ask(confirm({ message: `Delete ${existing}?`, initialValue: false }))) {
+      rmSync(existing!);
+      log.success("Risk policy off.");
+    }
+    return;
+  }
+
+  let raw: string;
+  if (action === "edit") {
+    raw = editInEditor(readFileSync(existing!, "utf8"), "policy.yml");
+  } else {
+    const mode = await ask<Policy["mode"]>(
+      select({
+        message: "What should the tier do?",
+        initialValue: current?.mode ?? "report",
+        options: [
+          { value: "report", label: "Report", hint: "show the tier and recommended approvals; the review is unchanged" },
+          { value: "steer", label: "Steer", hint: "also: low-risk PRs get a quick review (fewer categories, cheaper)" },
+        ],
+      }),
+    );
+    let quick = current?.quick.categories ?? ["security", "conventions"];
+    if (mode === "steer") {
+      const rubricPath = resolveProjectFiles(address.host, address.projectPath).rubric;
+      const names = loadRubric(rubricPath).categories.filter((c) => c.type === "llm" || c.type === "hybrid").map((c) => c.name);
+      quick = await ask(
+        multiselect({
+          message: "Quick review checks only these (none = no LLM call for low-risk PRs; the rest stay out of the score)",
+          options: names.map((n) => ({ value: n, label: n })),
+          initialValues: quick.filter((n) => names.includes(n)),
+          required: false,
+        }),
+      );
+    }
+    const host = bareHost(address.host);
+    const known = [...new Set(listAuthors(openDb()).filter((a) => bareHost(a.host) === host).map((a) => a.username))];
+    const picked = known.length
+      ? await ask(
+          autocompleteMultiselect({
+            message: "Trusted authors: only they can get the low tier (no human needed). Type to filter, Space to pick.",
+            options: known.map((u) => ({ value: u, label: u })),
+            initialValues: (current?.trusted_authors ?? []).filter((u) => known.includes(u)),
+            required: false,
+          }),
+        )
+      : [];
+    const others = (current?.trusted_authors ?? []).filter((u) => !known.includes(u));
+    const extra = await askLine(
+      text({ message: "More trusted authors (comma-separated, optional)", initialValue: others.join(", "), placeholder: "alice, bob" }),
+    );
+    const paths = await askLine(
+      text({
+        message: "Always-high paths (comma-separated globs)",
+        initialValue: (current?.always_high ?? DEFAULT_ALWAYS_HIGH).join(", "),
+      }),
+    );
+    const a = current?.approvals ?? { low: 0, medium: 1, high: 2 };
+    const appr = await askLine(
+      text({
+        message: "Recommended human approvals for low, medium, high",
+        initialValue: `${a.low}, ${a.medium}, ${a.high}`,
+        validate: (v) => (/^\s*[0-5]\s*,\s*[0-5]\s*,\s*[0-5]\s*$/.test(v ?? "") ? undefined : "three numbers 0-5, e.g. 0, 1, 2"),
+      }),
+    );
+    const split = (v: string) => v.split(",").map((x) => x.trim()).filter(Boolean);
+    const [low, medium, high] = split(appr).map(Number) as [number, number, number];
+    raw = renderPolicyYaml({ mode, quick: { categories: quick }, trusted_authors: [...new Set([...(picked as string[]), ...split(extra)])], always_high: split(paths), approvals: { low, medium, high } });
+    if ((picked as string[]).length + split(extra).length === 0) log.warn("No trusted authors: every PR is at least medium (one human).");
+  }
+
+  try {
+    parsePolicy(raw);
+  } catch (err) {
+    if (err instanceof PolicyError) {
+      log.error(err.message);
+      return;
+    }
+    throw err;
+  }
+  const repoDir = repoYolontDir(address.projectPath);
+  const dir = existing ? dirname(existing) : (repoDir ?? resolveProjectFiles(address.host, address.projectPath).dir);
+  mkdirSync(dir, { recursive: true });
+  const out = join(dir, "policy.yml");
+  writeFileSync(out, raw);
+  log.success(repoDir && out.startsWith(repoDir) ? `Saved ${out}. Commit it so CI uses it too.` : `Saved ${out}. Commit it as .yolont/policy.yml (or sync the memory repo) so CI uses it too.`);
 }
 
 // ---- memory repos ----
@@ -1260,6 +1392,7 @@ async function weightsStep(host: string, path: string, change: boolean): Promise
     log.success(`Saved ${out}`);
   }
   await roundsStep(host, path);
+  await verifyStep(host, path);
 }
 
 /** CI re-review cap (rubric `rereview.max_rounds`): each push to a PR is a round. */
@@ -1282,6 +1415,26 @@ async function roundsStep(host: string, path: string): Promise<void> {
   if (n === cur.maxRounds) return;
   const out = saveWeights(host, path, cur.weights, undefined, n);
   log.success(`Saved ${out}. Commit it as .yolont/rubric.yml: the round limit only applies in CI.`);
+}
+
+async function verifyStep(host: string, path: string): Promise<void> {
+  const cur = currentWeights(host, path);
+  const v = await ask(
+    select({
+      message: "Check findings before they count? (a second LLM pass drops findings it can't confirm in the diff)",
+      initialValue: String(cur.verifyVoters),
+      options: [
+        { value: "0", label: "Off", hint: "every finding counts; no extra cost" },
+        { value: "1", label: "1 checker", hint: "+1 LLM call per review; style-only findings become nits (half penalty)" },
+        { value: "2", label: "2 checkers", hint: "+2 calls; a finding needs one checker to agree. Best with `verifyProfiles` (two different models)" },
+        ...(["0", "1", "2"].includes(String(cur.verifyVoters)) ? [] : [{ value: String(cur.verifyVoters), label: `${cur.verifyVoters} checkers (current)` }]),
+      ],
+    }),
+  );
+  const n = Number(v);
+  if (n === cur.verifyVoters) return;
+  const out = saveWeights(host, path, cur.weights, undefined, undefined, n);
+  log.success(`Saved ${out}. Commit it as .yolont/rubric.yml so CI checks findings too.`);
 }
 
 async function customWeights(start: Record<string, number>): Promise<Record<string, number>> {

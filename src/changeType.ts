@@ -90,6 +90,8 @@ const LIGHTER: Partial<Record<ChangeType, RegExp>> = {
   chore: /(^|\/)(package(-lock)?\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb|go\.(mod|sum)|Cargo\.(toml|lock)|requirements[^/]*\.txt|poetry\.lock|pyproject\.toml|Gemfile(\.lock)?|composer\.(json|lock)|\.npmrc|\.nvmrc|renovate\.json|\.github\/dependabot\.ya?ml)$/i,
   ci: /((^|\/)\.github\/workflows\/|(^|\/)\.gitlab-ci|(^|\/)\.circleci\/|(^|\/)Dockerfile|(^|\/)docker-compose|(^|\/)Jenkinsfile|(^|\/)Makefile$|(^|\/)\.dockerignore$)/i,
 };
+/** A CI / build file: a change to it can alter what the pipeline checks. */
+export const isCiFile = (f: string) => LIGHTER.ci!.test(f);
 export const fitsFiles = (type: ChangeType, files: string[]) => !LIGHTER[type] || (files.length > 0 && files.every((f) => LIGHTER[type]!.test(f)));
 
 /**

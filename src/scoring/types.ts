@@ -10,6 +10,10 @@ export interface Finding {
   origin?: "introduced" | "pre-existing";
   /** Re-review round this finding was first reported in. */
   firstRound?: number;
+  /** Set by verification (src/llm/verify.ts): a nit is penalised by `nit_penalty_factor`. */
+  tier?: "important" | "nit";
+  /** How the voters judged it. "disputed": a critical they rejected, kept anyway. */
+  verification?: { votes: number; agree: number; verdict: "real" | "nit" | "disputed" };
 }
 
 export interface SeverityPenalties {

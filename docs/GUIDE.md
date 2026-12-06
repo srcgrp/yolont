@@ -298,6 +298,7 @@ git address or an MR/PR URL.
     ✓ Scoring weights
     Memory repo · frontend · 2 to send
     Change type: Label
+    Risk policy: Off
     Remove saved…
     Exit
 ```
@@ -619,6 +620,124 @@ Set the cap in the wizard's **Scoring weights** step or the panel's **Scoring** 
 the saved `rubric.yml` as `.yolont/rubric.yml` (the limit only applies in CI). A build-broken
 run, an LLM error or a skipped run doesn't use up a round. Local `yolont review` is always a
 single full review.
+
+### Risk tiers
+
+How many humans should look at a PR? Yolont works it out from **what the PR changes**, not from
+who opened it or what the title says. Each PR gets a tier, and the comment recommends that many
+approvals:
+
+```
+**Risk:** 🔴 HIGH · recommend 2 human approvals · suggested depth deep
+  - red zone 'payments' (src/pay/retry.ts)
+  - diff 740 lines > 500
+```
+
+It's off until a policy file exists. Turn it on from the wizard (**Risk policy**) or write
+`.yolont/policy.yml` yourself:
+
+```yaml
+version: 1
+approvals: { low: 0, medium: 1, high: 2 }   # recommended humans per tier
+always_high: [".github/workflows/**", ".gitlab-ci.yml", "**/migrations/**"]
+trusted_authors: [alice, bob]               # only they can get the low tier
+automation_authors: ["dependabot[bot]"]     # bots: at least automation_tier
+automation_tier: medium
+mode: report                                # or steer: low-risk PRs get a quick review
+quick: { categories: [security, conventions] }
+```
+
+| Signal | Tier |
+|---|---|
+| A red zone touched, an `always_high` path, or any `.yolont/` file | high |
+| An amber zone, or a CI / build file (workflows, `.gitlab-ci.yml`, Dockerfile, Makefile…) | at least medium |
+| Diff over `max_lines` / over twice `max_lines` | one / two tiers up |
+| Author not in `trusted_authors` | low becomes medium |
+| Nothing above | low |
+
+- **Nothing lowers a tier.** Labels, titles, branch names and trusted authors can't. A PR that
+  edits `.yolont/` is always high, and a PR that touches `policy.yml` (edit, delete or move) is
+  judged by the default policy, not its own: nobody can trust themselves in, zero their own
+  approvals or skip their own review. Files left out of the review as generated still count.
+- **With no trusted authors, nothing is low**: every PR gets at least one human.
+- **Yolont only recommends.** Your branch protection or CODEOWNERS enforces.
+- **`mode: report`** (the default) only shows the tier. The review, the score and the gate don't
+  change.
+- **`mode: steer`** also sets the review depth (`depth_by_tier`: low → quick, medium → standard,
+  high → deep):
+
+  | Depth | What the LLM reviews |
+  |---|---|
+  | quick | only `quick.categories` (default `security`, `conventions`); `[]` = no LLM call at all |
+  | standard | the whole rubric, as today |
+  | deep | the whole rubric, plus [finding verification](#finding-verification) with at least `deep.voters` (default 2) checkers |
+
+  Categories a quick review leaves out are **not scored**, not scored 0: the weights of the rest
+  are rescaled, like a missing job. So a quick score isn't directly comparable with a full one,
+  and with `gate: true` the gate is decided on fewer categories. The comment says which
+  categories were left out. A `quick.categories` name the rubric doesn't have is logged and the
+  PR gets the full review.
+- **Re-reviews and quick rounds.** A quick round can't tell whether a skipped category's findings
+  were fixed, so they stay open and carry to the next round instead of being marked fixed.
+- **In CI** the tier is also an output: GitHub step outputs `risk-tier`, `review-depth`,
+  `required-approvals` (give the step `id: yolont` and read `steps.yolont.outputs.risk-tier`);
+  GitLab dotenv variables `YOLONT_RISK_TIER`, `YOLONT_REVIEW_DEPTH`, `YOLONT_REQUIRED_APPROVALS`
+  for later jobs (the template sets this up).
+- **Local reviews** show the tier before the LLM call, and a posted comment carries it.
+- CI reads `.yolont/policy.yml` from the PR's checkout, then the memory repo. A broken file is
+  logged and the review runs without tiers.
+
+### Finding verification
+
+Every finding lowers the score, so a false one costs the author points. With verification on,
+a second LLM pass (a **checker**) reads each finding against the diff and votes **real**,
+**not real** or **nit** (real, but only style, naming or cleanup). All findings go in one call
+per checker.
+
+```yaml
+# .yolont/rubric.yml
+verification:
+  enabled: true
+  voters: 1            # checkers, 1-5: each is one more LLM call with the whole diff
+  min_agree: 1         # real-or-nit votes a finding needs to count
+  nit_handling: collapse   # keep (inline, tagged) | collapse (folded) | drop
+  nit_penalty_factor: 0.5  # a nit costs half
+  nit_categories: [conventions]  # a minor finding here is a nit without asking
+  max_findings: 20     # checked, most severe first; the rest count unchecked
+  max_diff_bytes: 60000    # bigger diffs skip verification (everything counts)
+  use_jev: auto        # off = skip the Jev filter even with TYPESAFE_API_KEY
+```
+
+Or in the wizard: **Scoring weights → Check findings** (Off / 1 / 2 checkers). One-off:
+`YOLONT_VERIFY=1` (or `0`) in CI, `yolont review <url> --verify` / `--no-verify` locally.
+
+The comment says how many findings were dropped, folds nits into their own section, and marks a
+critical the checkers disputed. A local review lists each dropped finding with the checkers'
+reasons and saves them: the panel's review page shows them under "Rejected by verification", tags
+nits and disputed criticals, and the Findings page filters by tier. Rejected findings stay in your
+local database; they aren't shared through a memory repo.
+
+**It leans towards keeping findings**, because a dropped finding raises the score:
+
+- An error, a timeout or an unreadable answer counts as a "keep" vote. If no checker answers,
+  every finding counts and the comment says verification was unavailable.
+- A **critical** is never dropped, only marked *disputed*, and votes can't make it a nit.
+- Votes can still make a major a nit, which halves its penalty (or drops it with
+  `nit_handling: drop`, where nits voted away count towards the guard below).
+- The checker reads the diff, and the PR author wrote the diff. If the checkers reject more than
+  80% of 5+ findings (`max_drop_ratio`), that looks like a broken checker or a diff talking it
+  round, so everything is kept.
+- Findings on files that aren't in the diff are dropped first: the reviewer saw the same diff.
+- In re-reviews, a finding dropped this round isn't counted as *fixed*.
+
+Checkers with the same model think alike. Locally, give each checker its own model with
+`verifyProfiles: [opus, local-qwen]` in `config.yaml` (saved LLM profile names; each profile's
+key goes only to its own provider). In CI every checker uses the job's LLM key, with a different
+reviewer persona each.
+
+Cost: each checker sends the whole diff again, so 2 checkers is roughly 3× the input tokens of a
+plain review. Turn it on for repos with `gate: true`, or only for high-risk PRs via
+[risk tiers](#risk-tiers) in `steer` mode (`deep.voters` in `policy.yml`).
 
 ---
 
@@ -983,7 +1102,7 @@ Both are off until you configure them:
 | Memory repo clones | `~/.local/share/yolont/sources/<name>/` |
 | Team-shared, in a repo | `<repo>/.yolont/` |
 
-**Lookup order** for conventions, zones and the rubric (the first one found wins):
+**Lookup order** for conventions, zones, the rubric and `policy.yml` (the first one found wins):
 
 1. `<checkout>/.yolont/`, but only when you're inside a checkout whose `origin` is that project
 2. `~/.config/yolont/projects/<host>/<path>/`
@@ -1060,7 +1179,7 @@ Found a hole? Report it privately to the maintainers, not as a public issue.
 yolont                                    guided: set up what's missing, then the menu
 yolont --version                          print the installed version
 yolont setup [<address>] [--step forge|llm|conventions|zones|weights]
-yolont review <MR/PR URL> [--pipeline-id N] [--focus "..."]
+yolont review <MR/PR URL> [--pipeline-id N] [--focus "..."] [--verify|--no-verify]
 yolont sync-replies <MR/PR URL>
 yolont distill [--author <user>] [--project <id>] [--host h]
 yolont backfill <project-id | group/project> [--host h] [--max-mrs 1000] [--with-llm] [--zones]
@@ -1107,10 +1226,12 @@ alias (`git@work:team/memory.git`), but it can't change a real https host.
 | `YOLONT_MEMORY_TOKEN` | CI | read-only token for a private memory repo (GitHub secret; optional on GitLab, which uses the job token) |
 | `YOLONT_MEMORY_DIR` | CI | the cloned memory repo folder, set by the templates ([memory in CI](#memory-repos-in-ci)) |
 | `YOLONT_MEMORY_RECORDS` | CI | `0` = memory repo files only, no corrections or insights |
+| `YOLONT_VERIFY` | both | `1` / `0` = turn [finding verification](#finding-verification) on or off whatever the rubric says |
 | `YOLONT_FORCE_REREVIEW` | CI | `1` = review even past the round cap or on the same commit ([rounds](#re-review-and-rounds)) |
 | `YOLONT_IMAGE` | GitLab CI | image to run (pin a tag) |
 | `YOLONT_GIT_DEPTH` | GitLab CI | fallback fetch depth (default 50) |
-| `RUBRIC_PATH`, `CONVENTIONS_PATH`, `ZONES_PATH`, `ZONES_GRAPH_PATH` | CI | override the `.yolont/` paths |
+| `RUBRIC_PATH`, `CONVENTIONS_PATH`, `ZONES_PATH`, `ZONES_GRAPH_PATH`, `POLICY_PATH` | CI | override the `.yolont/` paths |
+| `YOLONT_OUTPUT_FILE` | GitLab CI | dotenv file for the [risk tier](#risk-tiers) variables (the template sets it) |
 | `GITLAB_API_TOKEN` | GitLab CI | project or group token, `api` scope |
 | `GITHUB_TOKEN` / `GH_TOKEN` | GitHub | job token or PAT |
 | `MINIO_ENDPOINT`, `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY`, `MINIO_BUCKET` | CI | cache author history (otherwise rebuilt from past comments) |

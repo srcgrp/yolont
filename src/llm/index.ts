@@ -8,7 +8,8 @@ import type { LlmReviewResponse } from "./schema.js";
 export * from "./provider.js";
 export * from "./schema.js";
 export { sanitizeReviewText, sanitizeReviewResponse } from "./sanitizeTone.js";
-export { filterNoiseWithJev, jevEnabled, type JevEnv } from "./jevValidate.js";
+export { filterNoiseWithJev, groundFindings, jevEnabled, type JevEnv } from "./jevValidate.js";
+export { resolveVerification, verifyFindings, type VerifyResult } from "./verify.js";
 
 export interface LlmEnv {
   ANTHROPIC_API_KEY?: string;

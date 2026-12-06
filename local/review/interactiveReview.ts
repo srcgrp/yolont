@@ -9,17 +9,20 @@ import { scanDiffForSecrets } from "../../src/checks/secrets.js";
 import { runDeterministicChecks } from "../../src/checks/runner.js";
 import { getMrDiff, resolveDiffPosition, truncateDiff, type DiffResult } from "../../src/git.js";
 import { changeLabel, PR_SCORE_LABEL, type ForgeClient, type ProjectRef } from "../../src/forge/types.js";
-import { createLlmProvider, filterNoiseWithJev, jevEnabled, LlmParseError, withRetry, type ReviewCategorySpec } from "../../src/llm/index.js";
+import { createLlmProvider, createProviderFromProfile, filterNoiseWithJev, jevEnabled, LlmParseError, resolveVerification, verifyFindings, withRetry, type LLMProvider, type ReviewCategorySpec, type VerifyResult } from "../../src/llm/index.js";
+import { getSecret } from "../config/secrets.js";
 import { loadRubric } from "../../src/rubric/loader.js";
 import { computeFinalScore, volumeFactor } from "../../src/scoring/engine.js";
 import { DEFAULT_CATEGORY_DESCRIPTIONS, resolveCategory, type LlmOutcome } from "../../src/scoring/resolve.js";
 import type { ScoredCategory } from "../../src/scoring/types.js";
-import { keepKnownVerdicts, type ZoneReport } from "../../src/zones/zones.js";
+import type { RenderInput } from "../../src/comment/render.js";
+import { assessRisk, deepVoters, loadPolicy, narrowForDepth, type Policy, type RiskAssessment } from "../../src/risk.js";
+import { keepKnownVerdicts, matchZones, type ZoneReport } from "../../src/zones/zones.js";
 import { isCheckoutOf, listConventionFiles, resolveProjectFiles } from "../conventions/resolve.js";
 import { loadConfig } from "../config/config.js";
 import { openDb } from "../db/client.js";
 import { sourceFor, syncSource } from "../sync/source.js";
-import { insertCorrection, insertFindingDiscussion, upsertMergeRequest, upsertProject, upsertScore, upsertZoneHits } from "../db/repo.js";
+import { insertCorrection, insertFindingDiscussion, upsertMergeRequest, upsertProject, upsertScore, upsertZoneHits, type RejectedFinding } from "../db/repo.js";
 import { buildAuthorHistorySummary, zoneReportFor } from "../memory/context.js";
 import { computeAuthorTrend } from "../memory/trend.js";
 import { DEFAULT_CONVENTIONS_PATH } from "../paths.js";
@@ -33,6 +36,8 @@ export interface ReviewOptions {
   rubricPath?: string;
   conventionsPath?: string;
   reviewerFocus?: string;
+  /** Finding verification: true/false overrides the rubric (CLI --verify / --no-verify). */
+  verify?: boolean;
 }
 
 export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
@@ -87,6 +92,11 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
   let diffOmittedFiles: string[];
   let sizeFactor: number;
   let zoneReport: ZoneReport | undefined;
+  let risk: RiskAssessment | undefined;
+  let policy: Policy | null = null;
+  let verifySummary: RenderInput["verification"];
+  let rejected: RejectedFinding[] = [];
+  let nitFactor = 1;
   // off | label (named by the review call) | steer (settled first, then type-specific checks)
   const typeMode = parseChangeTypeMode(loadConfig().changeType);
   let changeType: { type: ChangeType; reason: string } | null = null;
@@ -107,6 +117,10 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
     diffOmittedFiles = cached.omittedFiles ?? [];
     sizeFactor = cached.volumeFactor ?? 1;
     zoneReport = cached.zoneReport;
+    risk = cached.risk;
+    verifySummary = cached.verification;
+    rejected = cached.rejected ?? [];
+    if (risk) printRisk(risk);
     changeType = cached.changeType ?? null;
   } else {
     let reviewerFocus = opts.reviewerFocus;
@@ -131,6 +145,14 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
 
     zoneReport = zoneReportFor(db, dbProjectId, projectFiles, diff.files, (level, msg) => (level === "warn" ? log.warn(msg) : log.info(pc.dim(msg))));
     if (zoneReport) log.info(`Zones: ${zoneReport.hits.length} of ${zoneReport.zones.length} touched`);
+    try {
+      policy = loadPolicy(projectFiles.policy);
+      const zoneHits = [...(zoneReport?.hits ?? []), ...(zoneReport && diff.omittedFiles.length ? matchZones(zoneReport.zones, diff.omittedFiles) : [])];
+      risk = assessRisk(policy, diff.text, { files: [...diff.files, ...diff.omittedFiles], lines: diff.stats.added + diff.stats.deleted, maxLines: rubric.max_lines, zoneHits, author: mr.authorUsername }) ?? undefined;
+      if (risk) printRisk(risk);
+    } catch (err) {
+      log.warn(`${(err as Error).message}\nReviewing without risk tiers.`);
+    }
 
     s.start("Scanning for secrets");
     const secretsResult = await scanDiffForSecrets(diff.text);
@@ -187,13 +209,21 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
       testReportSummary,
     });
 
-    const llmCategories = rubric.categories.filter((c) => c.type === "llm" || c.type === "hybrid");
+    let llmCategories = rubric.categories.filter((c) => c.type === "llm" || c.type === "hybrid");
+    let notRequested: Set<string> | undefined;
+    try {
+      ({ categories: llmCategories, notRequested } = narrowForDepth(policy, risk, llmCategories));
+      if (notRequested) log.info(`Quick review: ${llmCategories.map((c) => c.name).join(", ") || "no LLM call"} ${pc.dim(`(not reviewed: ${[...notRequested].join(", ")})`)}`);
+    } catch (err) {
+      log.warn((err as Error).message);
+      if (risk) risk.mode = "report";
+    }
     let llmOutcome: LlmOutcome;
 
     if (secretsBlocked) {
       llmOutcome = { status: "skipped", reason: "secrets check" };
     } else if (llmCategories.length === 0) {
-      llmOutcome = { status: "ok", categories: new Map() };
+      llmOutcome = { status: "ok", categories: new Map(), ...(notRequested ? { notRequested } : {}) };
     } else {
       s.start("Running LLM review");
       try {
@@ -225,16 +255,40 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
         s.stop("LLM review complete");
         if (reviewerFocus) log.info(`Focus check: ${response.focus_notes ?? pc.dim("(model returned no focus notes)")}`);
 
-        const findingCountBefore = response.categories.reduce((n, c) => n + c.findings.length, 0);
-        if (jevEnabled(process.env)) {
+        let reviewed = response.categories;
+        const verification = resolveVerification(rubric.verification, opts.verify === undefined ? process.env.YOLONT_VERIFY : opts.verify ? "1" : "0", deepVoters(policy, risk));
+        if (verification.enabled) {
+          nitFactor = verification.nit_penalty_factor;
+          s.start(`Verifying findings (${verification.voters} voter(s))`);
+          const voter = (i: number): LLMProvider => {
+            const config = loadConfig();
+            const profile = config.llmProfiles.find((p) => p.name === config.verifyProfiles?.[i]);
+            // A saved key goes only to its own profile's provider.
+            return profile ? createProviderFromProfile(profile, getSecret(`llm:${profile.name}`)) : provider;
+          };
+          const verified: VerifyResult = await verifyFindings(reviewed, diff.text, verification, (p, i) => withRetry(() => voter(i).complete(p), { attempts: 2 }), { memory: authorHistorySummary, focus: reviewerFocus });
+          const total = reviewed.reduce((n, c) => n + c.findings.length, 0);
+          s.stop(verified.unavailable ? pc.yellow(`Verification unavailable (${verified.unavailable}): all findings kept`) : `Verification: ${total - verified.rejected.length} of ${total} findings kept`);
+          for (const r of verified.rejected) {
+            const loc = r.finding.file ? ` ${r.finding.file}${r.finding.line ? `:${r.finding.line}` : ""}` : "";
+            log.warn(pc.dim(`${pc.strikethrough(`[verify-dropped] [${r.category}] [${r.finding.severity}]${loc} ${stripStrayTags(r.finding.issue)}`)}${r.reasons.length ? `\n  ${r.reasons.join(" · ")}` : ""}`));
+          }
+          reviewed = verified.categories;
+          rejected = verified.rejected.map(({ category, finding: f, reasons }) => ({ category, severity: f.severity, file: f.file, line: f.line, issue: f.issue, reasons }));
+          verifySummary = { dropped: verified.rejected.length, unavailable: verified.unavailable, nitHandling: verification.nit_handling, nitFactor };
+        }
+
+        const findingCountBefore = reviewed.reduce((n, c) => n + c.findings.length, 0);
+        const useJev = jevEnabled(process.env) && verification.use_jev !== "off";
+        if (useJev) {
           s.start("Cross-checking findings with Jev");
         }
-        const filteredCategories = await filterNoiseWithJev(response.categories, diff.text, process.env, authorHistorySummary, reviewerFocus);
-        if (jevEnabled(process.env)) {
+        const filteredCategories = useJev ? await filterNoiseWithJev(reviewed, diff.text, process.env, authorHistorySummary, reviewerFocus) : reviewed;
+        if (useJev) {
           const findingCountAfter = filteredCategories.reduce((n, c) => n + c.findings.length, 0);
           s.stop(`Jev cross-check complete (${findingCountBefore - findingCountAfter} of ${findingCountBefore} findings dropped as likely noise)`);
 
-          response.categories.forEach((c, ci) => {
+          reviewed.forEach((c, ci) => {
             const kept = filteredCategories[ci]?.findings ?? [];
             const dropped = c.findings.filter((f) => !kept.includes(f));
             for (const f of dropped) {
@@ -245,7 +299,7 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
         }
 
         const categoryMap = new Map(filteredCategories.map((c) => [c.category, { findings: c.findings, summary: c.summary }]));
-        llmOutcome = { status: "ok", categories: categoryMap };
+        llmOutcome = { status: "ok", categories: categoryMap, ...(notRequested ? { notRequested } : {}) };
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         llmOutcome = { status: "error", reason: message };
@@ -266,7 +320,7 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
 
     sizeFactor = volumeFactor(diff.stats, rubric.volume_scaling);
     const categoryResults = rubric.categories.map((category) =>
-      resolveCategory(category, detResults, llmOutcome, rubric.severity_penalties, sizeFactor),
+      resolveCategory(category, detResults, llmOutcome, rubric.severity_penalties, sizeFactor, 1, nitFactor),
     );
     ({ finalScore, pass, categories: scoredCategories } = computeFinalScore(categoryResults, rubric.threshold));
     diffTruncated = diff.truncated;
@@ -284,6 +338,9 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
       volumeFactor: sizeFactor,
       reviewerFocus,
       zoneReport,
+      risk,
+      verification: verifySummary,
+      rejected,
       changeType,
     });
   }
@@ -307,12 +364,13 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
     mergeRequestId: mrRow.id,
     scoredAt: new Date().toISOString(),
     finalScore,
-    categoryScores: Object.fromEntries(scoredCategories.map((c) => [c.name, c.score])),
+    categoryScores: Object.fromEntries(scoredCategories.filter((c) => c.available).map((c) => [c.name, c.score])),
     findings: scoredCategories.flatMap((c) => c.findings.map((f) => ({ ...f, category: c.name }))),
     source: "llm_live",
     volumeFactor: sizeFactor,
     base: scoredCategories,
     changeType: changeType?.type ?? null,
+    rejected,
     modelUsed: process.env.ANTHROPIC_MODEL ?? process.env.OPENCODE_ZEN_MODEL ?? process.env.OLLAMA_MODEL,
   });
   if (zoneReport) upsertZoneHits(db, mrRow.id, zoneReport);
@@ -454,6 +512,8 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
           topFindings: scoredCategories.flatMap((c) => c.findings.map((f) => f.issue)).slice(0, 5),
         },
         zones: zoneReport,
+        risk,
+        verification: verifySummary,
       }), ciState),
     );
     log.success(`Posted to ${client.host}.`);
@@ -624,4 +684,10 @@ function printZoneSummary(report: ZoneReport): void {
 function cancelled(db: ReturnType<typeof openDb>): void {
   outro("Review stopped.");
   db.close();
+}
+
+function printRisk(risk: RiskAssessment): void {
+  const color = { low: pc.green, medium: pc.yellow, high: pc.red }[risk.tier];
+  const humans = risk.requiredApprovals === 0 ? "no human approval needed" : `recommend ${risk.requiredApprovals} human approval(s)`;
+  log.info(`Risk: ${color(pc.bold(risk.tier.toUpperCase()))} · ${humans} · suggested depth ${risk.depth}${risk.reasons.map((r) => pc.dim(`\n  - ${r}`)).join("")}`);
 }

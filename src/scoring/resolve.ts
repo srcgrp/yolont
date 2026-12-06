@@ -11,7 +11,7 @@ export const DEFAULT_CATEGORY_DESCRIPTIONS: Record<string, string> = {
 export type LlmOutcome =
   | { status: "skipped"; reason: string }
   | { status: "error"; reason: string }
-  | { status: "ok"; categories: Map<string, { findings: Finding[]; summary: string }> };
+  | { status: "ok"; categories: Map<string, { findings: Finding[]; summary: string }>; notRequested?: Set<string> };
 
 export type DetPartialResult = { score: number; available: boolean; note?: string };
 
@@ -29,6 +29,7 @@ export function resolveCategory(
   severityPenalties: { minor: number; major: number; critical: number },
   volumeFactor = 1,
   preexistingFactor = 1,
+  nitFactor = 1,
 ): CategoryResult {
   if (category.type === "deterministic") {
     const det = detResults.get(category.name);
@@ -42,7 +43,7 @@ export function resolveCategory(
     };
   }
 
-  const llmComponent = resolveLlmComponent(category.name, llmOutcome, severityPenalties, volumeFactor, preexistingFactor);
+  const llmComponent = resolveLlmComponent(category.name, llmOutcome, severityPenalties, volumeFactor, preexistingFactor, nitFactor);
 
   if (category.type === "llm") {
     return {
@@ -106,6 +107,7 @@ function resolveLlmComponent(
   severityPenalties: { minor: number; major: number; critical: number },
   volumeFactor: number,
   preexistingFactor: number,
+  nitFactor: number,
 ): { available: boolean; score: number; findings: Finding[]; note?: string } {
   if (llmOutcome.status === "skipped") {
     return { available: false, score: 50, findings: [], note: `LLM skipped: ${llmOutcome.reason}` };
@@ -113,13 +115,17 @@ function resolveLlmComponent(
   if (llmOutcome.status === "error") {
     return { available: true, score: 0, findings: [], note: `LLM parse error: ${llmOutcome.reason}` };
   }
+  // Left out by a quick review (src/risk.ts): unscored, so the weights renormalise. Not 0.
+  if (llmOutcome.notRequested?.has(categoryName)) {
+    return { available: false, score: 50, findings: [], note: "not reviewed at this depth" };
+  }
   const found = llmOutcome.categories.get(categoryName);
   if (!found) {
     return { available: true, score: 0, findings: [], note: "LLM did not return this category" };
   }
   return {
     available: true,
-    score: scoreFromFindings(found.findings, severityPenalties, volumeFactor, preexistingFactor),
+    score: scoreFromFindings(found.findings, severityPenalties, volumeFactor, preexistingFactor, nitFactor),
     findings: found.findings,
     note: found.findings.length > 0 ? `${found.summary} (penalties ×${volumeFactor.toFixed(2)} for MR size)` : found.summary,
   };
