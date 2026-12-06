@@ -5,6 +5,11 @@ import { setSecret } from "../config/secrets.js";
 import { resolveProjectFiles } from "../conventions/resolve.js";
 import { saveConventions } from "../conventions/generate.js";
 import { skipZones } from "../zones/generate.js";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { userProjectDir } from "../paths.js";
+import { projectKey, sourceProjectDir } from "../sync/records.js";
+import { sourceDir } from "../sync/source.js";
 import { currentWeights, missingSteps, normalizeWeights, presetFits, saveWeights, WEIGHT_PRESETS } from "./state.js";
 
 describe("normalizeWeights", () => {
@@ -50,6 +55,21 @@ describe("missingSteps + saveWeights", () => {
     expect(resolveProjectFiles("github.com", "o/custom").rubric).toBe(out);
     expect(loadRubric(out).categories.find((c) => c.name === "security")?.weight).toBe(35);
     expect(currentWeights("github.com", "o/custom").fromRepo).toBe(false);
+  });
+
+  it("weights are personal: saved in your own folder (never the memory repo), and yours beat the team's file", () => {
+    saveConfig({ forges: [], llmProfiles: [], sources: [{ name: "team", url: "/tmp/none", host: "github.com", projects: ["github.com/o/shared"], autoSync: true }] });
+    const memo = sourceProjectDir(sourceDir("team"), projectKey("github.com", "o/shared"));
+    mkdirSync(memo, { recursive: true });
+    writeFileSync(join(memo, "rubric.yml"), readFileSync(currentWeights("github.com", "o/none").rubricPath, "utf8"));
+    expect(resolveProjectFiles("github.com", "o/shared").rubric).toBe(join(memo, "rubric.yml"));
+    const before = readFileSync(join(memo, "rubric.yml"), "utf8");
+    const out = saveWeights("github.com", "o/shared", WEIGHT_PRESETS.security!.weights)!;
+    expect(out).toBe(join(userProjectDir("github.com", "o/shared"), "rubric.yml"));
+    expect(readFileSync(join(memo, "rubric.yml"), "utf8")).toBe(before);
+    expect(resolveProjectFiles("github.com", "o/shared").rubric).toBe(out);
+    expect(currentWeights("github.com", "o/shared").fromRepo).toBe(false);
+    saveConfig({ forges: [], llmProfiles: [] });
   });
 
   it("saves the CI re-review round limit next to the weights", () => {

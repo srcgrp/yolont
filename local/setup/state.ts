@@ -206,8 +206,9 @@ export function saveWeights(host: string, path: string, weights: Record<string, 
     raw.verification = { ...raw.verification, enabled: verifyVoters > 0, voters, min_agree: Math.min(Number(raw.verification?.min_agree ?? 1), voters) };
   }
   RubricSchema.parse(raw); // must still sum to 100 etc. — never write a rubric the loader rejects
-  const out = join(projectSettingsDir(host, path), "rubric.yml");
-  mkdirSync(projectSettingsDir(host, path), { recursive: true });
+  // Always your own folder, never the team data repo: weights are personal and don't sync.
+  const out = join(userProjectDir(host, path), "rubric.yml");
+  mkdirSync(userProjectDir(host, path), { recursive: true });
   writeFileSync(out, `# Yolont rubric for ${host}/${path} — weights set by \`yolont setup\`. Copy to .yolont/rubric.yml in the repo to share it.\n${yaml.dump(raw)}`);
   writeSetupState(host, path, { weights: "custom" });
   return out;
@@ -223,6 +224,6 @@ export function currentWeights(host: string, path: string): { weights: Record<st
     verifyVoters: rubric.verification.enabled ? rubric.verification.voters : 0,
     rubricPath,
     // Not the built-in and not ours: it's the repo's committed .yolont/rubric.yml, which wins.
-    fromRepo: rubricPath !== DEFAULT_RUBRIC_PATH && !rubricPath.startsWith(projectSettingsDir(host, path)),
+    fromRepo: rubricPath !== DEFAULT_RUBRIC_PATH && !rubricPath.startsWith(projectSettingsDir(host, path)) && !rubricPath.startsWith(userProjectDir(host, path)),
   };
 }

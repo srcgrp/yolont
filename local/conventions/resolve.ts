@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { BUILTIN_CONVENTIONS_DIR, DEFAULT_CONVENTIONS_PATH, DEFAULT_RUBRIC_PATH } from "../paths.js";
+import { BUILTIN_CONVENTIONS_DIR, DEFAULT_CONVENTIONS_PATH, DEFAULT_RUBRIC_PATH, userProjectDir } from "../paths.js";
 import { projectSettingsDir } from "../sync/source.js";
 
 /** Built-in convention files to pick from when a project has none of its own. */
@@ -65,6 +65,7 @@ export interface ProjectFiles {
  * Per-project config, first hit wins: the project's own committed `.yolont/` (team-reviewed,
  * also what CI reads) > its team data repo when the project is shared there, else
  * the user's ~/.config/yolont/projects/<host>/<path>/ > built-in rubric.
+ * The rubric (weights, threshold) is personal: your own file beats the team data repo's.
  * conventions/zones are null when nothing exists — callers decide the fallback.
  */
 export function resolveProjectFiles(host: string, pathWithNamespace: string, cwd?: string): ProjectFiles {
@@ -77,7 +78,7 @@ export function resolveProjectFiles(host: string, pathWithNamespace: string, cwd
     zones: find("zones.yaml"),
     zonesGraph: find("zones.graph.json"),
     policy: find("policy.yml"),
-    rubric: find("rubric.yml") ?? DEFAULT_RUBRIC_PATH,
+    rubric: [repoYolontDir(pathWithNamespace, cwd), userProjectDir(host, pathWithNamespace), dir].filter((d): d is string => !!d).map((d) => join(d, "rubric.yml")).find((p) => existsSync(p)) ?? DEFAULT_RUBRIC_PATH,
   };
 }
 

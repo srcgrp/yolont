@@ -558,6 +558,11 @@ The wizard's **Scoring weights** step offers:
 The panel's **Scoring** tab does the same with sliders. It also replays your last 20 reviews
 with the new weights and shows which ones would flip between pass and fail *before* you save.
 
+Weights you set here are yours: they're saved in your own project folder
+(`~/.config/yolont/projects/<host>/<path>/rubric.yml`), never in a memory repo, and they beat a
+`rubric.yml` the memory repo already has. To give the whole team (and CI) the same weights, commit
+`.yolont/rubric.yml` to the project repo; that one always wins.
+
 ### The rubric file
 
 `.yolont/rubric.yml` (the built-in default is [`.pr-reviewer/rubric.yml`](../.pr-reviewer/rubric.yml)):
@@ -860,14 +865,14 @@ yolont sync
   `yolont sync --source frontend` (one repo).
 - **Squash-merged?** Fine. Yolont notices, rebuilds your branch on top of `main`, and carries
   on.
-- **No MRs wanted?** Wizard → **Memory repo → Sending: straight to main** (or `review: false` in
-  the repo's `yolont-source.yaml`). Every sync, and so every review with `autoSync`, then pushes
-  straight to `main`: teammates get it on their next sync, and a record you fix or delete later
-  syncs the same way. gitleaks still checks everything first. Members need push rights on `main`.
-  The mode is read from `main`, not your clone. The wizard pushes the switch to `main` at once,
-  and everyone switches on their next sync. If `main` is protected, the push is refused and the
-  switch waits in your merge request: allow Developers to push to `main` (GitLab: Settings →
-  Repository → Protected branches), or have a maintainer merge it.
+- **No MRs wanted?** Wizard → **Memory repo → Sending**. It's your own choice, saved in your
+  `config.yaml` (`sending: direct | review` on that repo) and never synced: you can push straight to
+  `main` while a teammate sends merge requests. Straight to main means every sync, and so every
+  review with `autoSync`, lands on `main` right away; a record you fix or delete later syncs the
+  same way, and gitleaks still checks everything first. You need push rights on `main`; if it's
+  protected, sync says so (GitLab: Settings → Repository → Protected branches).
+  Members who haven't chosen follow the team's default: `review:` in the repo's
+  `yolont-source.yaml` on `main` (merge requests unless it says `false`).
 - **The MR** opens automatically if you've saved a token for that host. Otherwise sync prints a
   link to open it yourself.
 

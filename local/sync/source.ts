@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir, userInfo } from "node:os";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { userInfo } from "node:os";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import yaml from "js-yaml";
@@ -22,7 +22,8 @@ export const MANIFEST = "yolont-source.yaml";
 /** A memory repo started before the rename keeps its ethos-source.yaml (read and updated in place). */
 const manifestFile = (dir: string) => (!existsSync(join(dir, MANIFEST)) && existsSync(join(dir, "ethos-source.yaml")) ? join(dir, "ethos-source.yaml") : join(dir, MANIFEST));
 /** Shared per-project files a source can carry (setup.yaml stays personal, in the user dir). */
-export const SHARED_FILES = ["conventions.md", "zones.yaml", "zones.graph.json", "rubric.yml", "policy.yml"] as const;
+// Not rubric.yml: weights are personal (a team can still commit one to the repo's .yolont/).
+export const SHARED_FILES = ["conventions.md", "zones.yaml", "zones.graph.json", "policy.yml"] as const;
 
 // review (default on): members push to their own branch and open an MR; only `main` is read.
 const Manifest = z.object({ projects: z.array(z.string()).default([]), review: z.boolean().default(true) });
@@ -42,7 +43,9 @@ export function git(dir: string, args: string[], timeoutMs = 60_000): Promise<st
   return new Promise((resolve, reject) => {
     execFile("git", ["-C", dir, ...args], { env, timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
       if (!err) return resolve(stdout);
-      const why = (stderr || err.message).trim().split("\n").filter(Boolean).at(-1) ?? "git failed";
+      const lines = (stderr || err.message).trim().split("\n").filter(Boolean);
+      // The host's reason ("remote: GitLab: … protected branches") beats git's closing "failed to push some refs".
+      const why = lines.find((l) => /^remote:.*(protected|not allowed|denied|declined)/i.test(l)) ?? lines.at(-1) ?? "git failed";
       reject(new GitError((err as { killed?: boolean }).killed ? `timed out (git ${args[0]})` : why));
     });
   });
@@ -83,44 +86,21 @@ export function setReviewMode(dir: string, review: boolean): void {
   writeFileSync(file, `# Yolont memory repo: the projects using it. review: true = members send changes as merge requests.\n${yaml.dump({ ...current, review })}`);
 }
 
-/** How the team sends right now (main's manifest), next to what your clone says. They differ while a switch waits in your merge request. */
-export async function sendingMode(name: string): Promise<{ team: boolean; local: boolean }> {
-  const dir = sourceDir(name);
-  return { team: await teamReviewMode(dir, await mainBranch(dir)), local: reviewMode(dir) };
+/** How you send: your own choice in config.yaml, else the team's default from main. */
+async function effectiveReview(source: SourceConfig, dir: string, main: string): Promise<boolean> {
+  return source.sending ? source.sending === "review" : teamReviewMode(dir, main);
 }
 
-/**
- * Switches the team's sending mode now: commits only the manifest change on top of main (in a
- * throwaway worktree, so your branch and unsent records are untouched) and pushes it. The host's
- * branch protection decides, not this file: a protected main rejects the push and the change
- * goes through your merge request instead ("review" in the result).
- */
-export function switchSendingMode(db: DatabaseSync, source: SourceConfig, review: boolean, opts: { requestReview?: RequestReview } = {}): Promise<{ pushed: boolean; why?: string; sync: SyncResult }> {
-  return queued(source.name, async () => {
-    const dir = sourceDir(source.name);
-    const main = await mainBranch(dir);
-    await git(dir, ["fetch", "--quiet", "--prune"], 120_000);
-    const tmp = mkdtempSync(join(tmpdir(), "yolont-mode-"));
-    const wt = join(tmp, "wt");
-    let pushed = false;
-    let why: string | undefined;
-    try {
-      await git(dir, ["worktree", "add", "--quiet", "--detach", wt, `origin/${main}`]);
-      setReviewMode(wt, review);
-      if (await commit(wt, `yolont: send ${review ? "through merge requests" : "straight to main"}`)) {
-        await git(wt, ["push", "--quiet", "origin", `HEAD:refs/heads/${main}`], 120_000);
-        await git(dir, ["fetch", "--quiet", "origin", main], 120_000);
-      }
-      pushed = true;
-    } catch (err) {
-      why = (err as Error).message;
-    } finally {
-      await git(dir, ["worktree", "remove", "--force", wt]).catch(() => {});
-      rmSync(tmp, { recursive: true, force: true });
-    }
-    setReviewMode(dir, review); // rejected: your next sync carries it in your merge request
-    return { pushed, why, sync: await syncNow(db, source, opts.requestReview ?? requestReview) };
-  });
+/** For the wizard: your choice (null = the team's default) and that default. No network. */
+export async function sendingMode(source: SourceConfig): Promise<{ mine: "review" | "direct" | null; team: boolean }> {
+  const dir = sourceDir(source.name);
+  return { mine: source.sending ?? null, team: await teamReviewMode(dir, await mainBranch(dir)) };
+}
+
+/** Saves your own sending mode for a repo (null = follow the team). Local only. */
+export function setSending(name: string, sending: "review" | "direct" | null): void {
+  const config = loadConfig();
+  saveConfig({ ...config, sources: (config.sources ?? []).map((s) => (s.name !== name ? s : sending ? { ...s, sending } : (({ sending: _, ...rest }) => rest)(s))) });
 }
 
 function writeManifest(dir: string, projects: Set<ProjectKey>): void {
@@ -357,9 +337,9 @@ async function mainBranch(dir: string): Promise<string> {
  * Puts the clone where this mode works: review mode on your branch `yolont/<member>` (made from the
  * current HEAD, so nothing unsent is lost), always tracking main, so pulls rebase onto main.
  */
-async function prepareBranch(dir: string, member: string): Promise<{ review: boolean; main: string; branch: string }> {
+async function prepareBranch(dir: string, member: string, source: SourceConfig): Promise<{ review: boolean; main: string; branch: string }> {
   const main = await mainBranch(dir);
-  const review = await teamReviewMode(dir, main);
+  const review = await effectiveReview(source, dir, main);
   const branch = memberBranch(member);
   if (review && (await git(dir, ["rev-parse", "--abbrev-ref", "HEAD"])).trim() !== branch) {
     const exists = await git(dir, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]).then(() => true, () => false);
@@ -470,7 +450,7 @@ async function checkNow(db: DatabaseSync, source: SourceConfig, timeoutMs: numbe
   const dir = sourceDir(source.name);
   try {
     await git(dir, ["fetch", "--quiet", "--prune"], timeoutMs);
-    const { review, branch } = await prepareBranch(dir, member());
+    const { review, branch } = await prepareBranch(dir, member(), source);
     const incoming = await count(dir, "HEAD..@{u}");
     return { name: source.name, incoming, outgoing: await pendingNow(db, source, review, branch), waiting: review ? (await waitingFiles(dir)).length : 0 };
   } catch (err) {
@@ -495,14 +475,18 @@ async function pendingNow(db: DatabaseSync, source: SourceConfig, review: boolea
 export async function waitingForMerge(source: SourceConfig): Promise<number> {
   const dir = sourceDir(source.name);
   const onBranch = (await git(dir, ["rev-parse", "--abbrev-ref", "HEAD"]).catch(() => "")).trim() === memberBranch(member());
-  return onBranch ? (await waitingFiles(dir)).length : 0;
+  // Direct push: nothing waits, even while the clone still sits on your old review branch.
+  return onBranch && (await effectiveReview(source, dir, await mainBranch(dir))) ? (await waitingFiles(dir)).length : 0;
 }
 
 /** What's waiting to be sent, without touching the network or the branch (for the menu and panel). */
 export async function pendingToSend(db: DatabaseSync, source: SourceConfig): Promise<number> {
+  const dir = sourceDir(source.name);
   const branch = memberBranch(member());
-  const onBranch = (await git(sourceDir(source.name), ["rev-parse", "--abbrev-ref", "HEAD"]).catch(() => "")).trim() === branch;
-  return pendingNow(db, source, onBranch, branch);
+  const onBranch = (await git(dir, ["rev-parse", "--abbrev-ref", "HEAD"]).catch(() => "")).trim() === branch;
+  // The team's mode, not the branch: after a switch to direct push the clone stays on your old
+  // review branch, and counting against its remote copy shows sent work as unsent.
+  return pendingNow(db, source, onBranch && (await effectiveReview(source, dir, await mainBranch(dir))), branch);
 }
 
 async function pullRebase(dir: string): Promise<void> {
@@ -553,7 +537,7 @@ async function pullOrRebuild(dir: string, member: string, main: string): Promise
 export function pullSource(db: DatabaseSync, source: SourceConfig): Promise<ImportResult> {
   return queued(source.name, async () => {
     const dir = sourceDir(source.name);
-    const { review, main } = await prepareBranch(dir, member());
+    const { review, main } = await prepareBranch(dir, member(), source);
     if (review) await pullOrRebuild(dir, member(), main);
     else await pullRebase(dir);
     return importRecords(db, scopes(source).importScope, true);
@@ -578,7 +562,7 @@ export function syncSource(db: DatabaseSync, source: SourceConfig, opts: { reque
 
 async function syncNow(db: DatabaseSync, source: SourceConfig, openReview: RequestReview, rebuilt = false): Promise<SyncResult> {
   const dir = sourceDir(source.name);
-  const { review, main, branch } = await prepareBranch(dir, member());
+  const { review, main, branch } = await prepareBranch(dir, member(), source);
   const { exportScope, importScope } = scopes(source);
   const { written, deleted } = exportRecords(db, exportScope);
   await git(dir, ["add", "-A"]);
@@ -604,7 +588,16 @@ async function syncNow(db: DatabaseSync, source: SourceConfig, openReview: Reque
   if (review) {
     // Rebuilt from main: export, scan and commit again on top of it (once).
     if ((await pullOrRebuild(dir, exportScope.member, main)) && !rebuilt) return syncNow(db, source, openReview, true);
-  } else await pullRebase(dir);
+  } else {
+    await pullRebase(dir);
+    // A sync never changes the team's default: an old commit of yours replayed by the rebase
+    // (e.g. from review mode) must not flip main's `review:`. Keep what main says.
+    const team = await teamReviewMode(dir, main);
+    if (reviewMode(dir) !== team) {
+      setReviewMode(dir, team);
+      await commit(dir, "yolont: keep the team's sending mode");
+    }
+  }
   const imported = importRecords(db, importScope, true);
   const result: SyncResult = { ...imported, sent: written.length, deletedShared: deleted.length };
   if (review) {
@@ -621,7 +614,7 @@ async function syncNow(db: DatabaseSync, source: SourceConfig, openReview: Reque
   } catch {
     await pullRebase(dir);
     await push().catch((err: Error) => {
-      throw new GitError(/protect/i.test(err.message) ? `${main} is protected: set \`review: true\` in ${MANIFEST} (via a merge request) so members send merge requests. (${err.message})` : err.message);
+      throw new GitError(/protect/i.test(err.message) ? `${main} is protected, so you can't push to it: in the wizard, Memory repo → Sending → Through merge requests (or ask for push rights). (${err.message})` : err.message);
     });
   }
   return result;

@@ -15,6 +15,7 @@ import {
   displayUrl,
   getSource,
   memberBranch,
+  pendingToSend,
   projectOwners,
   projectSettingsDir,
   pullSource,
@@ -22,13 +23,14 @@ import {
   removeSource,
   reviewMode,
   setReviewMode,
-  switchSendingMode,
+  setSending,
   shareProject,
   sourceDir,
   sourceFor,
   stopUsing,
   syncAll,
   syncSource,
+  waitingForMerge,
   type RequestReview,
 } from "./source.js";
 
@@ -341,31 +343,46 @@ describe("switching a memory repo to straight to main", () => {
     expect(run(teammate(repo), "grep", "-l", "third")).toMatch(/records\//);
   });
 
-  it("the wizard's switch lands on main at once when the host allows it; a protected main keeps it in the merge request", async () => {
+  it("sending mode is personal: you push straight to main while the team's default stays merge requests", async () => {
     const open = bareRepo("open");
     await addSource("open", open, undefined, HOST);
     await shareProject("open", HOST, "g/open");
     review(db, "first", "g/open", 8);
-    await syncSource(db, getSource("open"), host);
+    expect((await syncSource(db, getSource("open"), host)).review).toBeDefined(); // team default: merge requests
     merge(open);
-    const r = await switchSendingMode(db, getSource("open"), false, host);
-    expect(r.pushed).toBe(true);
-    expect(run(open, "show", "main:yolont-source.yaml")).toMatch(/review: false/);
+    setSending("open", "direct");
     review(db, "next", "g/open", 8);
-    expect((await syncSource(db, getSource("open"), host)).review).toBeUndefined();
+    const r = await syncSource(db, getSource("open"), host);
+    expect(r.review).toBeUndefined();
+    expect(run(teammate(open), "grep", "-l", "next")).toMatch(/records\//);
+    expect(run(open, "show", "main:yolont-source.yaml")).toMatch(/review: true/); // others still default to merge requests
+    // An old local commit flipping the manifest, replayed by the rebase, doesn't change the team's default.
+    const od = sourceDir("open");
+    setReviewMode(od, false);
+    run(od, "commit", "--quiet", "-am", "stale commit");
+    review(db, "later", "g/open", 8);
+    await syncSource(db, getSource("open"), host);
+    expect(run(open, "show", "main:yolont-source.yaml")).toMatch(/review: true/);
+    // Everything's sent: nothing counts as to send or waiting, though the clone sits on the old review branch.
+    expect(run(od, "rev-parse", "--abbrev-ref", "HEAD").trim()).toBe(memberBranch(loadConfig().member!.id));
+    expect([await pendingToSend(db, getSource("open")), await waitingForMerge(getSource("open"))]).toEqual([0, 0]);
+    // Back to the team's default: merge requests again.
+    setSending("open", null);
+    expect(getSource("open").sending).toBeUndefined();
+    review(db, "again", "g/open", 8);
+    expect((await syncSource(db, getSource("open"), host)).review).toBeDefined();
 
+    // A protected main refuses your direct push, and says how to fix it.
     const locked = bareRepo("locked");
     await addSource("locked", locked, undefined, HOST);
     await shareProject("locked", HOST, "g/locked");
     review(db, "first", "g/locked", 9);
     await syncSource(db, getSource("locked"), host);
     merge(locked);
-    writeFileSync(join(locked, "hooks", "update"), '#!/bin/sh\n[ "$1" = refs/heads/main ] && { echo "protected branch" >&2; exit 1; }\nexit 0\n');
+    writeFileSync(join(locked, "hooks", "update"), '#!/bin/sh\n[ "$1" = refs/heads/main ] && { echo "GitLab: You are not allowed to push code to protected branches on this project." >&2; exit 1; }\nexit 0\n');
     chmodSync(join(locked, "hooks", "update"), 0o755);
-    const before = run(locked, "rev-parse", "main");
-    const l = await switchSendingMode(db, getSource("locked"), false, host);
-    expect(l).toMatchObject({ pushed: false, why: expect.stringMatching(/failed to push|protected|rejected/) });
-    expect(l.sync.review).toBeDefined();
-    expect(run(locked, "rev-parse", "main")).toBe(before);
+    setSending("locked", "direct");
+    review(db, "blocked", "g/locked", 9);
+    await expect(syncSource(db, getSource("locked"), host)).rejects.toThrow(/Through merge requests/);
   });
 });

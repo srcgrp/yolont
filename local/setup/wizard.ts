@@ -38,7 +38,7 @@ import { scanDiffForSecrets } from "../../src/checks/secrets.js";
 import { DEFAULT_RUBRIC_PATH, bareHost } from "../paths.js";
 import { runInteractiveReview } from "../review/interactiveReview.js";
 import { openDb } from "../db/client.js";
-import { addSource, checkSource, displayUrl, getSource, isKeptLocal, keepLocal, pendingToSend, removeSource, sendingMode, switchSendingMode, sourceDir, waitingForMerge, pullSource, shareProject, sourceFor, sourcesForHost, stopUsing, syncSource, type SourceStatus, type SyncResult } from "../sync/source.js";
+import { addSource, checkSource, displayUrl, getSource, isKeptLocal, keepLocal, pendingToSend, removeSource, sendingMode, setSending, sourceDir, waitingForMerge, pullSource, shareProject, sourceFor, sourcesForHost, stopUsing, syncSource, type SourceStatus, type SyncResult } from "../sync/source.js";
 import type { ImportResult } from "../sync/records.js";
 import type { SourceConfig } from "../config/config.js";
 import { agentSetups, onPath } from "./agents.js";
@@ -801,15 +801,15 @@ async function teamMenu(address: GitAddress): Promise<void> {
     if (chosen) await offerSync(chosen, false);
     return;
   }
-  const mode = await sendingMode(source.name).catch(() => null);
+  const mode = await sendingMode(source).catch(() => null);
+  const sendsVia = (review: boolean) => (review ? "through merge requests" : "straight to main");
+  const mine = mode?.mine ? mode.mine === "review" : mode?.team;
   const choice = await ask<string>(
     select({
       message: `Memory repo ${source.name}`,
       options: [
         { value: "sync", label: "Sync now" },
-        mode?.team === false
-          ? { value: "mode", label: "Sending: straight to main", hint: "switch the team to merge requests" }
-          : { value: "mode", label: "Sending: through merge requests", hint: mode && !mode.local ? "your switch to straight to main waits in your merge request" : "switch the team to straight to main" },
+        { value: "mode", label: `Sending: ${sendsVia(mine ?? true)}`, hint: mode?.mine ? "your choice, on this machine only" : "the team's default" },
         { value: "switch", label: "Switch to another memory repo (or none)" },
         { value: "back", label: "Back" },
       ],
@@ -823,34 +823,23 @@ async function teamMenu(address: GitAddress): Promise<void> {
   }
 }
 
-/**
- * Team-wide: main's manifest says how members send. Straight to main = every review is shared on
- * the next sync (after each review with autoSync); fix or delete a record later and that syncs too.
- */
-async function sendingMenu(source: SourceConfig, review: boolean): Promise<void> {
-  note(
-    review
-      ? `Every member's reviews, corrections and memory go straight to main on each sync (after every review when auto sync is on),\nso teammates get them on their next sync. Nothing waits for a merge; a record you change or delete later syncs the same way.\ngitleaks still checks everything before it's sent. Members need push rights on main (GitLab: Settings → Repository →\nProtected branches → allow Developers to push, or unprotect it).`
-      : `Every member's changes wait in a merge request until a maintainer merges them into main.\nSlower, but someone checks what's shared. Protect main so pushes go through merge requests.`,
-    review ? "Send straight to main" : "Send through merge requests",
+/** Your own sending mode for this memory repo (config.yaml, never synced); each member picks theirs. */
+async function sendingMenu(source: SourceConfig, team: boolean): Promise<void> {
+  const choice = await ask<"direct" | "review" | "team">(
+    select({
+      message: `How should your changes reach ${source.name}?`,
+      initialValue: source.sending ?? "team",
+      options: [
+        { value: "direct", label: "Straight to main", hint: "teammates get each review on their next sync; needs push rights on main" },
+        { value: "review", label: "Through merge requests", hint: "your changes wait until a maintainer merges them" },
+        { value: "team", label: `The team's default (${team ? "merge requests" : "straight to main"})`, hint: "review: in the repo's yolont-source.yaml" },
+      ],
+    }),
   );
-  if (!(await ask<boolean>(confirm({ message: review ? "Switch the team to straight to main?" : "Switch the team to merge requests?", initialValue: true })))) return;
-  const s = spinner();
-  s.start("Switching");
-  const db = openDb();
-  try {
-    const r = await switchSendingMode(db, source, !review);
-    if (r.pushed) s.stop(`${source.name}: the team now sends ${review ? "straight to main" : "through merge requests"}; everyone switches on their next sync.`);
-    else {
-      s.stop(`${source.name}: main didn't take the switch (${r.why}).`);
-      log.warn(`It waits in your merge request${r.sync.review?.url ? `: ${r.sync.review.url}` : ""}. ${review ? "Members can't push to main yet: allow it on the git host (or have a maintainer merge the request), then sync." : ""}`);
-    }
-  } catch (err) {
-    s.error(`${source.name}: not switched`);
-    log.error((err as Error).message);
-  } finally {
-    db.close();
-  }
+  setSending(source.name, choice === "team" ? null : choice);
+  log.success(`Saved on this machine only: you send ${choice === "team" ? `as the team does (${team ? "merge requests" : "straight to main"})` : choice === "direct" ? "straight to main" : "through merge requests"}. Others choose their own.`);
+  if (choice === "direct") log.message(pc.dim("If main is protected, the push is refused and sync tells you; ask for push rights (GitLab: Settings → Repository → Protected branches) or pick merge requests."));
+  await runSync(getSource(source.name), "sync");
 }
 
 function parseAddress(s: string | undefined): GitAddress | null {

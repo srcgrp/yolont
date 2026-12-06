@@ -31,6 +31,8 @@ const SourceSchema = z.object({
   host: z.string().optional(),
   /** Sync on its own after each review and when the panel starts. */
   autoSync: z.boolean().default(true),
+  /** Your own sending mode for this repo; unset = the team's default (`review:` on its main). Personal, never synced. */
+  sending: z.enum(["review", "direct"]).optional(),
 });
 
 const ConfigSchema = z.object({
