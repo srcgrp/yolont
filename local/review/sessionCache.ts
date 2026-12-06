@@ -7,6 +7,7 @@ import { SESSIONS_PATH as CACHE_PATH } from "../paths.js";
 const MAX_SESSIONS = 3;
 
 import type { RiskAssessment } from "../../src/risk.js";
+import type { RejectedFinding } from "../db/repo.js";
 import type { RenderInput } from "../../src/comment/render.js";
 import type { ChangeType } from "../../src/changeType.js";
 
@@ -25,6 +26,8 @@ export interface CachedReviewSession {
   zoneReport?: ZoneReport;
   risk?: RiskAssessment;
   verification?: RenderInput["verification"];
+  /** What verification dropped, for the panel. */
+  rejected?: RejectedFinding[];
   /** Settled change type (src/changeType.ts) and why. */
   changeType?: { type: ChangeType; reason: string } | null;
 }

@@ -224,10 +224,11 @@ export async function buildPanel(opts: PanelOptions): Promise<FastifyInstance> {
     if (!mr) return reply.code(404).send({ error: "not found" });
     return {
       mr,
-      scores: listScoresForMr(db, mergeRequestId).map((s) => ({
+      scores: listScoresForMr(db, mergeRequestId).map(({ rejected_json, ...s }) => ({
         ...s,
         category_scores: JSON.parse(s.category_scores_json),
         findings: JSON.parse(s.findings_json),
+        rejected: rejected_json ? JSON.parse(rejected_json) : [],
       })),
       corrections: listCorrectionsForMr(db, mergeRequestId),
       comments: listCommentsForMr(db, mergeRequestId),

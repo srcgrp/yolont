@@ -58,6 +58,8 @@ CREATE TABLE IF NOT EXISTS scores (
   base_json TEXT,
   -- what kind of change (src/changeType.ts): feature, bugfix, refactor, …; NULL = not classified
   change_type TEXT,
+  -- findings verification dropped (PRD 03), with the voters' reasons; local only, NULL = none/off
+  rejected_json TEXT,
   UNIQUE (merge_request_id, source)
 );
 
@@ -137,6 +139,8 @@ CREATE TABLE IF NOT EXISTS findings (
   issue TEXT NOT NULL,
   file TEXT,
   line INTEGER,
+  -- 'important' | 'nit' from verification; NULL = not tiered (verification off, older rows)
+  tier TEXT,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
   UNIQUE (merge_request_id, file, line, issue)
 );

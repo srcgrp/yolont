@@ -70,6 +70,13 @@ function migrate(db: DatabaseSync): void {
   if (!scoresCols.some((c) => c.name === "change_type")) {
     db.exec("ALTER TABLE scores ADD COLUMN change_type TEXT");
   }
+  if (!scoresCols.some((c) => c.name === "rejected_json")) {
+    db.exec("ALTER TABLE scores ADD COLUMN rejected_json TEXT");
+  }
+  const findingsCols = db.prepare("PRAGMA table_info(findings)").all() as { name: string }[];
+  if (!findingsCols.some((c) => c.name === "tier")) {
+    db.exec("ALTER TABLE findings ADD COLUMN tier TEXT");
+  }
 
   widenFindingTagsCheck(db); // rebuilds finding_tags from schema.sql, so the sync columns come after
   // Memory repos: uid = the record's id in a team data repo, origin = the source a

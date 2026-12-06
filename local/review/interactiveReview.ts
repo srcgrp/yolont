@@ -22,7 +22,7 @@ import { isCheckoutOf, listConventionFiles, resolveProjectFiles } from "../conve
 import { loadConfig } from "../config/config.js";
 import { openDb } from "../db/client.js";
 import { sourceFor, syncSource } from "../sync/source.js";
-import { insertCorrection, insertFindingDiscussion, upsertMergeRequest, upsertProject, upsertScore, upsertZoneHits } from "../db/repo.js";
+import { insertCorrection, insertFindingDiscussion, upsertMergeRequest, upsertProject, upsertScore, upsertZoneHits, type RejectedFinding } from "../db/repo.js";
 import { buildAuthorHistorySummary, zoneReportFor } from "../memory/context.js";
 import { computeAuthorTrend } from "../memory/trend.js";
 import { DEFAULT_CONVENTIONS_PATH } from "../paths.js";
@@ -95,6 +95,7 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
   let risk: RiskAssessment | undefined;
   let policy: Policy | null = null;
   let verifySummary: RenderInput["verification"];
+  let rejected: RejectedFinding[] = [];
   let nitFactor = 1;
   // off | label (named by the review call) | steer (settled first, then type-specific checks)
   const typeMode = parseChangeTypeMode(loadConfig().changeType);
@@ -118,6 +119,7 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
     zoneReport = cached.zoneReport;
     risk = cached.risk;
     verifySummary = cached.verification;
+    rejected = cached.rejected ?? [];
     if (risk) printRisk(risk);
     changeType = cached.changeType ?? null;
   } else {
@@ -272,6 +274,7 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
             log.warn(pc.dim(`${pc.strikethrough(`[verify-dropped] [${r.category}] [${r.finding.severity}]${loc} ${stripStrayTags(r.finding.issue)}`)}${r.reasons.length ? `\n  ${r.reasons.join(" · ")}` : ""}`));
           }
           reviewed = verified.categories;
+          rejected = verified.rejected.map(({ category, finding: f, reasons }) => ({ category, severity: f.severity, file: f.file, line: f.line, issue: f.issue, reasons }));
           verifySummary = { dropped: verified.rejected.length, unavailable: verified.unavailable, nitHandling: verification.nit_handling, nitFactor };
         }
 
@@ -337,6 +340,7 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
       zoneReport,
       risk,
       verification: verifySummary,
+      rejected,
       changeType,
     });
   }
@@ -366,6 +370,7 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
     volumeFactor: sizeFactor,
     base: scoredCategories,
     changeType: changeType?.type ?? null,
+    rejected,
     modelUsed: process.env.ANTHROPIC_MODEL ?? process.env.OPENCODE_ZEN_MODEL ?? process.env.OLLAMA_MODEL,
   });
   if (zoneReport) upsertZoneHits(db, mrRow.id, zoneReport);

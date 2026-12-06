@@ -130,11 +130,13 @@ export function upsertScore(
     base: ScoreBase;
     /** src/changeType.ts; null = not classified. */
     changeType?: string | null;
+    /** Findings verification dropped, with reasons (PRD 03). Kept locally, not synced. */
+    rejected?: RejectedFinding[];
   },
 ): void {
   db.prepare(
-    `INSERT INTO scores (merge_request_id, scored_at, final_score, category_scores_json, findings_json, source, model_used, volume_factor, base_json, change_type)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO scores (merge_request_id, scored_at, final_score, category_scores_json, findings_json, source, model_used, volume_factor, base_json, change_type, rejected_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(merge_request_id, source) DO UPDATE SET
        -- Re-reviewing makes the row yours again: a teammate's imported row must not keep
        -- their uid/origin, or your newer review would never be shared and their file would
@@ -148,7 +150,8 @@ export function upsertScore(
        model_used = excluded.model_used,
        volume_factor = excluded.volume_factor,
        base_json = excluded.base_json,
-       change_type = excluded.change_type`,
+       change_type = excluded.change_type,
+       rejected_json = excluded.rejected_json`,
   ).run(
     s.mergeRequestId,
     s.scoredAt,
@@ -160,9 +163,19 @@ export function upsertScore(
     s.volumeFactor ?? 1,
     JSON.stringify(s.base),
     s.changeType ?? null,
+    s.rejected?.length ? JSON.stringify(s.rejected) : null,
   );
-  upsertFindingsForScore(db, s.mergeRequestId, s.findings as { category?: string; severity: string; issue: string; file?: string; line?: number }[]);
+  upsertFindingsForScore(db, s.mergeRequestId, s.findings as Parameters<typeof upsertFindingsForScore>[2]);
   refreshScores(db, s.mergeRequestId);
+}
+
+export interface RejectedFinding {
+  category: string;
+  severity: string;
+  file?: string;
+  line?: number;
+  issue: string;
+  reasons: string[];
 }
 
 export type ScoreBase = Pick<CategoryResult, "name" | "score" | "weight" | "available">[];
@@ -261,15 +274,16 @@ export function replayScores(
 export function upsertFindingsForScore(
   db: DatabaseSync,
   mergeRequestId: number,
-  findings: { category?: string; severity: string; issue: string; file?: string; line?: number }[],
+  findings: { category?: string; severity: string; issue: string; file?: string; line?: number; tier?: string }[],
 ): void {
+  // On conflict only the tier moves: the row (and its id, votes, tags) stays.
   const insert = db.prepare(
-    `INSERT INTO findings (merge_request_id, category, severity, issue, file, line)
-     VALUES (?, ?, ?, ?, ?, ?)
-     ON CONFLICT (merge_request_id, file, line, issue) DO NOTHING`,
+    `INSERT INTO findings (merge_request_id, category, severity, issue, file, line, tier)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (merge_request_id, file, line, issue) DO UPDATE SET tier = excluded.tier`,
   );
   for (const f of findings) {
-    insert.run(mergeRequestId, f.category ?? null, f.severity, f.issue, f.file ?? null, f.line ?? null);
+    insert.run(mergeRequestId, f.category ?? null, f.severity, f.issue, f.file ?? null, f.line ?? null, f.tier === "important" || f.tier === "nit" ? f.tier : null); // tier can come from a teammate's file
   }
 }
 
@@ -345,6 +359,7 @@ export interface FindingRow {
   issue: string;
   file: string | null;
   line: number | null;
+  tier: string | null;
   vote: "up" | "down" | null;
   note: string | null;
   tags: string[];
@@ -564,6 +579,7 @@ export interface QueryFindingRow {
   issue: string;
   file: string | null;
   line: number | null;
+  tier: string | null;
   vote: "up" | "down" | null;
   note: string | null;
   tags: string[];
@@ -580,7 +596,7 @@ export function queryFindings(
   const rows = db
     .prepare(
       `SELECT f.id, f.merge_request_id, mr.mr_iid, mr.project_id, p.path_with_namespace AS project_path, mr.author_username,
-              f.category, f.severity, f.issue, f.file, f.line, fv.vote AS vote, fv.note AS note,
+              f.category, f.severity, f.issue, f.file, f.line, f.tier, fv.vote AS vote, fv.note AS note,
               (SELECT GROUP_CONCAT(ft.tag) FROM finding_tags ft WHERE ft.finding_id = f.id) AS tags_concat
        FROM findings f
        JOIN merge_requests mr ON mr.id = f.merge_request_id
@@ -701,6 +717,7 @@ export interface ScoreRow {
   findings_json: string;
   source: string;
   model_used: string | null;
+  rejected_json?: string | null;
   mr_iid: number;
   project_id: number;
 }

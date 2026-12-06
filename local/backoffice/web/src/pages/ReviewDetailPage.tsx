@@ -355,6 +355,7 @@ function ScoreCard({
               <div key={matched?.id ?? i} className="finding-row">
                 <div className="row" style={{ marginBottom: 6 }}>
                   <SeverityBadge severity={f.severity} />
+                  <TierBadge finding={f} />
                   {category && <Badge tone="neutral">{category}</Badge>}
                   {file && (
                     <code className="file-chip">
@@ -386,8 +387,40 @@ function ScoreCard({
           )}
         </div>
       )}
+      {score.rejected && score.rejected.length > 0 && (
+        <details style={{ padding: "10px 18px", borderTop: "1px solid var(--border)" }}>
+          <summary className="secondary" style={{ cursor: "pointer" }}>
+            Rejected by verification ({score.rejected.length}) — not scored
+          </summary>
+          <div className="list-divided" style={{ marginTop: 8 }}>
+            {score.rejected.map((r, i) => (
+              <div key={i} className="finding-row muted">
+                <div className="row" style={{ marginBottom: 4 }}>
+                  <SeverityBadge severity={r.severity} />
+                  <Badge tone="neutral">{r.category}</Badge>
+                  {r.file && (
+                    <code className="file-chip">
+                      {r.file}
+                      {r.line ? `:${r.line}` : ""}
+                    </code>
+                  )}
+                </div>
+                <div style={{ textDecoration: "line-through" }}>{r.issue}</div>
+                {r.reasons.length > 0 && <div style={{ fontSize: 12.5, marginTop: 4 }}>{r.reasons.join(" · ")}</div>}
+              </div>
+            ))}
+          </div>
+        </details>
+      )}
     </Card>
   );
+}
+
+/** Verification tier: nits cost less; a disputed critical was kept only because it's critical. */
+function TierBadge({ finding }: { finding: Pick<Finding, "tier" | "verification"> }) {
+  if (finding.verification?.verdict === "disputed") return <Badge tone="red" title="Voters rejected it; kept because it's critical">disputed</Badge>;
+  if (finding.tier === "nit") return <Badge tone="neutral" title="Real but minor style/cleanup; penalized less">nit</Badge>;
+  return null;
 }
 
 function FindingThread({ finding }: { finding: Finding }) {

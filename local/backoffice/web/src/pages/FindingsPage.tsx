@@ -35,6 +35,7 @@ export function FindingsPage({ onSelectReview }: { onSelectReview: (mergeRequest
   const [author, setAuthor] = useState("");
   const [tag, setTag] = useState("");
   const [severity, setSeverity] = useState<SeverityFilter>("all");
+  const [tier, setTier] = useState<"all" | "important" | "nit">("all");
   const [voteFilter, setVoteFilter] = useState<VoteFilter>("all");
   const [query, setQuery] = useState("");
   const [findings, setFindings] = useState<QueryFindingEntry[] | null>(null);
@@ -74,6 +75,7 @@ export function FindingsPage({ onSelectReview }: { onSelectReview: (mergeRequest
     const q = query.trim().toLowerCase();
     return findings.filter((f) => {
       if (severity !== "all" && f.severity !== severity) return false;
+      if (tier !== "all" && f.tier !== tier) return false;
       if (voteFilter === "up" && f.vote !== "up") return false;
       if (voteFilter === "down" && f.vote !== "down") return false;
       if (voteFilter === "unvoted" && f.vote !== null) return false;
@@ -81,7 +83,7 @@ export function FindingsPage({ onSelectReview }: { onSelectReview: (mergeRequest
       const haystack = `${f.project_path ?? f.project_id} !${f.mr_iid} ${f.author_username} ${f.file ?? ""} ${f.category ?? ""} ${f.issue} ${f.tags.join(" ")}`.toLowerCase();
       return haystack.includes(q);
     });
-  }, [findings, severity, voteFilter, query]);
+  }, [findings, severity, tier, voteFilter, query]);
 
   const counts = useMemo(() => {
     const src = findings ?? [];
@@ -100,13 +102,14 @@ export function FindingsPage({ onSelectReview }: { onSelectReview: (mergeRequest
     return { total: src.length, critical, major, minor, up, down, voted: up + down };
   }, [findings]);
 
-  const hasAnyFilter = Boolean(project || author || tag || severity !== "all" || voteFilter !== "all" || query.trim());
+  const hasAnyFilter = Boolean(project || author || tag || severity !== "all" || tier !== "all" || voteFilter !== "all" || query.trim());
 
   function clearFilters() {
     setProject("");
     setAuthor("");
     setTag("");
     setSeverity("all");
+    setTier("all");
     setVoteFilter("all");
     setQuery("");
   }
@@ -179,6 +182,11 @@ export function FindingsPage({ onSelectReview }: { onSelectReview: (mergeRequest
                 {sev === "all" ? "All severities" : sev}
               </button>
             ))}
+            <select aria-label="Filter by verification tier" value={tier} onChange={(e) => setTier(e.target.value as typeof tier)}>
+              <option value="all">All tiers</option>
+              <option value="important">Important</option>
+              <option value="nit">Nits</option>
+            </select>
             {hasAnyFilter && (
               <Button variant="ghost" size="sm" onClick={clearFilters}>
                 <IconX size={13} /> Clear
@@ -271,6 +279,7 @@ export function FindingsPage({ onSelectReview }: { onSelectReview: (mergeRequest
                   <div className="row-between" style={{ marginBottom: 6 }}>
                     <div className="row">
                       <SeverityBadge severity={f.severity} />
+                      {f.tier === "nit" && <Badge tone="neutral">nit</Badge>}
                       <Badge tone="accent" mono>
                         {f.project_path ?? f.project_id} · !{f.mr_iid}
                       </Badge>

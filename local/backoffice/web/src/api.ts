@@ -23,6 +23,9 @@ export interface Finding {
   line?: number;
   issue: string;
   suggestion?: string;
+  /** Set when verification ran (PRD 03): nits cost less; findings_json also carries the vote. */
+  tier?: "important" | "nit" | null;
+  verification?: { votes: number; agree: number; verdict: "real" | "nit" | "disputed" };
   vote: "up" | "down" | null;
   note: string | null;
   tags: string[];
@@ -49,10 +52,21 @@ export interface ScoreEntry {
   final_score: number;
   category_scores: Record<string, number>;
   findings: Finding[];
+  /** Findings verification dropped, with the voters' reasons. */
+  rejected?: RejectedFinding[];
   source: string;
   model_used: string | null;
   mr_iid: number;
   project_id: number;
+}
+
+export interface RejectedFinding {
+  category: string;
+  severity: "minor" | "major" | "critical";
+  file?: string;
+  line?: number;
+  issue: string;
+  reasons: string[];
 }
 
 export interface CorrectionEntry {

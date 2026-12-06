@@ -713,7 +713,9 @@ Or in the wizard: **Scoring weights → Check findings** (Off / 1 / 2 checkers).
 
 The comment says how many findings were dropped, folds nits into their own section, and marks a
 critical the checkers disputed. A local review lists each dropped finding with the checkers'
-reasons.
+reasons and saves them: the panel's review page shows them under "Rejected by verification", tags
+nits and disputed criticals, and the Findings page filters by tier. Rejected findings stay in your
+local database; they aren't shared through a memory repo.
 
 **It leans towards keeping findings**, because a dropped finding raises the score:
 
