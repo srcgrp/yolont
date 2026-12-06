@@ -1,4 +1,5 @@
 import { PR_SCORE_MARKER, type ForgeType } from "../forge/types.js";
+import { renderRisk, type RiskAssessment } from "../risk.js";
 import type { HistoryTrend } from "../history/summarize.js";
 import type { AuthorHistoryRecord } from "../history/types.js";
 import type { Finding, ScoredCategory } from "../scoring/types.js";
@@ -21,6 +22,8 @@ export interface RenderInput {
   zones?: ZoneReport;
   /** "Refactor (title prefix "refactor:")" */
   changeType?: string;
+  /** Risk tier from .yolont/policy.yml (src/risk.ts). Unset = no policy file. */
+  risk?: RiskAssessment;
   /** Re-review across pushes (src/rereview.ts). Unset = disabled, comment as before. */
   rereview?: {
     round: number;
@@ -48,6 +51,7 @@ export function renderComment(input: RenderInput): string {
   lines.push("");
   lines.push(`**Status:** ${badge} (threshold ${input.threshold}${input.gate ? "" : " — not gating this pipeline"})`);
   if (input.changeType) lines.push("", `**Type:** ${escapeHtml(input.changeType)}`);
+  if (input.risk) lines.push(...renderRisk(input.risk, escapeHtml));
   if (input.rereview) lines.push(...renderRereviewHeader(input.rereview, input.categories));
   if (input.truncatedDiff) {
     lines.push("");

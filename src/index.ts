@@ -19,6 +19,7 @@ import { buildState, carriedOutcome, planReview, readState, tagRound, withState,
 import { computeFinalScore, volumeFactor } from "./scoring/engine.js";
 import { DEFAULT_CATEGORY_DESCRIPTIONS, resolveCategory, type LlmOutcome } from "./scoring/resolve.js";
 import type { CategoryResult } from "./scoring/types.js";
+import { assessRisk, loadPolicy, writeRiskOutputs, type RiskAssessment } from "./risk.js";
 import { keepKnownVerdicts, loadZoneGraph, loadZones, matchZones, type ZoneReport } from "./zones/zones.js";
 import {
   renderComment,
@@ -72,6 +73,7 @@ async function main(): Promise<number> {
   const conventionsPath = env.CONVENTIONS_PATH ?? firstExisting(".yolont/conventions.md", ".ethos/conventions.md", "CONVENTIONS.md", fromMemory("conventions.md"), ...builtin("conventions.md", "../conventions/default.md"));
   const zonesPath = env.ZONES_PATH ?? firstExisting(".yolont/zones.yaml", ".ethos/zones.yaml", ".pr-reviewer/zones.yml", fromMemory("zones.yaml"));
   const zonesGraphPath = env.ZONES_GRAPH_PATH ?? firstExisting(".yolont/zones.graph.json", ".ethos/zones.graph.json", ".pr-reviewer/zones.graph.json", fromMemory("zones.graph.json"));
+  const policyPath = env.POLICY_PATH ?? firstExisting(".yolont/policy.yml", fromMemory("policy.yml"));
 
   let rubric;
   try {
@@ -181,6 +183,18 @@ async function main(): Promise<number> {
     else console.log(`[yolont] No zones file at ${zonesPath} — zones off.`);
   } catch (err) {
     console.error(`[yolont] ${(err as Error).message} — continuing without zones.`);
+  }
+
+  // Risk tier (.yolont/policy.yml): reported only, never changes the review or the score.
+  let risk: RiskAssessment | undefined;
+  try {
+    risk = assessRisk(loadPolicy(policyPath), diff.text, { files: diff.files, lines: diff.stats.added + diff.stats.deleted, maxLines: rubric.max_lines, zoneHits: zoneReport?.hits ?? [], author: mr.authorUsername }) ?? undefined;
+    if (risk) {
+      console.log(`[yolont] Risk: ${risk.tier} (${risk.reasons.join("; ") || "no risk signals"}).`);
+      writeRiskOutputs(risk, env);
+    }
+  } catch (err) {
+    console.error(`[yolont] ${(err as Error).message} — continuing without risk tiers.`);
   }
 
   const llmCategories = rubric.categories.filter((c) => c.type === "llm" || c.type === "hybrid");
@@ -318,6 +332,7 @@ async function main(): Promise<number> {
         trend,
         record,
         zones: zoneReport,
+        risk,
         changeType: changeType ? describeChangeType(changeType.type, changeType.reason) : undefined,
         rereview:
           plan && llmOutcome.status === "ok" && nextState

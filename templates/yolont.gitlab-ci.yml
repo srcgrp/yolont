@@ -27,6 +27,9 @@
 #                      YOLONT_MEMORY_TOKEN (masked) to a token with read_repository.
 #   YOLONT_MEMORY_RECORDS "0" = use the memory repo's files only, not its corrections/insights
 #
+# With .yolont/policy.yml (risk tiers), later jobs get YOLONT_RISK_TIER, YOLONT_REVIEW_DEPTH and
+# YOLONT_REQUIRED_APPROVALS through the dotenv report below.
+#
 # The .yolont/ files are read from the MR's own checkout, so an MR can change its own rubric.
 # Keep `allow_failure: true` (informational) unless you protect .yolont/ with CODEOWNERS.
 
@@ -56,5 +59,12 @@ yolont:
         fi
         unset YM_USER YM_PASS
       fi
+  variables:
+    YOLONT_OUTPUT_FILE: yolont-risk.env
   script:
+    - touch "$YOLONT_OUTPUT_FILE" # the dotenv report must exist even when no tier was written
     - node /opt/yolont/index.js
+  artifacts:
+    when: always
+    reports:
+      dotenv: yolont-risk.env

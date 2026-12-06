@@ -298,6 +298,7 @@ git address or an MR/PR URL.
     ✓ Scoring weights
     Memory repo · frontend · 2 to send
     Change type: Label
+    Risk policy: Off
     Remove saved…
     Exit
 ```
@@ -619,6 +620,53 @@ Set the cap in the wizard's **Scoring weights** step or the panel's **Scoring** 
 the saved `rubric.yml` as `.yolont/rubric.yml` (the limit only applies in CI). A build-broken
 run, an LLM error or a skipped run doesn't use up a round. Local `yolont review` is always a
 single full review.
+
+### Risk tiers
+
+How many humans should look at a PR? Yolont works it out from **what the PR changes**, not from
+who opened it or what the title says. Each PR gets a tier, and the comment recommends that many
+approvals:
+
+```
+**Risk:** 🔴 HIGH · recommend 2 human approvals · suggested depth deep
+  - red zone 'payments' (src/pay/retry.ts)
+  - diff 740 lines > 500
+```
+
+It's off until a policy file exists. Turn it on from the wizard (**Risk policy**) or write
+`.yolont/policy.yml` yourself:
+
+```yaml
+version: 1
+approvals: { low: 0, medium: 1, high: 2 }   # recommended humans per tier
+always_high: [".github/workflows/**", ".gitlab-ci.yml", "**/migrations/**"]
+trusted_authors: [alice, bob]               # only they can get the low tier
+automation_authors: ["dependabot[bot]"]     # bots: at least automation_tier
+automation_tier: medium
+```
+
+| Signal | Tier |
+|---|---|
+| A red zone touched, an `always_high` path, or any `.yolont/` file | high |
+| An amber zone, or a CI / build file (workflows, `.gitlab-ci.yml`, Dockerfile, Makefile…) | at least medium |
+| Diff over `max_lines` / over twice `max_lines` | one / two tiers up |
+| Author not in `trusted_authors` | low becomes medium |
+| Nothing above | low |
+
+- **Nothing lowers a tier.** Labels, titles, branch names and trusted authors can't. A PR that
+  edits `.yolont/` (including the policy itself) is always high, so nobody can trust themselves
+  in.
+- **With no trusted authors, nothing is low**: every PR gets at least one human.
+- **Yolont only recommends.** Your branch protection or CODEOWNERS enforces. The score, the
+  review and the gate don't change. The *suggested depth* (quick / standard / deep) is a preview:
+  a later version can use it to review low-risk PRs more cheaply and high-risk ones more deeply.
+- **In CI** the tier is also an output: GitHub step outputs `risk-tier`, `review-depth`,
+  `required-approvals` (give the step `id: yolont` and read `steps.yolont.outputs.risk-tier`);
+  GitLab dotenv variables `YOLONT_RISK_TIER`, `YOLONT_REVIEW_DEPTH`, `YOLONT_REQUIRED_APPROVALS`
+  for later jobs (the template sets this up).
+- **Local reviews** show the tier before the LLM call, and a posted comment carries it.
+- CI reads `.yolont/policy.yml` from the PR's checkout, then the memory repo. A broken file is
+  logged and the review runs without tiers.
 
 ---
 
@@ -983,7 +1031,7 @@ Both are off until you configure them:
 | Memory repo clones | `~/.local/share/yolont/sources/<name>/` |
 | Team-shared, in a repo | `<repo>/.yolont/` |
 
-**Lookup order** for conventions, zones and the rubric (the first one found wins):
+**Lookup order** for conventions, zones, the rubric and `policy.yml` (the first one found wins):
 
 1. `<checkout>/.yolont/`, but only when you're inside a checkout whose `origin` is that project
 2. `~/.config/yolont/projects/<host>/<path>/`
@@ -1110,7 +1158,8 @@ alias (`git@work:team/memory.git`), but it can't change a real https host.
 | `YOLONT_FORCE_REREVIEW` | CI | `1` = review even past the round cap or on the same commit ([rounds](#re-review-and-rounds)) |
 | `YOLONT_IMAGE` | GitLab CI | image to run (pin a tag) |
 | `YOLONT_GIT_DEPTH` | GitLab CI | fallback fetch depth (default 50) |
-| `RUBRIC_PATH`, `CONVENTIONS_PATH`, `ZONES_PATH`, `ZONES_GRAPH_PATH` | CI | override the `.yolont/` paths |
+| `RUBRIC_PATH`, `CONVENTIONS_PATH`, `ZONES_PATH`, `ZONES_GRAPH_PATH`, `POLICY_PATH` | CI | override the `.yolont/` paths |
+| `YOLONT_OUTPUT_FILE` | GitLab CI | dotenv file for the [risk tier](#risk-tiers) variables (the template sets it) |
 | `GITLAB_API_TOKEN` | GitLab CI | project or group token, `api` scope |
 | `GITHUB_TOKEN` / `GH_TOKEN` | GitHub | job token or PAT |
 | `MINIO_ENDPOINT`, `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY`, `MINIO_BUCKET` | CI | cache author history (otherwise rebuilt from past comments) |

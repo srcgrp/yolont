@@ -22,7 +22,7 @@ export const MANIFEST = "yolont-source.yaml";
 /** A memory repo started before the rename keeps its ethos-source.yaml (read and updated in place). */
 const manifestFile = (dir: string) => (!existsSync(join(dir, MANIFEST)) && existsSync(join(dir, "ethos-source.yaml")) ? join(dir, "ethos-source.yaml") : join(dir, MANIFEST));
 /** Shared per-project files a source can carry (setup.yaml stays personal, in the user dir). */
-export const SHARED_FILES = ["conventions.md", "zones.yaml", "zones.graph.json", "rubric.yml"] as const;
+export const SHARED_FILES = ["conventions.md", "zones.yaml", "zones.graph.json", "rubric.yml", "policy.yml"] as const;
 
 // review (default on): members push to their own branch and open an MR; only `main` is read.
 const Manifest = z.object({ projects: z.array(z.string()).default([]), review: z.boolean().default(true) });

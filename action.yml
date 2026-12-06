@@ -10,6 +10,16 @@ inputs:
     description: Token that reads the PR and posts the comment. The default job token is enough with the permissions in the README.
     default: ${{ github.token }}
 
+# Set when the repo has .yolont/policy.yml (docs/GUIDE.md "Risk tiers"). Use them in later steps,
+# e.g. `if: steps.yolont.outputs.risk-tier == 'high'`.
+outputs:
+  risk-tier:
+    description: "low | medium | high"
+  review-depth:
+    description: "quick | standard | deep (suggested; the review itself doesn't change yet)"
+  required-approvals:
+    description: Recommended number of human approvals for this tier
+
 runs:
   using: docker
   image: Dockerfile

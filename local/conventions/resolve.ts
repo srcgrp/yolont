@@ -56,6 +56,8 @@ export interface ProjectFiles {
   conventions: string | null;
   zones: string | null;
   zonesGraph: string | null;
+  /** Risk tiers; null = off. */
+  policy: string | null;
   rubric: string;
 }
 
@@ -74,6 +76,7 @@ export function resolveProjectFiles(host: string, pathWithNamespace: string, cwd
     conventions: find("conventions.md"),
     zones: find("zones.yaml"),
     zonesGraph: find("zones.graph.json"),
+    policy: find("policy.yml"),
     rubric: find("rubric.yml") ?? DEFAULT_RUBRIC_PATH,
   };
 }

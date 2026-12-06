@@ -14,6 +14,7 @@ import { loadRubric } from "../../src/rubric/loader.js";
 import { computeFinalScore, volumeFactor } from "../../src/scoring/engine.js";
 import { DEFAULT_CATEGORY_DESCRIPTIONS, resolveCategory, type LlmOutcome } from "../../src/scoring/resolve.js";
 import type { ScoredCategory } from "../../src/scoring/types.js";
+import { assessRisk, loadPolicy, type RiskAssessment } from "../../src/risk.js";
 import { keepKnownVerdicts, type ZoneReport } from "../../src/zones/zones.js";
 import { isCheckoutOf, listConventionFiles, resolveProjectFiles } from "../conventions/resolve.js";
 import { loadConfig } from "../config/config.js";
@@ -87,6 +88,7 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
   let diffOmittedFiles: string[];
   let sizeFactor: number;
   let zoneReport: ZoneReport | undefined;
+  let risk: RiskAssessment | undefined;
   // off | label (named by the review call) | steer (settled first, then type-specific checks)
   const typeMode = parseChangeTypeMode(loadConfig().changeType);
   let changeType: { type: ChangeType; reason: string } | null = null;
@@ -107,6 +109,8 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
     diffOmittedFiles = cached.omittedFiles ?? [];
     sizeFactor = cached.volumeFactor ?? 1;
     zoneReport = cached.zoneReport;
+    risk = cached.risk;
+    if (risk) printRisk(risk);
     changeType = cached.changeType ?? null;
   } else {
     let reviewerFocus = opts.reviewerFocus;
@@ -131,6 +135,12 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
 
     zoneReport = zoneReportFor(db, dbProjectId, projectFiles, diff.files, (level, msg) => (level === "warn" ? log.warn(msg) : log.info(pc.dim(msg))));
     if (zoneReport) log.info(`Zones: ${zoneReport.hits.length} of ${zoneReport.zones.length} touched`);
+    try {
+      risk = assessRisk(loadPolicy(projectFiles.policy), diff.text, { files: diff.files, lines: diff.stats.added + diff.stats.deleted, maxLines: rubric.max_lines, zoneHits: zoneReport?.hits ?? [], author: mr.authorUsername }) ?? undefined;
+      if (risk) printRisk(risk);
+    } catch (err) {
+      log.warn(`${(err as Error).message}\nReviewing without risk tiers.`);
+    }
 
     s.start("Scanning for secrets");
     const secretsResult = await scanDiffForSecrets(diff.text);
@@ -284,6 +294,7 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
       volumeFactor: sizeFactor,
       reviewerFocus,
       zoneReport,
+      risk,
       changeType,
     });
   }
@@ -454,6 +465,7 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
           topFindings: scoredCategories.flatMap((c) => c.findings.map((f) => f.issue)).slice(0, 5),
         },
         zones: zoneReport,
+        risk,
       }), ciState),
     );
     log.success(`Posted to ${client.host}.`);
@@ -624,4 +636,10 @@ function printZoneSummary(report: ZoneReport): void {
 function cancelled(db: ReturnType<typeof openDb>): void {
   outro("Review stopped.");
   db.close();
+}
+
+function printRisk(risk: RiskAssessment): void {
+  const color = { low: pc.green, medium: pc.yellow, high: pc.red }[risk.tier];
+  const humans = risk.requiredApprovals === 0 ? "no human approval needed" : `recommend ${risk.requiredApprovals} human approval(s)`;
+  log.info(`Risk: ${color(pc.bold(risk.tier.toUpperCase()))} · ${humans} · suggested depth ${risk.depth}${risk.reasons.map((r) => pc.dim(`\n  - ${r}`)).join("")}`);
 }

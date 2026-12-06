@@ -32,6 +32,8 @@ describe("memory repo, as CI reads it", () => {
     writeFileSync(join(memoryProjectDir(dir, HOST, "g/app"), "conventions.md"), "# team rules\n");
     expect(memoryFile(memoryProjectDir(dir, HOST, "g/app"), "conventions.md")).toMatch(/conventions\.md$/);
     expect(memoryFile(memoryProjectDir(dir, HOST, "g/app"), "zones.yaml")).toBeNull();
+    writeFileSync(join(memoryProjectDir(dir, HOST, "g/app"), "policy.yml"), "version: 1\n");
+    expect(memoryFile(memoryProjectDir(dir, HOST, "g/app"), "policy.yml")).toMatch(/policy\.yml$/);
     expect(() => memoryProjectDir(dir, HOST, "g/../../etc")).toThrow();
   });
 
