@@ -335,6 +335,7 @@ async function mainMenu(ctx: { forge: ForgeClient; address: GitAddress }, opts: 
             { value: "team", label: `${icon("memory")}${teamLabel}` },
             { value: "changeType", label: `${icon("type")}Change type: ${CHANGE_TYPE_MODES[loadConfig().changeType ?? "label"].label}` },
             { value: "risk", label: `${icon("zones")}Risk policy: ${riskLabel(ctx.address)}`, hint: "how many humans a PR should get, by what it changes" },
+            { value: "panel", label: `${icon("weights")}Open the panel`, hint: "reviews, findings, conventions and zones in your browser" },
             { value: "agent", label: `${icon("llm")}Connect your coding agent`, hint: "team rules + a pre-PR checklist in Claude Code, VS Code, Cursor…" },
             { value: "remove", label: `${icon("remove")}Remove saved…`, hint: "LLM keys, git host tokens, memory repos" },
             { value: "exit", label: `${icon("exit")}Exit` },
@@ -346,6 +347,18 @@ async function mainMenu(ctx: { forge: ForgeClient; address: GitAddress }, opts: 
       throw err;
     }
     if (choice === "exit") return;
+    if (choice === "panel") {
+      // The panel keeps running after the wizard ends (Ctrl+C stops it); it prints its own link.
+      const [{ startDashboard }, { forgeFor }] = await Promise.all([import("../backoffice/server.js"), import("../forge.js")]);
+      try {
+        await startDashboard({ forgeFor: (host) => forgeFor(host) });
+        outro("Panel running. Open the link above; Ctrl+C here stops it.");
+        return;
+      } catch (err) {
+        log.error(`Couldn't start the panel: ${(err as Error).message} (another one may already be on port 4173: yolont panel --port 4174)`);
+        continue;
+      }
+    }
     if (choice === "update") {
       await orBack(() => updateMenu(latest!));
       continue;

@@ -45,8 +45,9 @@ export function ProjectsPage({ onOpenSettings }: { onOpenSettings: () => void })
     setDetecting(true);
     setMsg(null);
     try {
-      const d = await setupApi.detect(address);
-      setOpen({ host: d.host, path: d.projectPath });
+      const d = await setupApi.addProject(address); // the git host confirms it exists and you can see it
+      setList((l) => (l && !l.some((x) => x.id === d.id) ? [...l, d] : l));
+      setOpen({ host: d.host, path: d.path });
     } catch (e) {
       setMsg(err(e));
     } finally {
@@ -76,7 +77,7 @@ export function ProjectsPage({ onOpenSettings }: { onOpenSettings: () => void })
             style={{ flex: 1, minWidth: 260 }}
             value={address}
             onChange={(e) => setAddress(e.target.value)}
-            placeholder="Open by git address or MR/PR URL"
+            placeholder="Open by git address or MR/PR URL (checked with its git host)"
           />
           <Button type="submit" variant="primary" loading={detecting} disabled={!address.trim()}>
             Open
@@ -330,6 +331,25 @@ function ConventionsTab({ p, s, reload }: { p: P; s: ProjectSetup; reload: () =>
             >
               Save
             </Button>
+            {s.conventions.path && (
+              <Button
+                size="sm"
+                variant="danger"
+                disabled={busy}
+                onClick={async () => {
+                  if (!window.confirm(`Delete ${s.conventions.path}? If it's in a memory repo, the next sync removes it for the team.`)) return;
+                  const r = await run("Deleting…", () => setupApi.deleteConventions(p));
+                  if (r) {
+                    setText("");
+                    setMsg(r.removed.length ? `Deleted ${r.removed.join(", ")}.` : "Nothing to delete.");
+                    toast.push("Conventions deleted", "success");
+                    reload();
+                  }
+                }}
+              >
+                Delete
+              </Button>
+            )}
           </>
         }
       >
@@ -508,6 +528,32 @@ function ZonesTab({ p, s, reload }: { p: P; s: ProjectSetup; reload: () => void 
           >
             No zones for this project
           </Button>
+          {s.zones.path && (
+            <Button
+              size="sm"
+              variant="danger"
+              disabled={busy}
+              onClick={async () => {
+                if (!window.confirm(`Delete ${s.zones.path}? If it's in a memory repo, the next sync removes it for the team.`)) return;
+                setBusy(true);
+                try {
+                  const r = await setupApi.deleteZones(p);
+                  setText("");
+                  setMsg(r.removed.length ? `Deleted ${r.removed.join(", ")}.` : "Nothing to delete.");
+                  toast.push("Zones deleted", "success");
+                  reload();
+                } catch (e) {
+                  const m = err(e);
+                  setMsg(m);
+                  toast.push(m, "error");
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              Delete
+            </Button>
+          )}
         </>
       }
     >

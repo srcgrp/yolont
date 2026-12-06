@@ -926,6 +926,8 @@ Before anything leaves your machine, gitleaks scans it. If gitleaks can't run, n
 yolont panel            # → http://127.0.0.1:4173/?token=…
 ```
 
+Or from the wizard: **Open the panel**. It keeps running after the wizard closes; Ctrl+C stops it.
+
 The panel is a local web app that listens on `127.0.0.1` **only**. Every start prints a new
 one-time token, and every API call needs it (old bookmarks get "access token needed", which is
 intended).
@@ -938,7 +940,7 @@ intended).
 | **Authors** | Per-author trends, comment volume, history |
 | **Memory** | Corrections and insights, and which repo each one belongs to |
 | **Zones** | Zone maps |
-| **Projects** | A setup checklist plus tabs: **Conventions** editor, **Zones** editor, **Scoring** sliders with a 20-review replay |
+| **Projects** | Open any repo by address: its git host confirms it exists and you can see it (your saved token), then it's listed. A setup checklist plus tabs: **Conventions** and **Zones** editors (create, edit, delete; a file in a memory repo is removed for the team on the next sync), **Scoring** sliders with a 20-review replay |
 | **Settings** | Git hosts and LLM profiles: add, test (with latency), set as default, replace a key, remove |
 
 At the top: a **memory repo picker** (one repo at a time, or *No memory repo (mine only)*) and a

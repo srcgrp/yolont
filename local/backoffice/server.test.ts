@@ -149,9 +149,41 @@ describe("project setup API", () => {
     }
   });
 
+  it("adds a project only once its git host confirms it; edits and deletes need a confirmed project", async () => {
+    const asked: string[] = [];
+    const { call } = await panel({
+      getProject: async (ref) => {
+        asked.push(String(ref));
+        if (ref !== "g/real") throw new Error("404 Project Not Found");
+        return { id: 77, pathWithNamespace: "g/real", name: "real", webUrl: "", defaultBranch: "main" };
+      },
+    });
+    const ghost = { host: "git.example.com", path: "g/ghost" };
+    expect((await call("PUT", "/api/setup/conventions", { ...ghost, text: "# x\n" })).statusCode).toBe(400);
+    const no = await call("POST", "/api/setup/projects", { address: "https://git.example.com/g/ghost" });
+    expect(no.statusCode).toBe(400);
+    expect(JSON.parse(no.body).error).toMatch(/couldn't confirm g\/ghost: 404/);
+    expect((await call("POST", "/api/setup/projects", { address: "not an address" })).statusCode).toBe(400);
+
+    const ok = JSON.parse((await call("POST", "/api/setup/projects", { address: "git@git.example.com:g/real.git" })).body);
+    expect(ok).toMatchObject({ host: "git.example.com", path: "g/real" });
+    expect(JSON.parse((await call("GET", "/api/setup/projects")).body)).toContainEqual(expect.objectContaining({ path: "g/real" }));
+    const q = { host: "git.example.com", path: "g/real" };
+    expect((await call("PUT", "/api/setup/conventions", { ...q, text: "# rules\n" })).statusCode).toBe(200);
+    expect((await call("PUT", "/api/setup/zones", { ...q, text: "zones:\n  - id: pay\n    level: red\n    paths: [src/pay/**]\n    why: money\n" })).statusCode).toBe(200);
+    const qs = "host=git.example.com&path=g/real";
+    expect(JSON.parse((await call("DELETE", `/api/setup/conventions?${qs}`)).body).removed).toHaveLength(1);
+    expect(JSON.parse((await call("DELETE", `/api/setup/zones?${qs}`)).body).removed).toHaveLength(1);
+    const after = JSON.parse((await call("GET", `/api/setup/project?${qs}`)).body);
+    expect([after.conventions.path, after.zones.path]).toEqual([null, null]);
+    expect((await call("DELETE", "/api/setup/zones?host=git.example.com&path=g/ghost")).statusCode).toBe(400);
+    expect(asked).toEqual(["g/ghost", "g/real"]);
+  });
+
   it("saves conventions with the line cap, zones validated, empty zones = skip", async () => {
-    const { call } = await panel(forge);
+    const { call, db } = await panel(forge);
     const q = { host: "git.example.com", path: "g/p" };
+    upsertProject(db, { host: q.host, id: 1, pathWithNamespace: q.path, name: "p" });
     expect((await call("PUT", "/api/setup/conventions", { ...q, text: "x\n".repeat(301) })).statusCode).toBe(400);
     expect((await call("PUT", "/api/setup/conventions", { ...q, text: "# ok\n" })).statusCode).toBe(200);
     expect((await call("PUT", "/api/setup/zones", { ...q, text: "zones: [" })).statusCode).toBe(400);

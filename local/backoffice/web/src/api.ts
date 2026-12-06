@@ -348,6 +348,10 @@ export const setupApi = {
   removeLlm: (name: string) => sendJson(`/api/settings/llm?name=${encodeURIComponent(name)}`, "DELETE"),
 
   projects: () => getJson<{ id: number; host: string; path: string }[]>("/api/setup/projects"),
+  /** Checked with the project's git host (your saved token), then remembered. */
+  addProject: (address: string) => sendJson<{ id: number; host: string; path: string }>("/api/setup/projects", "POST", { address }),
+  deleteConventions: (p: P) => sendJson<{ removed: string[] }>(`/api/setup/conventions?host=${encodeURIComponent(p.host)}&path=${encodeURIComponent(p.path)}`, "DELETE"),
+  deleteZones: (p: P) => sendJson<{ removed: string[] }>(`/api/setup/zones?host=${encodeURIComponent(p.host)}&path=${encodeURIComponent(p.path)}`, "DELETE"),
   project: (p: P) => getJson<ProjectSetup>(`/api/setup/project?host=${encodeURIComponent(p.host)}&path=${encodeURIComponent(p.path)}`),
   saveConventions: (p: P, text: string) => sendJson<{ path: string }>("/api/setup/conventions", "PUT", { ...p, text }),
   suggestConventions: (p: P) => sendJson<{ stack: string[]; file: string; text: string }>("/api/setup/conventions/suggest", "POST", p),

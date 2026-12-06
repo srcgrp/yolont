@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { createForge, parseGitAddress, probeForgeType, type ForgeClient, type ForgeType } from "../../src/forge/index.js";
 import { createLlmProvider, type LlmEnv } from "../../src/llm/index.js";
@@ -19,7 +20,8 @@ import {
   scrubPrompt,
   suggestConventions,
 } from "../conventions/generate.js";
-import { replayScores } from "../db/repo.js";
+import { replayScores, upsertProject } from "../db/repo.js";
+import { projectSettingsDir } from "../sync/source.js";
 import { forgeToken } from "../forge.js";
 import { bareHost } from "../paths.js";
 import {
@@ -197,6 +199,44 @@ export function registerSettings(app: FastifyInstance, deps: SettingsDeps): void
 
   app.get("/api/setup/projects", async () => deps.db.prepare("SELECT id, forge_host AS host, path_with_namespace AS path FROM projects WHERE forge_host IS NOT NULL ORDER BY path_with_namespace").all());
 
+  /**
+   * Adds a project by address, checked against its git host with your saved token for that host:
+   * it must exist and you must be able to see it. Stored under the host's own id and path.
+   */
+  app.post<{ Body: { address?: string } }>("/api/setup/projects", async (req, reply) => {
+    const raw = req.body?.address?.trim() ?? "";
+    const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) || raw.includes("@") ? raw : `https://${raw}`;
+    const a = parseGitAddress(withScheme, gitlabBases());
+    if (!a) return bad(reply, "Not a git address or MR/PR URL");
+    const host = bareHost(a.host);
+    try {
+      const fp = await deps.forgeFor(host).getProject(a.projectPath);
+      const id = upsertProject(deps.db, { host, id: fp.id, pathWithNamespace: fp.pathWithNamespace, name: fp.name });
+      return { id, host, path: fp.pathWithNamespace };
+    } catch (err) {
+      return bad(reply, `${host} couldn't confirm ${a.projectPath}: ${msg(err)}`);
+    }
+  });
+
+  /** Writes only for a project the git host confirmed (added above) or that you reviewed. */
+  const known = (p: { host: string; path: string }) =>
+    !!deps.db.prepare("SELECT 1 FROM projects WHERE forge_host = ? AND lower(path_with_namespace) = lower(?)").get(p.host, p.path);
+  const unknown = (reply: FastifyReply) => bad(reply, "Add this project first (Projects → Open checks it with its git host).");
+
+  /** Removes our conventions/zones file (yours, or the memory repo's: the next sync removes it for the team). */
+  const remove = (reply: FastifyReply, p: { host: string; path: string } | null, files: string[], fromRepo: (p: { host: string; path: string }) => boolean) => {
+    if (!p) return bad(reply, "host and path are required");
+    if (!known(p)) return unknown(reply);
+    if (fromRepo(p)) return bad(reply, "This comes from the repo's .yolont/ — delete it there.");
+    const dir = projectSettingsDir(p.host, p.path);
+    const gone = files.map((f) => join(dir, f)).filter((f) => existsSync(f));
+    for (const f of gone) rmSync(f);
+    return { ok: true, removed: gone };
+  };
+
+  app.delete<{ Querystring: Q }>("/api/setup/conventions", async (req, reply) => remove(reply, project(req.query), ["conventions.md"], (p) => currentConventions(p.host, p.path).fromRepo));
+  app.delete<{ Querystring: Q }>("/api/setup/zones", async (req, reply) => remove(reply, project(req.query), ["zones.yaml", "zones.graph.json"], (p) => currentZones(p.host, p.path).fromRepo));
+
   app.get<{ Querystring: Q }>("/api/setup/project", async (req, reply) => {
     const p = project(req.query);
     if (!p) return bad(reply, "host and path are required");
@@ -218,6 +258,7 @@ export function registerSettings(app: FastifyInstance, deps: SettingsDeps): void
   app.put<{ Body: Q & { text: string } }>("/api/setup/conventions", async (req, reply) => {
     const p = project(req.body);
     if (!p || typeof req.body.text !== "string") return bad(reply, "host, path and text are required");
+    if (!known(p)) return unknown(reply);
     if (currentConventions(p.host, p.path).fromRepo) return bad(reply, "This project's conventions come from the repo's .yolont/ — edit them there.");
     try {
       return { ok: true, path: saveConventions(p.host, p.path, req.body.text) };
@@ -283,6 +324,7 @@ export function registerSettings(app: FastifyInstance, deps: SettingsDeps): void
   app.put<{ Body: Q & { text: string } }>("/api/setup/zones", async (req, reply) => {
     const p = project(req.body);
     if (!p || typeof req.body.text !== "string") return bad(reply, "host, path and text are required");
+    if (!known(p)) return unknown(reply);
     if (currentZones(p.host, p.path).fromRepo) return bad(reply, "This project's zones come from the repo's .yolont/ — edit them there.");
     try {
       const out = saveZones(p.host, p.path, req.body.text);
