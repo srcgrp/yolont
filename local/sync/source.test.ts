@@ -21,6 +21,7 @@ import {
   readManifest,
   removeSource,
   reviewMode,
+  setReviewMode,
   shareProject,
   sourceDir,
   sourceFor,
@@ -301,5 +302,41 @@ describe("several memory repos: they switch, never mix", () => {
   it("never shows a token kept in a repo URL", () => {
     expect(displayUrl("https://oauth2:glpat-xyz@gitlab.com/t/data.git")).toBe("https://gitlab.com/t/data.git");
     expect(displayUrl("git@gitlab.com:t/data.git")).toBe("git@gitlab.com:t/data.git");
+  });
+});
+
+describe("switching a memory repo to straight to main", () => {
+  const db = openDb(":memory:");
+  const host = fakeHost();
+  /** A maintainer merges the member's review branch into main. */
+  const merge = (repo: string) => {
+    const m = teammate(repo);
+    run(m, "merge", "--quiet", "--no-edit", `origin/${memberBranch(loadConfig().member!.id)}`);
+    run(m, "push", "--quiet", "origin", "main");
+  };
+
+  it("goes through a merge request, can't be bypassed by a local edit, and applies once merged", async () => {
+    const repo = bareRepo("agile");
+    await addSource("agile", repo, undefined, HOST);
+    await shareProject("agile", HOST, "g/agile");
+    review(db, "first", "g/agile", 7);
+    expect((await syncSource(db, getSource("agile"), host)).review).toBeDefined(); // review mode by default
+    merge(repo);
+
+    // Switching sends the manifest change through the merge request; main still says review.
+    setReviewMode(sourceDir("agile"), false);
+    review(db, "second", "g/agile", 7);
+    const before = run(repo, "rev-parse", "main");
+    expect((await syncSource(db, getSource("agile"), host)).review).toBeDefined();
+    expect(run(repo, "rev-parse", "main")).toBe(before);
+
+    // Merged: every later sync pushes straight to main.
+    merge(repo);
+    await syncSource(db, getSource("agile"), host); // picks up main's new mode
+    review(db, "third", "g/agile", 7);
+    const r = await syncSource(db, getSource("agile"), host);
+    expect(r.review).toBeUndefined();
+    expect(r.sent).toBe(1);
+    expect(run(teammate(repo), "grep", "-l", "third")).toMatch(/records\//);
   });
 });

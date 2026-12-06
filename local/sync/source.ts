@@ -63,6 +63,26 @@ export function reviewMode(dir: string): boolean {
   return parsed.success ? parsed.data.review : true;
 }
 
+/**
+ * The mode the team's main has. Sync uses this, not the clone's file: a local edit can't take a
+ * member out of review mode, so switching to direct push itself goes through a merge request.
+ * Falls back to the clone before main has a manifest (a new, empty repo).
+ */
+async function teamReviewMode(dir: string, main: string): Promise<boolean> {
+  let text: string | null = null;
+  for (const name of [MANIFEST, "ethos-source.yaml"]) text ??= await git(dir, ["show", `origin/${main}:${name}`]).catch(() => null);
+  if (text === null) return reviewMode(dir);
+  const parsed = Manifest.safeParse(yaml.load(text) ?? {});
+  return parsed.success ? parsed.data.review : true;
+}
+
+/** Sets `review:` in the clone's manifest; the next sync sends it (as a merge request while main says review: true). */
+export function setReviewMode(dir: string, review: boolean): void {
+  const file = manifestFile(dir);
+  const current = existsSync(file) ? ((yaml.load(readFileSync(file, "utf8")) ?? {}) as Record<string, unknown>) : { projects: [] };
+  writeFileSync(file, `# Yolont memory repo: the projects using it. review: true = members send changes as merge requests.\n${yaml.dump({ ...current, review })}`);
+}
+
 function writeManifest(dir: string, projects: Set<ProjectKey>): void {
   const file = manifestFile(dir);
   const current = existsSync(file) ? ((yaml.load(readFileSync(file, "utf8")) ?? {}) as Record<string, unknown>) : { review: true };
@@ -299,7 +319,7 @@ async function mainBranch(dir: string): Promise<string> {
  */
 async function prepareBranch(dir: string, member: string): Promise<{ review: boolean; main: string; branch: string }> {
   const main = await mainBranch(dir);
-  const review = reviewMode(dir);
+  const review = await teamReviewMode(dir, main);
   const branch = memberBranch(member);
   if (review && (await git(dir, ["rev-parse", "--abbrev-ref", "HEAD"])).trim() !== branch) {
     const exists = await git(dir, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]).then(() => true, () => false);
