@@ -864,9 +864,10 @@ yolont sync
   the repo's `yolont-source.yaml`). Every sync, and so every review with `autoSync`, then pushes
   straight to `main`: teammates get it on their next sync, and a record you fix or delete later
   syncs the same way. gitleaks still checks everything first. Members need push rights on `main`.
-  The mode is read from `main`, not your clone, so the switch itself goes through your merge
-  request and applies to everyone once merged. Switching back to merge requests is pushed to
-  `main` at once.
+  The mode is read from `main`, not your clone. The wizard pushes the switch to `main` at once,
+  and everyone switches on their next sync. If `main` is protected, the push is refused and the
+  switch waits in your merge request: allow Developers to push to `main` (GitLab: Settings →
+  Repository → Protected branches), or have a maintainer merge it.
 - **The MR** opens automatically if you've saved a token for that host. Otherwise sync prints a
   link to open it yourself.
 

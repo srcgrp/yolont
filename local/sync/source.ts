@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { userInfo } from "node:os";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import yaml from "js-yaml";
@@ -81,6 +81,46 @@ export function setReviewMode(dir: string, review: boolean): void {
   const file = manifestFile(dir);
   const current = existsSync(file) ? ((yaml.load(readFileSync(file, "utf8")) ?? {}) as Record<string, unknown>) : { projects: [] };
   writeFileSync(file, `# Yolont memory repo: the projects using it. review: true = members send changes as merge requests.\n${yaml.dump({ ...current, review })}`);
+}
+
+/** How the team sends right now (main's manifest), next to what your clone says. They differ while a switch waits in your merge request. */
+export async function sendingMode(name: string): Promise<{ team: boolean; local: boolean }> {
+  const dir = sourceDir(name);
+  return { team: await teamReviewMode(dir, await mainBranch(dir)), local: reviewMode(dir) };
+}
+
+/**
+ * Switches the team's sending mode now: commits only the manifest change on top of main (in a
+ * throwaway worktree, so your branch and unsent records are untouched) and pushes it. The host's
+ * branch protection decides, not this file: a protected main rejects the push and the change
+ * goes through your merge request instead ("review" in the result).
+ */
+export function switchSendingMode(db: DatabaseSync, source: SourceConfig, review: boolean, opts: { requestReview?: RequestReview } = {}): Promise<{ pushed: boolean; why?: string; sync: SyncResult }> {
+  return queued(source.name, async () => {
+    const dir = sourceDir(source.name);
+    const main = await mainBranch(dir);
+    await git(dir, ["fetch", "--quiet", "--prune"], 120_000);
+    const tmp = mkdtempSync(join(tmpdir(), "yolont-mode-"));
+    const wt = join(tmp, "wt");
+    let pushed = false;
+    let why: string | undefined;
+    try {
+      await git(dir, ["worktree", "add", "--quiet", "--detach", wt, `origin/${main}`]);
+      setReviewMode(wt, review);
+      if (await commit(wt, `yolont: send ${review ? "through merge requests" : "straight to main"}`)) {
+        await git(wt, ["push", "--quiet", "origin", `HEAD:refs/heads/${main}`], 120_000);
+        await git(dir, ["fetch", "--quiet", "origin", main], 120_000);
+      }
+      pushed = true;
+    } catch (err) {
+      why = (err as Error).message;
+    } finally {
+      await git(dir, ["worktree", "remove", "--force", wt]).catch(() => {});
+      rmSync(tmp, { recursive: true, force: true });
+    }
+    setReviewMode(dir, review); // rejected: your next sync carries it in your merge request
+    return { pushed, why, sync: await syncNow(db, source, opts.requestReview ?? requestReview) };
+  });
 }
 
 function writeManifest(dir: string, projects: Set<ProjectKey>): void {

@@ -38,7 +38,7 @@ import { scanDiffForSecrets } from "../../src/checks/secrets.js";
 import { DEFAULT_RUBRIC_PATH, bareHost } from "../paths.js";
 import { runInteractiveReview } from "../review/interactiveReview.js";
 import { openDb } from "../db/client.js";
-import { addSource, checkSource, displayUrl, getSource, isKeptLocal, keepLocal, pendingToSend, removeSource, reviewMode, setReviewMode, sourceDir, waitingForMerge, pullSource, shareProject, sourceFor, sourcesForHost, stopUsing, syncSource, type SourceStatus, type SyncResult } from "../sync/source.js";
+import { addSource, checkSource, displayUrl, getSource, isKeptLocal, keepLocal, pendingToSend, removeSource, sendingMode, switchSendingMode, sourceDir, waitingForMerge, pullSource, shareProject, sourceFor, sourcesForHost, stopUsing, syncSource, type SourceStatus, type SyncResult } from "../sync/source.js";
 import type { ImportResult } from "../sync/records.js";
 import type { SourceConfig } from "../config/config.js";
 import { agentSetups, onPath } from "./agents.js";
@@ -801,21 +801,22 @@ async function teamMenu(address: GitAddress): Promise<void> {
     if (chosen) await offerSync(chosen, false);
     return;
   }
+  const mode = await sendingMode(source.name).catch(() => null);
   const choice = await ask<string>(
     select({
       message: `Memory repo ${source.name}`,
       options: [
         { value: "sync", label: "Sync now" },
-        reviewMode(sourceDir(source.name))
-          ? { value: "mode", label: "Sending: through merge requests", hint: "switch the team to straight to main" }
-          : { value: "mode", label: "Sending: straight to main", hint: "switch the team to merge requests" },
+        mode?.team === false
+          ? { value: "mode", label: "Sending: straight to main", hint: "switch the team to merge requests" }
+          : { value: "mode", label: "Sending: through merge requests", hint: mode && !mode.local ? "your switch to straight to main waits in your merge request" : "switch the team to straight to main" },
         { value: "switch", label: "Switch to another memory repo (or none)" },
         { value: "back", label: "Back" },
       ],
     }),
   );
   if (choice === "sync") await offerSync(source, false);
-  if (choice === "mode") await sendingMode(source);
+  if (choice === "mode") await sendingMenu(source, mode?.team ?? true);
   if (choice === "switch") {
     const chosen = await chooseMemoryRepo(address);
     if (chosen && chosen.name !== source.name) await offerSync(chosen, false);
@@ -823,21 +824,33 @@ async function teamMenu(address: GitAddress): Promise<void> {
 }
 
 /**
- * Team-wide: the repo's manifest says how members send. Straight to main = every review is shared
- * on the next sync (after each review with autoSync); fix or delete a record later and that syncs too.
+ * Team-wide: main's manifest says how members send. Straight to main = every review is shared on
+ * the next sync (after each review with autoSync); fix or delete a record later and that syncs too.
  */
-async function sendingMode(source: SourceConfig): Promise<void> {
-  const dir = sourceDir(source.name);
-  const review = reviewMode(dir);
+async function sendingMenu(source: SourceConfig, review: boolean): Promise<void> {
   note(
     review
-      ? `Every member's reviews, corrections and memory go straight to main on each sync (after every review when auto sync is on),\nso teammates get them on their next sync. Nothing waits for a merge; a record you change or delete later syncs the same way.\ngitleaks still checks everything before it's sent. Members need push rights on main: unprotect it, or allow pushes for members.\nThis change itself goes through your merge request; once it's merged, everyone sends directly.`
-      : `Every member's changes wait in a merge request until a maintainer merges them into main.\nSlower, but someone checks what's shared. Protect main so pushes go through merge requests.\nThis change is pushed to main now and applies to everyone on their next sync.`,
+      ? `Every member's reviews, corrections and memory go straight to main on each sync (after every review when auto sync is on),\nso teammates get them on their next sync. Nothing waits for a merge; a record you change or delete later syncs the same way.\ngitleaks still checks everything before it's sent. Members need push rights on main (GitLab: Settings → Repository →\nProtected branches → allow Developers to push, or unprotect it).`
+      : `Every member's changes wait in a merge request until a maintainer merges them into main.\nSlower, but someone checks what's shared. Protect main so pushes go through merge requests.`,
     review ? "Send straight to main" : "Send through merge requests",
   );
   if (!(await ask<boolean>(confirm({ message: review ? "Switch the team to straight to main?" : "Switch the team to merge requests?", initialValue: true })))) return;
-  setReviewMode(dir, !review);
-  await runSync(source, "sync");
+  const s = spinner();
+  s.start("Switching");
+  const db = openDb();
+  try {
+    const r = await switchSendingMode(db, source, !review);
+    if (r.pushed) s.stop(`${source.name}: the team now sends ${review ? "straight to main" : "through merge requests"}; everyone switches on their next sync.`);
+    else {
+      s.stop(`${source.name}: main didn't take the switch (${r.why}).`);
+      log.warn(`It waits in your merge request${r.sync.review?.url ? `: ${r.sync.review.url}` : ""}. ${review ? "Members can't push to main yet: allow it on the git host (or have a maintainer merge the request), then sync." : ""}`);
+    }
+  } catch (err) {
+    s.error(`${source.name}: not switched`);
+    log.error((err as Error).message);
+  } finally {
+    db.close();
+  }
 }
 
 function parseAddress(s: string | undefined): GitAddress | null {

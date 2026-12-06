@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -22,6 +22,7 @@ import {
   removeSource,
   reviewMode,
   setReviewMode,
+  switchSendingMode,
   shareProject,
   sourceDir,
   sourceFor,
@@ -338,5 +339,33 @@ describe("switching a memory repo to straight to main", () => {
     expect(r.review).toBeUndefined();
     expect(r.sent).toBe(1);
     expect(run(teammate(repo), "grep", "-l", "third")).toMatch(/records\//);
+  });
+
+  it("the wizard's switch lands on main at once when the host allows it; a protected main keeps it in the merge request", async () => {
+    const open = bareRepo("open");
+    await addSource("open", open, undefined, HOST);
+    await shareProject("open", HOST, "g/open");
+    review(db, "first", "g/open", 8);
+    await syncSource(db, getSource("open"), host);
+    merge(open);
+    const r = await switchSendingMode(db, getSource("open"), false, host);
+    expect(r.pushed).toBe(true);
+    expect(run(open, "show", "main:yolont-source.yaml")).toMatch(/review: false/);
+    review(db, "next", "g/open", 8);
+    expect((await syncSource(db, getSource("open"), host)).review).toBeUndefined();
+
+    const locked = bareRepo("locked");
+    await addSource("locked", locked, undefined, HOST);
+    await shareProject("locked", HOST, "g/locked");
+    review(db, "first", "g/locked", 9);
+    await syncSource(db, getSource("locked"), host);
+    merge(locked);
+    writeFileSync(join(locked, "hooks", "update"), '#!/bin/sh\n[ "$1" = refs/heads/main ] && { echo "protected branch" >&2; exit 1; }\nexit 0\n');
+    chmodSync(join(locked, "hooks", "update"), 0o755);
+    const before = run(locked, "rev-parse", "main");
+    const l = await switchSendingMode(db, getSource("locked"), false, host);
+    expect(l).toMatchObject({ pushed: false, why: expect.stringMatching(/failed to push|protected|rejected/) });
+    expect(l.sync.review).toBeDefined();
+    expect(run(locked, "rev-parse", "main")).toBe(before);
   });
 });
