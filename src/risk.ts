@@ -7,7 +7,8 @@ import { globToRegExp, type ZoneHit } from "./zones/zones.js";
 /**
  * Risk tiers (.yolont/policy.yml): how much human review a PR should get, from what it changes,
  * never from who says what about it. Deterministic, no LLM. Yolont recommends; the forge's branch
- * protection enforces. Report-only for now: the review itself is unchanged.
+ * protection enforces. `mode: report` only shows the tier; `mode: steer` also sets how much of the
+ * rubric the LLM reviews (quick = only `quick.categories`; the rest are left out of the score).
  */
 
 export const RISK_TIERS = ["low", "medium", "high"] as const;
@@ -19,12 +20,15 @@ const approvals = (n: number) => z.number().int().min(0).max(5).default(n);
 
 export const PolicySchema = z.object({
   version: z.literal(1).default(1),
+  mode: z.enum(["report", "steer"]).default("report"),
   approvals: z.object({ low: approvals(0), medium: approvals(1), high: approvals(2) }).default({}),
   depth_by_tier: z.object({ low: DepthEnum.default("quick"), medium: DepthEnum.default("standard"), high: DepthEnum.default("deep") }).default({}),
   always_high: z.array(z.string().min(1)).default([]),
   trusted_authors: z.array(z.string()).default([]),
   automation_authors: z.array(z.string()).default([]),
   automation_tier: TierEnum.default("medium"),
+  /** Quick depth reviews only these LLM categories; [] = no LLM call at all. */
+  quick: z.object({ categories: z.array(z.string()).default(["security", "conventions"]) }).default({}),
 });
 export type Policy = z.infer<typeof PolicySchema>;
 
@@ -67,6 +71,9 @@ export interface RiskInput {
 
 export interface RiskAssessment {
   tier: RiskTier;
+  mode: Policy["mode"];
+  /** Steer only: LLM categories this depth left out (unscored, not 0). */
+  skipped?: string[];
   depth: Depth;
   requiredApprovals: number;
   reasons: string[];
@@ -117,21 +124,48 @@ export function classifyRisk(input: RiskInput): RiskAssessment {
     }
   }
 
-  return { tier, depth: policy.depth_by_tier[tier], requiredApprovals: policy.approvals[tier], reasons };
+  return { tier, mode: policy.mode, depth: policy.depth_by_tier[tier], requiredApprovals: policy.approvals[tier], reasons };
 }
 
 const POLICY_FILE = /(^|\/)\.(yolont|ethos)\/policy\.yml$/;
 
 /**
  * The tier for a diff, or null when tiers are off (no policy). Classifies the old paths too, so a
- * rename out of a red zone or out of .yolont/ still counts. A PR that deletes or moves the policy
- * file away still gets tiered, with the defaults: dropping the file mustn't switch the check off.
+ * rename out of a red zone or out of .yolont/ still counts. A PR that touches the policy file at
+ * all (edits, deletes or moves it) is judged by the defaults, never by its own version: otherwise
+ * it could set its own approvals to 0 or its own review to "no LLM call".
  */
 export function assessRisk(policy: Policy | null, diffText: string, input: Omit<RiskInput, "policy">): RiskAssessment | null {
   const oldPaths = [...diffText.matchAll(/^diff --git a\/(.+?) b\//gm)].map((m) => m[1]!);
   const files = [...new Set([...input.files, ...oldPaths])];
-  const p = policy ?? (files.some((f) => POLICY_FILE.test(f)) ? PolicySchema.parse({}) : null);
+  const p = files.some((f) => POLICY_FILE.test(f)) ? PolicySchema.parse({}) : policy;
   return p && classifyRisk({ ...input, files, policy: p });
+}
+
+/**
+ * Which of the rubric's LLM categories this review sends to the LLM. Only steer + quick narrows it;
+ * standard and deep review everything (deep gets more once verification lands). A quick category
+ * the rubric doesn't have throws: a policy typo must not silently shrink the review.
+ */
+export function categoriesForDepth(policy: Policy, risk: RiskAssessment, llmCategories: string[]): { review: string[]; skipped: string[] } {
+  // risk.mode, not policy.mode: the policy actually applied (assessRisk may have replaced the PR's own).
+  if (risk.mode !== "steer" || risk.depth !== "quick") return { review: llmCategories, skipped: [] };
+  const unknown = policy.quick.categories.filter((c) => !llmCategories.includes(c));
+  if (unknown.length) throw new PolicyError(`policy.yml quick.categories: ${unknown.join(", ")} isn't an LLM category in the rubric (${llmCategories.join(", ") || "none"}). Reviewing everything.`);
+  const keep = new Set(policy.quick.categories);
+  return { review: llmCategories.filter((c) => keep.has(c)), skipped: llmCategories.filter((c) => !keep.has(c)) };
+}
+
+/**
+ * The categories to send to the LLM, and the rest as `notRequested` for scoring (src/scoring/resolve.ts).
+ * Records what was left out on `risk.skipped` for the comment. Throws PolicyError like categoriesForDepth.
+ */
+export function narrowForDepth<T extends { name: string }>(policy: Policy | null, risk: RiskAssessment | undefined, categories: T[]): { categories: T[]; notRequested?: Set<string> } {
+  if (!policy || !risk) return { categories };
+  const { skipped } = categoriesForDepth(policy, risk, categories.map((c) => c.name));
+  if (!skipped.length) return { categories };
+  risk.skipped = skipped;
+  return { categories: categories.filter((c) => !skipped.includes(c.name)), notRequested: new Set(skipped) };
 }
 
 /**
@@ -151,7 +185,11 @@ export function writeRiskOutputs(risk: RiskAssessment, env: NodeJS.ProcessEnv): 
 export function renderRisk(risk: RiskAssessment, escape: (s: string) => string = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")): string[] {
   const emoji = { low: "🟢", medium: "🟡", high: "🔴" }[risk.tier];
   const humans = risk.requiredApprovals === 0 ? "no human approval needed once checks pass" : `recommend ${risk.requiredApprovals} human approval${risk.requiredApprovals > 1 ? "s" : ""}`;
-  const lines = ["", `**Risk:** ${emoji} ${risk.tier.toUpperCase()} · ${humans} · suggested depth ${risk.depth}`];
+  const depth =
+    risk.mode === "steer"
+      ? `depth **${risk.depth}**${risk.skipped?.length ? ` (not reviewed: ${risk.skipped.map(escape).join(", ")})` : ""}`
+      : `suggested depth ${risk.depth}`;
+  const lines = ["", `**Risk:** ${emoji} ${risk.tier.toUpperCase()} · ${humans} · ${depth}`];
   if (risk.reasons.length) {
     lines.push("", "<details><summary>Why this tier</summary>", "");
     for (const r of risk.reasons) lines.push(`- ${escape(r)}`);
@@ -164,11 +202,15 @@ export function renderRisk(risk: RiskAssessment, escape: (s: string) => string =
 export const DEFAULT_ALWAYS_HIGH = [".github/workflows/**", ".gitlab-ci.yml", "**/migrations/**", "**/billing/**"];
 
 /** A commented policy.yml (the wizard writes it; parsePolicy reads it back). */
-export function renderPolicyYaml(p: Pick<Policy, "trusted_authors" | "always_high" | "approvals">): string {
+export function renderPolicyYaml(p: Pick<Policy, "mode" | "trusted_authors" | "always_high" | "approvals" | "quick">): string {
   const list = (xs: string[]) => (xs.length ? "\n" + xs.map((x) => `  - ${JSON.stringify(x)}`).join("\n") : " []");
   return `# Yolont risk tiers: how many humans a PR should get, from what it changes (docs/GUIDE.md "Risk tiers").
 # Yolont only recommends; branch protection enforces. Delete this file to turn risk tiers off.
 version: 1
+# report: show the tier only. steer: low-risk PRs also get a quick review (only quick.categories).
+mode: ${p.mode}
+quick:
+  categories:${list(p.quick.categories)}   # [] = no LLM call for quick PRs
 # Recommended human approvals per tier.
 approvals: { low: ${p.approvals.low}, medium: ${p.approvals.medium}, high: ${p.approvals.high} }
 # Any changed file matching these (zones glob syntax) makes the PR high risk.

@@ -200,7 +200,7 @@ export function scoreFromBase(base: ScoreBase, corrections: BaseCorrection[], we
   const categories = base.map((c) => ({ ...c, weight: weights?.[c.name] ?? c.weight, score: latest.get(c.name) ?? c.score, findings: [] }));
   const { finalScore } = computeFinalScore(categories, 0);
   const override = latest.get(null);
-  return { finalScore: override ?? finalScore, categoryScores: Object.fromEntries(categories.map((c) => [c.name, c.score])), overridden: override !== undefined };
+  return { finalScore: override ?? finalScore, categoryScores: Object.fromEntries(categories.filter((c) => c.available || latest.has(c.name)).map((c) => [c.name, c.score])), overridden: override !== undefined };
 }
 
 export interface ReplayRow {

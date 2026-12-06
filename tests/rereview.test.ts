@@ -158,3 +158,33 @@ describe("scoring and rendering", () => {
     expect(body).not.toMatch(/Round|Pre-existing|still open/);
   });
 });
+
+describe("quick rounds (risk tiers, steer)", () => {
+  const prior = state({
+    findings: [
+      { category: "maintainability", severity: "major", file: "a.ts", issue: "god function", origin: "introduced", firstRound: 1 },
+      { category: "conventions", severity: "minor", file: "a.ts", issue: "bad name", origin: "introduced", firstRound: 1 },
+    ],
+    summaries: { maintainability: "one big function", conventions: "naming" },
+  });
+  const skipped = new Set(["maintainability"]);
+
+  it("doesn't count an unreviewed category's findings as fixed, and keeps them in the state", () => {
+    const cats = new Map([["conventions", { findings: [] as Finding[], summary: "clean now" }]]);
+    expect(tagRound(cats, prior, 2, DIFF, skipped).fixed).toBe(1); // only the conventions one
+    const next = buildState(2, "b2", cats, { prior, skipped });
+    expect(next.findings.map((f) => f.issue)).toEqual(["god function"]);
+    expect(next.summaries).toEqual({ maintainability: "one big function", conventions: "clean now" });
+    expect(next.skipped).toEqual(["maintainability"]);
+  });
+
+  it("a carried quick round stays unscored for what it skipped", () => {
+    const outcome = carriedOutcome(buildState(2, "b2", new Map([["conventions", { findings: [] as Finding[], summary: "" }]]), { prior, skipped }), ["conventions", "maintainability"], "same commit");
+    expect(outcome.status === "ok" && [...(outcome.notRequested ?? [])]).toEqual(["maintainability"]);
+    expect(outcome.status === "ok" && [...outcome.categories.keys()]).toEqual(["conventions"]);
+  });
+
+  it("a full round after a quick one still has no skipped list", () => {
+    expect(buildState(3, "c3", new Map()).skipped).toBeUndefined();
+  });
+});

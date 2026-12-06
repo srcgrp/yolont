@@ -643,6 +643,8 @@ always_high: [".github/workflows/**", ".gitlab-ci.yml", "**/migrations/**"]
 trusted_authors: [alice, bob]               # only they can get the low tier
 automation_authors: ["dependabot[bot]"]     # bots: at least automation_tier
 automation_tier: medium
+mode: report                                # or steer: low-risk PRs get a quick review
+quick: { categories: [security, conventions] }
 ```
 
 | Signal | Tier |
@@ -654,12 +656,28 @@ automation_tier: medium
 | Nothing above | low |
 
 - **Nothing lowers a tier.** Labels, titles, branch names and trusted authors can't. A PR that
-  edits `.yolont/` (including the policy itself) is always high, so nobody can trust themselves
-  in.
+  edits `.yolont/` is always high, and a PR that touches `policy.yml` (edit, delete or move) is
+  judged by the default policy, not its own: nobody can trust themselves in, zero their own
+  approvals or skip their own review. Files left out of the review as generated still count.
 - **With no trusted authors, nothing is low**: every PR gets at least one human.
-- **Yolont only recommends.** Your branch protection or CODEOWNERS enforces. The score, the
-  review and the gate don't change. The *suggested depth* (quick / standard / deep) is a preview:
-  a later version can use it to review low-risk PRs more cheaply and high-risk ones more deeply.
+- **Yolont only recommends.** Your branch protection or CODEOWNERS enforces.
+- **`mode: report`** (the default) only shows the tier. The review, the score and the gate don't
+  change.
+- **`mode: steer`** also sets the review depth (`depth_by_tier`: low → quick, medium → standard,
+  high → deep):
+
+  | Depth | What the LLM reviews |
+  |---|---|
+  | quick | only `quick.categories` (default `security`, `conventions`); `[]` = no LLM call at all |
+  | standard, deep | the whole rubric, as today (deep gets more once finding verification lands) |
+
+  Categories a quick review leaves out are **not scored**, not scored 0: the weights of the rest
+  are rescaled, like a missing job. So a quick score isn't directly comparable with a full one,
+  and with `gate: true` the gate is decided on fewer categories. The comment says which
+  categories were left out. A `quick.categories` name the rubric doesn't have is logged and the
+  PR gets the full review.
+- **Re-reviews and quick rounds.** A quick round can't tell whether a skipped category's findings
+  were fixed, so they stay open and carry to the next round instead of being marked fixed.
 - **In CI** the tier is also an output: GitHub step outputs `risk-tier`, `review-depth`,
   `required-approvals` (give the step `id: yolont` and read `steps.yolont.outputs.risk-tier`);
   GitLab dotenv variables `YOLONT_RISK_TIER`, `YOLONT_REVIEW_DEPTH`, `YOLONT_REQUIRED_APPROVALS`

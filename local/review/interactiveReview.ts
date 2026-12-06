@@ -14,8 +14,8 @@ import { loadRubric } from "../../src/rubric/loader.js";
 import { computeFinalScore, volumeFactor } from "../../src/scoring/engine.js";
 import { DEFAULT_CATEGORY_DESCRIPTIONS, resolveCategory, type LlmOutcome } from "../../src/scoring/resolve.js";
 import type { ScoredCategory } from "../../src/scoring/types.js";
-import { assessRisk, loadPolicy, type RiskAssessment } from "../../src/risk.js";
-import { keepKnownVerdicts, type ZoneReport } from "../../src/zones/zones.js";
+import { assessRisk, loadPolicy, narrowForDepth, type Policy, type RiskAssessment } from "../../src/risk.js";
+import { keepKnownVerdicts, matchZones, type ZoneReport } from "../../src/zones/zones.js";
 import { isCheckoutOf, listConventionFiles, resolveProjectFiles } from "../conventions/resolve.js";
 import { loadConfig } from "../config/config.js";
 import { openDb } from "../db/client.js";
@@ -89,6 +89,7 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
   let sizeFactor: number;
   let zoneReport: ZoneReport | undefined;
   let risk: RiskAssessment | undefined;
+  let policy: Policy | null = null;
   // off | label (named by the review call) | steer (settled first, then type-specific checks)
   const typeMode = parseChangeTypeMode(loadConfig().changeType);
   let changeType: { type: ChangeType; reason: string } | null = null;
@@ -136,7 +137,9 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
     zoneReport = zoneReportFor(db, dbProjectId, projectFiles, diff.files, (level, msg) => (level === "warn" ? log.warn(msg) : log.info(pc.dim(msg))));
     if (zoneReport) log.info(`Zones: ${zoneReport.hits.length} of ${zoneReport.zones.length} touched`);
     try {
-      risk = assessRisk(loadPolicy(projectFiles.policy), diff.text, { files: diff.files, lines: diff.stats.added + diff.stats.deleted, maxLines: rubric.max_lines, zoneHits: zoneReport?.hits ?? [], author: mr.authorUsername }) ?? undefined;
+      policy = loadPolicy(projectFiles.policy);
+      const zoneHits = [...(zoneReport?.hits ?? []), ...(zoneReport && diff.omittedFiles.length ? matchZones(zoneReport.zones, diff.omittedFiles) : [])];
+      risk = assessRisk(policy, diff.text, { files: [...diff.files, ...diff.omittedFiles], lines: diff.stats.added + diff.stats.deleted, maxLines: rubric.max_lines, zoneHits, author: mr.authorUsername }) ?? undefined;
       if (risk) printRisk(risk);
     } catch (err) {
       log.warn(`${(err as Error).message}\nReviewing without risk tiers.`);
@@ -197,13 +200,21 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
       testReportSummary,
     });
 
-    const llmCategories = rubric.categories.filter((c) => c.type === "llm" || c.type === "hybrid");
+    let llmCategories = rubric.categories.filter((c) => c.type === "llm" || c.type === "hybrid");
+    let notRequested: Set<string> | undefined;
+    try {
+      ({ categories: llmCategories, notRequested } = narrowForDepth(policy, risk, llmCategories));
+      if (notRequested) log.info(`Quick review: ${llmCategories.map((c) => c.name).join(", ") || "no LLM call"} ${pc.dim(`(not reviewed: ${[...notRequested].join(", ")})`)}`);
+    } catch (err) {
+      log.warn((err as Error).message);
+      if (risk) risk.mode = "report";
+    }
     let llmOutcome: LlmOutcome;
 
     if (secretsBlocked) {
       llmOutcome = { status: "skipped", reason: "secrets check" };
     } else if (llmCategories.length === 0) {
-      llmOutcome = { status: "ok", categories: new Map() };
+      llmOutcome = { status: "ok", categories: new Map(), ...(notRequested ? { notRequested } : {}) };
     } else {
       s.start("Running LLM review");
       try {
@@ -255,7 +266,7 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
         }
 
         const categoryMap = new Map(filteredCategories.map((c) => [c.category, { findings: c.findings, summary: c.summary }]));
-        llmOutcome = { status: "ok", categories: categoryMap };
+        llmOutcome = { status: "ok", categories: categoryMap, ...(notRequested ? { notRequested } : {}) };
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         llmOutcome = { status: "error", reason: message };
@@ -318,7 +329,7 @@ export async function runInteractiveReview(opts: ReviewOptions): Promise<void> {
     mergeRequestId: mrRow.id,
     scoredAt: new Date().toISOString(),
     finalScore,
-    categoryScores: Object.fromEntries(scoredCategories.map((c) => [c.name, c.score])),
+    categoryScores: Object.fromEntries(scoredCategories.filter((c) => c.available).map((c) => [c.name, c.score])),
     findings: scoredCategories.flatMap((c) => c.findings.map((f) => ({ ...f, category: c.name }))),
     source: "llm_live",
     volumeFactor: sizeFactor,

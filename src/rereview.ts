@@ -30,6 +30,8 @@ const ReviewStateSchema = z.object({
   sha: z.string().min(1),
   findings: z.array(StoredFindingSchema),
   summaries: z.record(z.string()).default({}),
+  /** Categories this round didn't review (quick depth): their findings are the last review's. */
+  skipped: z.array(z.string()).optional(),
 });
 
 export type StoredFinding = z.infer<typeof StoredFindingSchema>;
@@ -108,8 +110,9 @@ export function similar(a: string, b: string): boolean {
  * issue, so a match is usually near-exact. A mismatch only mislabels new vs still open —
  * scores never depend on it.
  */
-export function tagRound(categories: Map<string, { findings: Finding[] }>, prior: ReviewState | null, round: number, diffText: string): { fixed: number } {
-  const unmatched = new Set(prior && prior.round < round ? prior.findings : []);
+export function tagRound(categories: Map<string, { findings: Finding[] }>, prior: ReviewState | null, round: number, diffText: string, skipped: Set<string> = new Set()): { fixed: number } {
+  // A category this round didn't review can't tell what got fixed: its findings stay open.
+  const unmatched = new Set(prior && prior.round < round ? prior.findings.filter((f) => !skipped.has(f.category)) : []);
   for (const [category, { findings }] of categories) {
     for (const f of findings) {
       f.origin = classifyOrigin(f, diffText);
@@ -121,7 +124,13 @@ export function tagRound(categories: Map<string, { findings: Finding[] }>, prior
   return { fixed: unmatched.size };
 }
 
-export function buildState(round: number, sha: string, categories: Map<string, { findings: Finding[]; summary: string }>): ReviewState {
+export function buildState(
+  round: number,
+  sha: string,
+  categories: Map<string, { findings: Finding[]; summary: string }>,
+  carry: { prior: ReviewState | null; skipped: Set<string> } = { prior: null, skipped: new Set() },
+): ReviewState {
+  const kept = (carry.prior?.findings ?? []).filter((f) => carry.skipped.has(f.category));
   const findings: StoredFinding[] = [...categories].flatMap(([category, c]) =>
     c.findings.map((f) => ({
       category,
@@ -133,17 +142,23 @@ export function buildState(round: number, sha: string, categories: Map<string, {
       firstRound: f.firstRound ?? round,
     })),
   );
+  findings.push(...kept);
   findings.sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]);
-  const summaries = Object.fromEntries([...categories].map(([k, c]) => [k, c.summary.slice(0, 300)]));
-  return { v: 1, round, sha, findings: findings.slice(0, MAX_STORED), summaries };
+  const summaries = {
+    ...Object.fromEntries([...carry.skipped].flatMap((k) => (carry.prior?.summaries[k] !== undefined ? [[k, carry.prior.summaries[k]!]] : []))),
+    ...Object.fromEntries([...categories].map(([k, c]) => [k, c.summary.slice(0, 300)])),
+  };
+  return { v: 1, round, sha, findings: findings.slice(0, MAX_STORED), summaries, ...(carry.skipped.size ? { skipped: [...carry.skipped] } : {}) };
 }
 
 /** The last round's findings as an LLM outcome, for rounds that don't call the LLM. */
 export function carriedOutcome(state: ReviewState, categoryNames: string[], why: string): LlmOutcome {
+  const skipped = new Set(state.skipped ?? []);
   return {
     status: "ok",
+    ...(skipped.size ? { notRequested: skipped } : {}),
     categories: new Map(
-      categoryNames.map((name) => [
+      categoryNames.filter((name) => !skipped.has(name)).map((name) => [
         name,
         {
           findings: state.findings

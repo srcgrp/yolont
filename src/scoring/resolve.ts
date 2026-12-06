@@ -11,7 +11,7 @@ export const DEFAULT_CATEGORY_DESCRIPTIONS: Record<string, string> = {
 export type LlmOutcome =
   | { status: "skipped"; reason: string }
   | { status: "error"; reason: string }
-  | { status: "ok"; categories: Map<string, { findings: Finding[]; summary: string }> };
+  | { status: "ok"; categories: Map<string, { findings: Finding[]; summary: string }>; notRequested?: Set<string> };
 
 export type DetPartialResult = { score: number; available: boolean; note?: string };
 
@@ -112,6 +112,10 @@ function resolveLlmComponent(
   }
   if (llmOutcome.status === "error") {
     return { available: true, score: 0, findings: [], note: `LLM parse error: ${llmOutcome.reason}` };
+  }
+  // Left out by a quick review (src/risk.ts): unscored, so the weights renormalise. Not 0.
+  if (llmOutcome.notRequested?.has(categoryName)) {
+    return { available: false, score: 50, findings: [], note: "not reviewed at this depth" };
   }
   const found = llmOutcome.categories.get(categoryName);
   if (!found) {

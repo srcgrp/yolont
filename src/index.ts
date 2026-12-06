@@ -19,7 +19,7 @@ import { buildState, carriedOutcome, planReview, readState, tagRound, withState,
 import { computeFinalScore, volumeFactor } from "./scoring/engine.js";
 import { DEFAULT_CATEGORY_DESCRIPTIONS, resolveCategory, type LlmOutcome } from "./scoring/resolve.js";
 import type { CategoryResult } from "./scoring/types.js";
-import { assessRisk, loadPolicy, writeRiskOutputs, type RiskAssessment } from "./risk.js";
+import { assessRisk, loadPolicy, narrowForDepth, writeRiskOutputs, type Policy, type RiskAssessment } from "./risk.js";
 import { keepKnownVerdicts, loadZoneGraph, loadZones, matchZones, type ZoneReport } from "./zones/zones.js";
 import {
   renderComment,
@@ -185,19 +185,30 @@ async function main(): Promise<number> {
     console.error(`[yolont] ${(err as Error).message} — continuing without zones.`);
   }
 
-  // Risk tier (.yolont/policy.yml): reported only, never changes the review or the score.
+  // Risk tier (.yolont/policy.yml). `mode: steer` + quick depth narrows the LLM categories below.
   let risk: RiskAssessment | undefined;
+  let policy: Policy | null = null;
   try {
-    risk = assessRisk(loadPolicy(policyPath), diff.text, { files: diff.files, lines: diff.stats.added + diff.stats.deleted, maxLines: rubric.max_lines, zoneHits: zoneReport?.hits ?? [], author: mr.authorUsername }) ?? undefined;
-    if (risk) {
-      console.log(`[yolont] Risk: ${risk.tier} (${risk.reasons.join("; ") || "no risk signals"}).`);
-      writeRiskOutputs(risk, env);
-    }
+    policy = loadPolicy(policyPath);
+    // Generated files are left out of the review, not out of the tier: a "generated" header is the PR's to write.
+    const zoneHits = [...(zoneReport?.hits ?? []), ...(zoneReport && diff.omittedFiles.length ? matchZones(zoneReport.zones, diff.omittedFiles) : [])];
+    risk = assessRisk(policy, diff.text, { files: [...diff.files, ...diff.omittedFiles], lines: diff.stats.added + diff.stats.deleted, maxLines: rubric.max_lines, zoneHits, author: mr.authorUsername }) ?? undefined;
+    if (risk) console.log(`[yolont] Risk: ${risk.tier} (${risk.reasons.join("; ") || "no risk signals"}).`);
   } catch (err) {
     console.error(`[yolont] ${(err as Error).message} — continuing without risk tiers.`);
   }
 
-  const llmCategories = rubric.categories.filter((c) => c.type === "llm" || c.type === "hybrid");
+  const allLlmCategories = rubric.categories.filter((c) => c.type === "llm" || c.type === "hybrid");
+  let llmCategories = allLlmCategories;
+  let notRequested: Set<string> | undefined;
+  try {
+    ({ categories: llmCategories, notRequested } = narrowForDepth(policy, risk, allLlmCategories));
+    if (notRequested) console.log(`[yolont] Quick review (risk ${risk!.tier}): ${llmCategories.map((c) => c.name).join(", ") || "no LLM call"}; not reviewed: ${[...notRequested].join(", ")}.`);
+  } catch (err) {
+    console.error(`[yolont] ${(err as Error).message}`);
+    if (risk) risk.mode = "report"; // reviewed everything: show the depth as a suggestion only
+  }
+  if (risk) writeRiskOutputs(risk, env);
   let llmOutcome: LlmOutcome;
   // No one to confirm in CI: steer trusts the hints or the classifier; label asks the review call.
   const typeMode = parseChangeTypeMode(env.YOLONT_CHANGE_TYPE ?? env.ETHOS_CHANGE_TYPE);
@@ -206,11 +217,11 @@ async function main(): Promise<number> {
   if (buildBroken) {
     llmOutcome = { status: "skipped", reason: "build/lint job failed this pipeline" };
   } else if (llmCategories.length === 0) {
-    llmOutcome = { status: "ok", categories: new Map() };
+    llmOutcome = { status: "ok", categories: new Map(), ...(notRequested ? { notRequested } : {}) };
   } else if (plan?.mode === "carry" && prior) {
     const why = plan.reason === "cap" ? "carried: round cap reached" : "carried: same commit as the last review";
     console.log(`[yolont] Re-review: ${why} — no LLM call.`);
-    llmOutcome = carriedOutcome(prior, llmCategories.map((c) => c.name), why);
+    llmOutcome = carriedOutcome(prior, allLlmCategories.map((c) => c.name), why);
   } else {
     try {
       const provider = createLlmProvider(env);
@@ -240,7 +251,7 @@ async function main(): Promise<number> {
           zones: zoneReport?.hits,
           changeType: typeMode === "steer" ? changeType?.type : undefined,
           askChangeType: typeMode === "label" && !changeType,
-          priorFindings: prior && prior.sha !== mr.sha ? prior.findings : undefined,
+          priorFindings: prior && prior.sha !== mr.sha ? prior.findings.filter((f) => !notRequested?.has(f.category)) : undefined,
         }),
       );
       if (zoneReport) zoneReport.verdicts = keepKnownVerdicts(response.zone_verdicts, zoneReport.hits);
@@ -259,7 +270,7 @@ async function main(): Promise<number> {
 
       const filteredCategories = await filterNoiseWithJev(response.categories, diff.text, env, authorHistorySummary);
       const categoryMap = new Map(filteredCategories.map((c) => [c.category, { findings: c.findings, summary: c.summary }]));
-      llmOutcome = { status: "ok", categories: categoryMap };
+      llmOutcome = { status: "ok", categories: categoryMap, ...(notRequested ? { notRequested } : {}) };
     } catch (err) {
       const reason = err instanceof LlmParseError ? err.message : (err as Error).message;
       console.error(`[yolont] LLM review failed: ${reason}`);
@@ -277,11 +288,13 @@ async function main(): Promise<number> {
     return rubric.gate ? 1 : 0;
   }
 
-  // A new round only counts once the LLM actually reviewed it: a broken build or an LLM error keeps the old state.
+  // A new round only counts once the LLM actually reviewed it: a broken build, an LLM error or a
+  // quick review with no LLM categories keeps the old state. Skipped categories keep their findings.
   let fixed = 0;
-  if (plan?.mode === "full" && llmOutcome.status === "ok") {
-    fixed = tagRound(llmOutcome.categories, prior, plan.round, diff.text).fixed;
-    nextState = buildState(plan.round, mr.sha, llmOutcome.categories);
+  if (plan?.mode === "full" && llmOutcome.status === "ok" && !(notRequested && llmCategories.length === 0)) {
+    const skipped = notRequested ?? new Set<string>();
+    fixed = tagRound(llmOutcome.categories, prior, plan.round, diff.text, skipped).fixed;
+    nextState = buildState(plan.round, mr.sha, llmOutcome.categories, { prior, skipped });
     if (plan.usedLabel) await forge.removeLabel(projectId, mrIid, rr.label);
   }
 
@@ -309,7 +322,8 @@ async function main(): Promise<number> {
     sha: mr.sha,
     scoredAt: new Date().toISOString(),
     finalScore,
-    categoryScores: Object.fromEntries(scoredCategories.map((c) => [c.name, c.score])),
+    // Unscored categories (a quick review, a missing job) aren't a 50 for the author.
+    categoryScores: Object.fromEntries(scoredCategories.filter((c) => c.available).map((c) => [c.name, c.score])),
     topFindings: scoredCategories
       .flatMap((c) => c.findings.filter((f) => f.origin !== "pre-existing").map((f) => f.issue))
       .slice(0, 5),

@@ -16,7 +16,7 @@ outputs:
   risk-tier:
     description: "low | medium | high"
   review-depth:
-    description: "quick | standard | deep (suggested; the review itself doesn't change yet)"
+    description: "quick | standard | deep (applied only with `mode: steer`)"
   required-approvals:
     description: Recommended number of human approvals for this tier
 

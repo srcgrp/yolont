@@ -30,6 +30,7 @@ import {
 } from "../conventions/generate.js";
 import { currentZones, draftZones, generateZones, keepMatching, renderZonesYaml, saveZones, skipZones, zonesPrompt } from "../zones/generate.js";
 import { parseZones, ZonesError } from "../../src/zones/zones.js";
+import { loadRubric } from "../../src/rubric/loader.js";
 import { DEFAULT_ALWAYS_HIGH, loadPolicy, parsePolicy, PolicyError, renderPolicyYaml, type Policy } from "../../src/risk.js";
 import { listAuthors } from "../db/repo.js";
 import { repoYolontDir, resolveProjectFiles } from "../conventions/resolve.js";
@@ -500,7 +501,8 @@ async function changeTypeMenu(): Promise<void> {
 
 function riskLabel(address: GitAddress): string {
   try {
-    return resolveProjectFiles(address.host, address.projectPath).policy ? "On" : "Off";
+    const p = loadPolicy(resolveProjectFiles(address.host, address.projectPath).policy);
+    return p ? (p.mode === "steer" ? "Steer" : "Report") : "Off";
   } catch {
     return "Off";
   }
@@ -542,6 +544,29 @@ async function riskMenu(address: GitAddress): Promise<void> {
   if (action === "edit") {
     raw = editInEditor(readFileSync(existing!, "utf8"), "policy.yml");
   } else {
+    const mode = await ask<Policy["mode"]>(
+      select({
+        message: "What should the tier do?",
+        initialValue: current?.mode ?? "report",
+        options: [
+          { value: "report", label: "Report", hint: "show the tier and recommended approvals; the review is unchanged" },
+          { value: "steer", label: "Steer", hint: "also: low-risk PRs get a quick review (fewer categories, cheaper)" },
+        ],
+      }),
+    );
+    let quick = current?.quick.categories ?? ["security", "conventions"];
+    if (mode === "steer") {
+      const rubricPath = resolveProjectFiles(address.host, address.projectPath).rubric;
+      const names = loadRubric(rubricPath).categories.filter((c) => c.type === "llm" || c.type === "hybrid").map((c) => c.name);
+      quick = await ask(
+        multiselect({
+          message: "Quick review checks only these (none = no LLM call for low-risk PRs; the rest stay out of the score)",
+          options: names.map((n) => ({ value: n, label: n })),
+          initialValues: quick.filter((n) => names.includes(n)),
+          required: false,
+        }),
+      );
+    }
     const host = bareHost(address.host);
     const known = [...new Set(listAuthors(openDb()).filter((a) => bareHost(a.host) === host).map((a) => a.username))];
     const picked = known.length
@@ -574,7 +599,7 @@ async function riskMenu(address: GitAddress): Promise<void> {
     );
     const split = (v: string) => v.split(",").map((x) => x.trim()).filter(Boolean);
     const [low, medium, high] = split(appr).map(Number) as [number, number, number];
-    raw = renderPolicyYaml({ trusted_authors: [...new Set([...(picked as string[]), ...split(extra)])], always_high: split(paths), approvals: { low, medium, high } });
+    raw = renderPolicyYaml({ mode, quick: { categories: quick }, trusted_authors: [...new Set([...(picked as string[]), ...split(extra)])], always_high: split(paths), approvals: { low, medium, high } });
     if ((picked as string[]).length + split(extra).length === 0) log.warn("No trusted authors: every PR is at least medium (one human).");
   }
 

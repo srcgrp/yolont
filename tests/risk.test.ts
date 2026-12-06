@@ -2,7 +2,10 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { assessRisk, classifyRisk, DEFAULT_ALWAYS_HIGH, parsePolicy, PolicyError, renderPolicyYaml, renderRisk, writeRiskOutputs, type RiskInput } from "../src/risk.js";
+import { RubricSchema } from "../src/rubric/schema.js";
+import { computeFinalScore } from "../src/scoring/engine.js";
+import { resolveCategory, type LlmOutcome } from "../src/scoring/resolve.js";
+import { assessRisk, classifyRisk, narrowForDepth, DEFAULT_ALWAYS_HIGH, parsePolicy, PolicyError, renderPolicyYaml, renderRisk, writeRiskOutputs, type RiskInput } from "../src/risk.js";
 import type { ZoneHit } from "../src/zones/zones.js";
 
 const policy = parsePolicy("version: 1\ntrusted_authors: [Alice]\nautomation_authors: ['dependabot[bot]']\nalways_high: ['**/migrations/**']\n");
@@ -59,6 +62,12 @@ describe("assessRisk", () => {
     expect(assessRisk(null, "diff --git a/.yolont/policy.yml b/.yolont/policy.yml\ndeleted file mode 100644\n", { ...base, files: [".yolont/policy.yml"] })?.tier).toBe("high");
     expect(assessRisk(null, "diff --git a/.yolont/policy.yml b/docs/p.yml\n", { ...base, files: ["docs/p.yml"] })?.tier).toBe("high");
   });
+  it("a PR that edits the policy gets the default policy, not its own", () => {
+    const evil = parsePolicy("mode: steer\napprovals: { high: 0 }\ndepth_by_tier: { high: quick }\nquick: { categories: [] }\ntrusted_authors: [alice]\n");
+    const risk = assessRisk(evil, "diff --git a/.yolont/policy.yml b/.yolont/policy.yml\n", { ...base, files: [".yolont/policy.yml"] })!;
+    expect(risk).toMatchObject({ tier: "high", requiredApprovals: 2, mode: "report", depth: "deep" });
+    expect(narrowForDepth(evil, risk, [{ name: "security" }, { name: "conventions" }]).categories).toHaveLength(2);
+  });
   it("classifies a rename's old path too", () => {
     expect(assessRisk(policy, "diff --git a/db/migrations/1.sql b/old/1.sql\n", { ...base, files: ["old/1.sql"] })?.reasons.join()).toMatch(/always-high/);
   });
@@ -73,9 +82,9 @@ describe("policy file", () => {
   });
 
   it("the wizard's YAML reads back as written", () => {
-    const back = parsePolicy(renderPolicyYaml({ trusted_authors: ["alice", "o'neil"], always_high: DEFAULT_ALWAYS_HIGH, approvals: { low: 0, medium: 2, high: 3 } }));
-    expect(back).toMatchObject({ trusted_authors: ["alice", "o'neil"], always_high: DEFAULT_ALWAYS_HIGH, approvals: { low: 0, medium: 2, high: 3 } });
-    expect(parsePolicy(renderPolicyYaml({ trusted_authors: [], always_high: [], approvals: { low: 0, medium: 1, high: 2 } })).trusted_authors).toEqual([]);
+    const back = parsePolicy(renderPolicyYaml({ mode: "steer", quick: { categories: ["security", "conventions"] }, trusted_authors: ["alice", "o'neil"], always_high: DEFAULT_ALWAYS_HIGH, approvals: { low: 0, medium: 2, high: 3 } }));
+    expect(back).toMatchObject({ mode: "steer", quick: { categories: ["security", "conventions"] }, trusted_authors: ["alice", "o'neil"], always_high: DEFAULT_ALWAYS_HIGH, approvals: { low: 0, medium: 2, high: 3 } });
+    expect(parsePolicy(renderPolicyYaml({ mode: "report", quick: { categories: [] }, trusted_authors: [], always_high: [], approvals: { low: 0, medium: 1, high: 2 } }))).toMatchObject({ mode: "report", quick: { categories: [] }, trusted_authors: [] });
   });
 });
 
@@ -83,15 +92,46 @@ describe("outputs and comment", () => {
   it("appends GitHub outputs and writes a GitLab dotenv", () => {
     const dir = mkdtempSync(join(tmpdir(), "yolont-risk-"));
     const env = { GITHUB_OUTPUT: join(dir, "out"), YOLONT_OUTPUT_FILE: join(dir, "risk.env") };
-    writeRiskOutputs({ tier: "high", depth: "deep", requiredApprovals: 2, reasons: [] }, env);
+    writeRiskOutputs({ tier: "high", mode: "report", depth: "deep", requiredApprovals: 2, reasons: [] }, env);
     expect(readFileSync(env.GITHUB_OUTPUT, "utf8")).toBe("risk-tier=high\nreview-depth=deep\nrequired-approvals=2\n");
     expect(readFileSync(env.YOLONT_OUTPUT_FILE, "utf8")).toContain("YOLONT_RISK_TIER=high\n");
   });
 
   it("renders the tier, the approvals and escaped reasons", () => {
-    const text = renderRisk({ tier: "high", depth: "deep", requiredApprovals: 2, reasons: ["red zone 'pay' (<script>.ts)"] }).join("\n");
+    const text = renderRisk({ tier: "high", mode: "report", depth: "deep", requiredApprovals: 2, reasons: ["red zone 'pay' (<script>.ts)"] }).join("\n");
     expect(text).toContain("🔴 HIGH · recommend 2 human approvals");
     expect(text).toContain("&lt;script&gt;");
-    expect(renderRisk({ tier: "low", depth: "quick", requiredApprovals: 0, reasons: [] }).join("\n")).toContain("no human approval needed");
+    expect(renderRisk({ tier: "low", mode: "report", depth: "quick", requiredApprovals: 0, reasons: [] }).join("\n")).toContain("no human approval needed");
+  });
+});
+
+describe("steer: quick depth", () => {
+  const cats = [{ name: "security" }, { name: "conventions" }, { name: "maintainability" }];
+  const steer = parsePolicy("mode: steer\nquick: { categories: [security] }\n");
+  const low = classifyRisk({ files: ["README.md"], lines: 1, maxLines: 500, zoneHits: [], policy: steer });
+
+  it("narrows only for steer + quick", () => {
+    expect(narrowForDepth(null, low, cats).categories).toHaveLength(3);
+    expect(narrowForDepth(parsePolicy("quick: { categories: [security] }"), { ...low, mode: "report" }, cats).notRequested).toBeUndefined();
+    expect(narrowForDepth(steer, { ...low, depth: "standard" }, cats).categories).toHaveLength(3);
+    const risk = { ...low };
+    const r = narrowForDepth(steer, risk, cats);
+    expect(r.categories.map((c) => c.name)).toEqual(["security"]);
+    expect([...r.notRequested!]).toEqual(["conventions", "maintainability"]);
+    expect(risk.skipped).toEqual(["conventions", "maintainability"]);
+    expect(renderRisk(risk).join("\n")).toContain("depth **quick** (not reviewed: conventions, maintainability)");
+  });
+
+  it("[] means no LLM categories; an unknown name throws instead of shrinking the review", () => {
+    expect(narrowForDepth(parsePolicy("mode: steer\nquick: { categories: [] }"), low, cats).categories).toEqual([]);
+    expect(() => narrowForDepth(parsePolicy("mode: steer\nquick: { categories: [securty] }"), low, cats)).toThrow(/securty/);
+  });
+
+  it("a category left out is unscored, not 0: the weights renormalise", () => {
+    const rubric = RubricSchema.parse({ version: 1, categories: [{ name: "security", weight: 50, type: "llm" }, { name: "maintainability", weight: 50, type: "llm" }] });
+    const outcome: LlmOutcome = { status: "ok", categories: new Map([["security", { findings: [], summary: "ok" }]]), notRequested: new Set(["maintainability"]) };
+    const results = rubric.categories.map((c) => resolveCategory(c, new Map(), outcome, rubric.severity_penalties));
+    expect(results[1]).toMatchObject({ available: false, note: expect.stringContaining("not reviewed at this depth") });
+    expect(computeFinalScore(results, 70).finalScore).toBe(100);
   });
 });

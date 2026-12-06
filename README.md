@@ -210,7 +210,8 @@ server that hands your coding agent the same playbook the reviewer uses.
   rounds so a coding agent can't loop all night.
 - **Says how many humans a PR needs.** Risk tiers come from what the PR changes (red zones, CI
   files, migrations, size), never from its title or author, and the comment recommends 0, 1 or 2
-  approvals for your branch protection to enforce.
+  approvals for your branch protection to enforce. Optionally, low-risk PRs get a cheaper quick
+  review.
 - **Coaches before it grades.** Inside your coding agent (MCP), the same rules, zones and your
   past lessons guide the code before the PR exists, so the review has less to find.
 - **Fails closed.** No gitleaks, no LLM call. Tokens are only ever sent to their own host.
