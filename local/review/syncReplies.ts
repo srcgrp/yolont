@@ -31,7 +31,10 @@ export async function syncRepliesForMr(db: DatabaseSync, forge: ForgeClient, for
   const me = await forge.getCurrentUser();
   const threadsById = new Map((await forge.listMrDiscussionThreads(forgeProject, mrIid)).map((t) => [t.discussionId, t.notes]));
   for (const t of tracked) {
-    const replies = (threadsById.get(t.discussion_id) ?? []).filter((n) => n.id !== t.posted_note_id && n.authorUsername !== me.username);
+    const notes = threadsById.get(t.discussion_id) ?? [];
+    // The thread's poster isn't a reply. That's you, unless the thread came from a teammate's memory repo.
+    const poster = notes.find((n) => n.id === t.posted_note_id)?.authorUsername ?? me.username;
+    const replies = notes.filter((n) => n.id !== t.posted_note_id && n.authorUsername !== poster);
     let changed = false;
     for (const reply of replies) {
       const outcome = insertFindingResponse(db, { findingDiscussionId: t.id, noteId: reply.id, authorUsername: reply.authorUsername, body: reply.body, createdAt: reply.createdAt });

@@ -109,6 +109,9 @@ CREATE TABLE IF NOT EXISTS finding_discussions (
   -- edited in place on every change so the thread shows only the latest decision.
   decision_note_id INTEGER,
   decision_sync_error TEXT,
+  -- NULL = posted from this machine; else the memory repo it was imported from (read-only here:
+  -- no decision notes are posted on someone else's thread)
+  origin TEXT,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
   UNIQUE (merge_request_id, file, line, issue)
 );

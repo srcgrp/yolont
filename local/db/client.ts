@@ -59,6 +59,9 @@ function migrate(db: DatabaseSync): void {
     db.exec("ALTER TABLE finding_discussions ADD COLUMN decision_note_id INTEGER");
     db.exec("ALTER TABLE finding_discussions ADD COLUMN decision_sync_error TEXT");
   }
+  if (!discussionCols.some((c) => c.name === "origin")) {
+    db.exec("ALTER TABLE finding_discussions ADD COLUMN origin TEXT");
+  }
 
   const scoresCols = db.prepare("PRAGMA table_info(scores)").all() as { name: string }[];
   if (!scoresCols.some((c) => c.name === "volume_factor")) {

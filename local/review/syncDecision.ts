@@ -35,7 +35,7 @@ export async function syncFindingDecision(
        JOIN projects p ON p.id = mr.project_id
        JOIN finding_discussions fd ON fd.merge_request_id = f.merge_request_id AND fd.file IS f.file AND fd.line IS f.line AND fd.issue = f.issue
        LEFT JOIN finding_votes fv ON fv.finding_id = f.id
-       WHERE f.id = ?`,
+       WHERE f.id = ? AND fd.origin IS NULL`, // a teammate's thread (imported) isn't yours to post on
     )
     .get(findingId) as
     | {
