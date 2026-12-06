@@ -192,10 +192,20 @@ describe("posted finding threads and their replies", () => {
     expect(exportRecords(a, scope("ma")).written).toHaveLength(1);
     importRecords(b, scope("mb"));
     expect(listFindingsForMr(b, bMr)[0]!.replies.map((r) => r.body)).toEqual(["fixed", "and tested"]);
-    // b doesn't echo a's thread back in its own files.
+    // b re-reviews: its newer review replaces a's score, and its file now carries a's thread.
+    upsertScore(b, { mergeRequestId: bMr, scoredAt: "2026-01-05T00:00:00Z", finalScore: 80, categoryScores: { conventions: 80, tests: 80 }, findings: [{ category: "tests", severity: "minor", issue: "new one", file: "b.ts", line: 1 }], source: "llm_live", base });
     exportRecords(b, scope("mb"));
-    const bFiles = readdirSync(join(sourceProjectDir(dir, WORK)), { recursive: true }).filter((p) => String(p).includes("/mb/"));
-    expect(bFiles.every((p) => !readFileSync(join(sourceProjectDir(dir, WORK), String(p)), "utf8").includes("abc123"))).toBe(true);
+    importRecords(a, scope("ma"));
+    expect(a.prepare("SELECT origin FROM scores").get()).toMatchObject({ origin: "acme" });
+    // a's thread came back unchanged: still a's own (votes may post on it), replies intact.
+    const back = listFindingsForMr(a, mr).find((x) => x.issue === "bad name")!;
+    expect(back).toMatchObject({ own_thread: true });
+    expect(back.replies).toHaveLength(2);
+    // A fresh teammate who only sees b's newer review still gets a's thread and replies.
+    expect(exportRecords(a, scope("ma")).deleted).toHaveLength(1); // a's review file goes: b's replaced it
+    const c = openDb(":memory:");
+    importRecords(c, scope("mc"));
+    expect(c.prepare("SELECT count(*) AS n FROM finding_responses").get()).toEqual({ n: 2 });
   });
 
   it("rejects a thread id that isn't a forge id; an old record without threads still imports", () => {

@@ -402,9 +402,9 @@ function findingId(db: DatabaseSync, mrId: number, f: z.infer<typeof FindingRef>
   return row?.id;
 }
 
-/** Your own posted threads (origin NULL: an imported one goes back to its own poster's file). Omitted when none, so older files stay byte-identical. */
+/** Every posted thread on the MR, yours and imported: a re-review by a teammate replaces your score (and its file), so the newest review carries all of them. Import only merges, so a thread coming back is a no-op. Omitted when none, so older files stay byte-identical. */
 function threadsOf(db: DatabaseSync, mrId: number): { threads?: z.infer<typeof Thread>[] } {
-  const rows = db.prepare(`SELECT * FROM finding_discussions WHERE merge_request_id = ? AND origin IS NULL ORDER BY id`).all(mrId) as unknown as { id: number; discussion_id: string; posted_note_id: number; category: string; severity: string; file: string | null; line: number | null; issue: string }[];
+  const rows = db.prepare(`SELECT * FROM finding_discussions WHERE merge_request_id = ? ORDER BY id`).all(mrId) as unknown as { id: number; discussion_id: string; posted_note_id: number; category: string; severity: string; file: string | null; line: number | null; issue: string }[];
   if (rows.length === 0) return {};
   const replies = db.prepare(`SELECT note_id, author_username, body, created_at FROM finding_responses WHERE finding_discussion_id = ? ORDER BY note_id`);
   return {

@@ -226,6 +226,8 @@ export function ReviewDetailPage({ mergeRequestId, onBack }: { mergeRequestId: n
         />
       ))}
 
+      <EarlierThreads detail={detail} syncToGitlab={syncToGitlab} onChanged={load} />
+
       {detail.zoneHits.length > 0 && (
         <div style={{ marginTop: 24 }}>
           <div className="row" style={{ marginBottom: 10 }}>
@@ -421,6 +423,36 @@ function TierBadge({ finding }: { finding: Pick<Finding, "tier" | "verification"
   if (finding.verification?.verdict === "disputed") return <Badge tone="red" title="Voters rejected it; kept because it's critical">disputed</Badge>;
   if (finding.tier === "nit") return <Badge tone="neutral" title="Real but minor style/cleanup; penalized less">nit</Badge>;
   return null;
+}
+
+/** A re-review replaces the score, but threads posted on earlier rounds stay open on the MR and keep getting replies. */
+function EarlierThreads({ detail, syncToGitlab, onChanged }: { detail: ReviewDetail; syncToGitlab: boolean; onChanged: () => void }) {
+  const current = new Set(detail.scores.flatMap((s) => s.findings.map((f) => findingKey(f))));
+  const earlier = detail.findings.filter((f) => f.has_thread && !current.has(findingKey(f)));
+  if (earlier.length === 0) return null;
+  return (
+    <Card padded={false} title={`Threads from earlier rounds (${earlier.length})`} subtitle="Posted on a previous review of this MR; replies still arrive with Get latest replies">
+      <div className="list-divided">
+        {earlier.map((f) => (
+          <div key={f.id} className="finding-row">
+            <div className="row" style={{ marginBottom: 6 }}>
+              <SeverityBadge severity={f.severity} />
+              {f.category && <Badge tone="neutral">{f.category}</Badge>}
+              {f.file && (
+                <code className="file-chip">
+                  {f.file}
+                  {f.line ? `:${f.line}` : ""}
+                </code>
+              )}
+            </div>
+            <div style={{ lineHeight: 1.5 }}>{f.issue}</div>
+            <FindingThread finding={f} />
+            <FindingControls finding={f} syncToGitlab={syncToGitlab} onChanged={onChanged} />
+          </div>
+        ))}
+      </div>
+    </Card>
+  );
 }
 
 function FindingThread({ finding }: { finding: Finding }) {
