@@ -3,7 +3,7 @@ import type { ForgeClient } from "../../src/forge/types.js";
 import { loadConfig } from "../config/config.js";
 import { getSecret } from "../config/secrets.js";
 import { openDb } from "../db/client.js";
-import { insertCorrection, insertFindingDiscussion, upsertMergeRequest, upsertProject, upsertScore } from "../db/repo.js";
+import { insertCorrection, insertFindingDiscussion, listAuthorFindingResponses, upsertMergeRequest, upsertProject, upsertScore } from "../db/repo.js";
 import { buildPanel } from "./server.js";
 
 const TOKEN = "t0ken-for-tests-only-xxxxxxxx";
@@ -248,24 +248,33 @@ describe("source filter", () => {
 });
 
 describe("review page: get latest replies", () => {
-  it("stores new replies, updates edited ones, skips mine and the bot's own note", async () => {
+  it("stores new and edited replies from everyone, the poster's included; skips the finding and decision notes", async () => {
     let body = "Good point, fixed in 3f2a";
     const note = (id: number, authorUsername: string, text: string) => ({ id, authorUsername, body: text, system: false, createdAt: "2026-11-30T10:00:00Z" });
     const forge: Partial<ForgeClient> = {
       getCurrentUser: async () => ({ username: "me", id: 1 }),
       listMrDiscussionThreads: async (project, mrIid) => {
         expect([project, mrIid]).toEqual([42, 7]);
-        return [{ discussionId: "d1", notes: [note(100, "me", "finding"), note(101, "alice", body), note(102, "me", "thanks")] }];
+        return [
+          { discussionId: "d1", notes: [note(100, "me", "finding"), note(101, "alice", body), note(102, "me", "thanks"), note(103, "me", "✅ **Maintainer confirmed this finding.** agreed")] },
+          // A teammate's thread (from the memory repo): their own answer is a reply, their decision note isn't.
+          { discussionId: "d2", notes: [note(200, "bob", "finding"), note(201, "bob", "see the RFC on this"), note(202, "bob", "↩️ **Finding withdrawn — the contributor was right.**")] },
+        ];
       },
     };
     const { db, call } = await panel(forge);
     const projectId = upsertProject(db, { host: "git.example.com", id: 42, pathWithNamespace: "g/app", name: "app" });
     const mr = upsertMergeRequest(db, { projectId, mrIid: 7, authorUsername: "alice", sha: "s", title: "fix", mergedAt: null, source: "live" });
     insertFindingDiscussion(db, { mergeRequestId: mr.id, discussionId: "d1", category: "security", severity: "major", issue: "x", postedNoteId: 100 });
-    const replies = () => db.prepare(`SELECT note_id, body FROM finding_responses`).all();
+    insertFindingDiscussion(db, { mergeRequestId: mr.id, discussionId: "d2", category: "tests", severity: "minor", issue: "y", postedNoteId: 200 });
+    const replies = () => db.prepare(`SELECT note_id, body FROM finding_responses WHERE note_id = 101`).all();
+    const ids = () => (db.prepare(`SELECT note_id FROM finding_responses ORDER BY note_id`).all() as { note_id: number }[]).map((r) => r.note_id);
 
     const first = await call("POST", `/api/reviews/${mr.id}/sync-replies`);
-    expect(first.json()).toMatchObject({ tracked: 1, newReplies: 1, updatedReplies: 0, threads: 1 });
+    expect(first.json()).toMatchObject({ tracked: 2, newReplies: 3, updatedReplies: 0, threads: 2 });
+    expect(ids()).toEqual([101, 102, 201]);
+    // The panel shows every reply; memory learns only from what the MR author said.
+    expect(listAuthorFindingResponses(db, { host: "git.example.com", username: "alice" }).map((r) => r.note_id)).toEqual([101]);
     expect(replies()).toEqual([{ note_id: 101, body }]);
 
     expect((await call("POST", `/api/reviews/${mr.id}/sync-replies`)).json()).toMatchObject({ newReplies: 0, updatedReplies: 0, threads: 0 });
@@ -278,7 +287,7 @@ describe("review page: get latest replies", () => {
   });
 
   it("reports a git host error instead of failing silently", async () => {
-    const { db, call } = await panel({ getCurrentUser: async () => { throw new Error("401 Unauthorized"); } });
+    const { db, call } = await panel({ listMrDiscussionThreads: async () => { throw new Error("401 Unauthorized"); } });
     const projectId = upsertProject(db, { host: "git.example.com", id: 42, pathWithNamespace: "g/app", name: "app" });
     const mr = upsertMergeRequest(db, { projectId, mrIid: 7, authorUsername: "alice", sha: "s", title: "fix", mergedAt: null, source: "live" });
     insertFindingDiscussion(db, { mergeRequestId: mr.id, discussionId: "d1", category: "security", severity: "major", issue: "x", postedNoteId: 100 });

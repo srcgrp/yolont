@@ -23,18 +23,22 @@ export interface SyncRepliesResult {
  * MR. Read + DB only, no LLM cost; turning replies into insights is a separate `distill`.
  * Shared by `yolont sync-replies` and the panel's review page.
  */
+/** A note `renderDecision` wrote (syncDecision.ts): what Yolont posts, not what a person said. */
+export const isDecisionNote = (body: string) => /^(✅ \*\*Maintainer confirmed this finding\.\*\*|↩️ \*\*Finding withdrawn — the contributor was right\.\*\*|🏷️ `)/u.test(body.trim());
+
 export async function syncRepliesForMr(db: DatabaseSync, forge: ForgeClient, forgeProject: ProjectRef, mrIid: number, mergeRequestId: number): Promise<SyncRepliesResult> {
   const tracked = listFindingDiscussionsForMr(db, mergeRequestId);
   const result: SyncRepliesResult = { tracked: tracked.length, newReplies: 0, updatedReplies: 0, threads: 0 };
   if (tracked.length === 0) return result;
 
-  const me = await forge.getCurrentUser();
   const threadsById = new Map((await forge.listMrDiscussionThreads(forgeProject, mrIid)).map((t) => [t.discussionId, t.notes]));
   for (const t of tracked) {
     const notes = threadsById.get(t.discussion_id) ?? [];
-    // The thread's poster isn't a reply. That's you, unless the thread came from a teammate's memory repo.
-    const poster = notes.find((n) => n.id === t.posted_note_id)?.authorUsername ?? me.username;
-    const replies = notes.filter((n) => n.id !== t.posted_note_id && n.authorUsername !== poster);
+    // Every human reply counts, the reviewer's own included (a teammate answering on the thread they
+    // posted is a reply too). Only Yolont's notes are skipped: the finding itself and decision notes,
+    // ours by id and a teammate's by their fixed wording.
+    const poster = notes.find((n) => n.id === t.posted_note_id)?.authorUsername;
+    const replies = notes.filter((n) => n.id !== t.posted_note_id && n.id !== t.decision_note_id && !(n.authorUsername === poster && isDecisionNote(n.body)));
     let changed = false;
     for (const reply of replies) {
       const outcome = insertFindingResponse(db, { findingDiscussionId: t.id, noteId: reply.id, authorUsername: reply.authorUsername, body: reply.body, createdAt: reply.createdAt });

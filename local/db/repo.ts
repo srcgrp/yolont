@@ -634,6 +634,7 @@ export interface FindingDiscussionRow {
   file: string | null;
   line: number | null;
   posted_note_id: number;
+  decision_note_id: number | null;
   created_at: string;
 }
 
@@ -690,7 +691,8 @@ export function listAuthorFindingResponses(
        JOIN finding_discussions fd ON fd.id = fr.finding_discussion_id
        JOIN merge_requests mr ON mr.id = fd.merge_request_id
        JOIN projects p ON p.id = mr.project_id
-       WHERE mr.author_username = ? AND p.forge_host = ? AND (? IS NULL OR mr.project_id = ?)
+       -- the contributor's own replies: what the MR author said back is what memory learns from
+       WHERE mr.author_username = ? AND fr.author_username = mr.author_username AND p.forge_host = ? AND (? IS NULL OR mr.project_id = ?)
        ORDER BY fr.created_at DESC
        LIMIT ?`,
     )
