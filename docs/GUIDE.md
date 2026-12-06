@@ -1,25 +1,11 @@
 # The Yolont Guide
 
-> *You Only Live Once.* True. That's no reason to merge like it.
-
-```
-  ██╗   ██╗ ██████╗ ██╗      ██████╗ ███╗   ██╗████████╗
-  ╚██╗ ██╔╝██╔═══██╗██║     ██╔═══██╗████╗  ██║╚══██╔══╝
-   ╚████╔╝ ██║   ██║██║     ██║   ██║██╔██╗ ██║   ██║
-    ╚██╔╝  ██║   ██║██║     ██║   ██║██║╚██╗██║   ██║
-     ██║   ╚██████╔╝███████╗╚██████╔╝██║ ╚████║   ██║
-     ╚═╝    ╚═════╝ ╚══════╝ ╚═════╝ ╚═╝  ╚═══╝   ╚═╝
-  PR reviews that look twice
-```
-
 Yolont is an LLM pull request reviewer for **GitHub and GitLab**. It reads a merge request,
 checks it against *your* team's conventions and the parts of the codebase that bite, scores it
 0–100, and posts one comment. Run it in a terminal, where you get the last word on every
 finding, or in CI, where it comments on every MR.
 
-Website: **[srcgrp.dev/yolont](https://srcgrp.dev/yolont)** · Code: [github.com/srcgrp/yolont](https://github.com/srcgrp/yolont)
-
-**In a hurry?**
+Website: **[srcgrp.dev/yolont](https://srcgrp.dev/yolont)** · Code: [github.com/srcgrp/yolont](https://github.com/srcgrp/yolont) · Package: [npmjs.com/package/yolont](https://www.npmjs.com/package/yolont)
 
 ```bash
 cd ~/code/your-project
@@ -27,33 +13,45 @@ npx yolont          # first run: offers to install the `yolont` command, then th
 yolont panel        # browse reviews, authors and memory in your browser
 ```
 
-**Even more in a hurry?** Let your coding agent read this guide for you. Paste this into Claude
-Code, Cursor, Codex or any agent, inside your project:
+## Features at a glance
 
-```text
-Read Yolont's docs:
-https://raw.githubusercontent.com/srcgrp/yolont/main/README.md
-https://raw.githubusercontent.com/srcgrp/yolont/main/docs/GUIDE.md
+**Reviewing**
 
-Then, for the project in this directory:
-1. In a few lines: what Yolont does, and whether it's useful here (git host, team size,
-   stack, existing CI/review tools). Be honest if it isn't worth it.
-2. If it is: check what's missing (Node 22.13+, gitleaks) and list the exact steps.
-   Ask me before installing anything.
-3. Setup needs my tokens and API keys. Don't ask me to paste them here: tell me to run
-   `npx yolont` in my own terminal, and what to pick in each wizard step.
-4. Explain daily use: reviewing a PR, the panel, CI, and connecting you to `yolont mcp`
-   (the wizard's "Connect your coding agent" item) so you can run /yolont-check before I open a PR.
-```
+- GitHub and GitLab (self-hosted too), locally or in CI: [Reviewing a PR](#4-reviewing-a-pr), [GitHub Actions](#13-ci-github-actions), [GitLab](#14-ci-gitlab)
+- Team conventions drafted from your repo, checked rule by rule: [Conventions](#6-conventions)
+- Zones: extra checks for code that runs everywhere or can't be undone: [Zones](#7-zones-where-the-dragons-live)
+- Change type: refactors, features and bug fixes are reviewed differently: [Change type](#9-change-type)
+- Re-reviews that converge (new / still open / fixed) with a round cap: [Re-review and rounds](#re-review-and-rounds)
+- Finding verification: a second pass drops unconfirmed findings and folds nits: [Finding verification](#finding-verification)
+- Risk tiers: recommended human approvals and quick reviews for low risk: [Risk tiers](#risk-tiers)
 
-The [README](../README.md) shows what each step looks like. This guide covers everything
-else.
+**Scoring**
+
+- A 0–100 score computed from findings, weighted and scaled to the change's size: [How the score is made](#5-how-the-score-is-made)
+- Your own weights, with a replay of past reviews: [Weights and the rubric](#8-weights-and-the-rubric)
+- Optional merge gating: [Gating](#gating)
+
+**Learning and teams**
+
+- Corrections and author replies become memory per author and project: [Memory](#10-memory-yolont-learns-from-you)
+- Memory repos share it through git; each member pushes straight to `main` or uses merge requests: [Memory repos](#11-memory-repos-share-it-with-your-team)
+- Findings posted as inline threads; replies and decisions sync both ways: [The panel](#12-the-panel)
+
+**Tools**
+
+- Setup wizard with every value checked before it's saved: [First run: the wizard](#3-first-run-the-wizard)
+- Local panel: reviews, authors, findings, zones and editors for conventions, zones and scoring: [The panel](#12-the-panel)
+- Coding-agent integration (MCP) with a `/yolont-check` pre-PR checklist: [In your coding agent](#before-the-pr-in-your-coding-agent-mcp)
+- Any LLM, including Ollama fully offline: [LLM providers](#15-llm-providers)
+
+**Safety**
+
+- gitleaks before every LLM call (fails closed), tokens bound to their host, local-only panel, no telemetry: [Security model](#17-security-model-the-paranoid-chapter)
 
 ---
 
 ## Table of contents
 
-0. [Why "Yolont"?](#0-why-yolont)
 1. [The 30-second pitch](#1-the-30-second-pitch)
 2. [Install](#2-install)
 3. [First run: the wizard](#3-first-run-the-wizard)
@@ -76,44 +74,7 @@ else.
 20. [Troubleshooting & FAQ](#20-troubleshooting--faq)
 21. [Glossary](#21-glossary)
 
----
-
-## 0. Why "Yolont"?
-
-Every team has That Merge. Friday, 17:58. Two thousand lines. The description says `fix`.
-The reviewer scrolls straight to the bottom and types `LGTM 🚀`. That's a **YOLO merge**.
-
-Yolont is the contraction nobody asked for:
-
-```
-YOLO + n't  →  YOLO-n't  →  yolont
-```
-
-Same pattern as *don't*, *won't*, *shan't*. It means **"not YOLO"**: *you only live once, so
-don't spend it on a postmortem.*
-
-More facts about the name, in descending order of seriousness:
-
-- **It's a real command.** Six lowercase letters, no dashes, no capitals, nothing to
-  shift-key. It sits next to `git` and `grep` and fits in.
-- **It was free.** npm, PyPI, crates.io, Homebrew, and GitHub were all unclaimed. Most good
-  four-letter words were taken in 2014 by packages with one star and a README that says
-  `TODO`. (`nolo`, the obvious opposite of YOLO, was one of them.)
-- **Pronunciation:** "yo-LONT". Rhymes with "don't". Which is the point.
-- **The banner fades from cyan to magenta** because a reviewer should have some joy left too.
-- **Formerly known as:** `pr-score`, then `ethos`. If you see either name in an old pipeline,
-  it still works (see [Renamed from Ethos](#renamed-from-ethos)).
-
-What Yolont is **not**:
-
-- A gatekeeper by default. It posts a score and blocks nothing unless you
-  [turn gating on](#gating).
-- A replacement for human review. It's the colleague who reads every line *before* the human
-  does, so the human can spend their attention on what matters.
-- Something that phones home. No telemetry. Your diff goes only to the LLM *you* configured,
-  and only after a secret scan passes. The only other services are the optional ones you
-  switch on yourself (see [Optional services](#optional-services)). The wizard does ask npm
-  "what's the latest yolont?" (a plain GET, nothing about you); `YOLONT_NO_UPDATE_CHECK=1` stops it.
+[Appendix: Why "Yolont"?](#appendix-why-yolont)
 
 ---
 
@@ -139,6 +100,17 @@ What Yolont is **not**:
 - **Memory repos:** share that memory with your team through a normal git repo, with merge
   requests, so nobody's opinion lands unreviewed. (Yes, the reviewer's memory gets reviewed.
   It's reviews all the way down.)
+
+What Yolont is **not**:
+
+- A gatekeeper by default. It posts a score and blocks nothing unless you
+  [turn gating on](#gating).
+- A replacement for human review. It's the colleague who reads every line *before* the human
+  does, so the human can spend their attention on what matters.
+- Something that phones home. No telemetry. Your diff goes only to the LLM *you* configured,
+  and only after a secret scan passes. The only other services are the optional ones you
+  switch on yourself (see [Optional services](#optional-services)). The wizard does ask npm
+  "what's the latest yolont?" (a plain GET, nothing about you); `YOLONT_NO_UPDATE_CHECK=1` stops it.
 
 ---
 
@@ -1342,3 +1314,31 @@ No. It's a reviewer, not a committer. The fix is your job, and you keep the cred
 <sub>Yolont is source-available under [FSL-1.1-ALv2](../LICENSE.md): use, modify and redistribute it for anything except a
 competing commercial product, and each version becomes Apache-2.0 two years after release.
 Built by people who have been paged at 3am for a one-line change that "couldn't break anything".</sub>
+
+---
+
+## Appendix: Why "Yolont"?
+
+Every team has That Merge. Friday, 17:58. Two thousand lines. The description says `fix`.
+The reviewer scrolls straight to the bottom and types `LGTM 🚀`. That's a **YOLO merge**.
+
+Yolont is the contraction nobody asked for:
+
+```
+YOLO + n't  →  YOLO-n't  →  yolont
+```
+
+Same pattern as *don't*, *won't*, *shan't*. It means **"not YOLO"**: *you only live once, so
+don't spend it on a postmortem.*
+
+More facts about the name, in descending order of seriousness:
+
+- **It's a real command.** Six lowercase letters, no dashes, no capitals, nothing to
+  shift-key. It sits next to `git` and `grep` and fits in.
+- **It was free.** npm, PyPI, crates.io, Homebrew, and GitHub were all unclaimed. Most good
+  four-letter words were taken in 2014 by packages with one star and a README that says
+  `TODO`. (`nolo`, the obvious opposite of YOLO, was one of them.)
+- **Pronunciation:** "yo-LONT". Rhymes with "don't". Which is the point.
+- **The banner fades from cyan to magenta** because a reviewer should have some joy left too.
+- **Formerly known as:** `pr-score`, then `ethos`. If you see either name in an old pipeline,
+  it still works (see [Renamed from Ethos](#renamed-from-ethos)).
