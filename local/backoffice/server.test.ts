@@ -244,6 +244,8 @@ describe("source filter", () => {
     expect(JSON.parse((await call("GET", "/api/sync")).body)).toEqual([]);
     expect(JSON.parse((await call("POST", "/api/sync")).body)).toEqual([]);
     expect((await call("POST", "/api/sync?source=nope")).statusCode).toBe(400);
+    expect(JSON.parse((await call("POST", "/api/sync/reset")).body)).toEqual([]);
+    expect((await call("POST", "/api/sync/reset?source=nope")).statusCode).toBe(400);
   });
 });
 

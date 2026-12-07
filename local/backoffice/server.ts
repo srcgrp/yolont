@@ -40,7 +40,7 @@ import {
 import { computeAuthorTrend } from "../memory/trend.js";
 import { syncFindingDecision, type Vote } from "../review/syncDecision.js";
 import { registerSettings } from "./settings.js";
-import { describeRun, displayUrl, insightSource, ownerOfProject, pendingToSend, projectOwners, waitingForMerge, syncAll, type SourceRun } from "../sync/source.js";
+import { describeReset, describeRun, displayUrl, insightSource, ownerOfProject, pendingToSend, projectOwners, resetSource, waitingForMerge, syncAll, type SourceRun } from "../sync/source.js";
 import type { SourceConfig } from "../config/config.js";
 
 const FINDING_TAGS = [
@@ -155,6 +155,24 @@ export async function buildPanel(opts: PanelOptions): Promise<FastifyInstance> {
     const pick = req.query.source ? all.filter((s) => s.name === req.query.source) : all;
     if (req.query.source && pick.length === 0) return reply.code(400).send({ error: `No team data repo named '${req.query.source}'` });
     return (await runTeamSync(pick)).map((r) => ({ name: r.name, summary: describeRun(r), error: r.error ?? null }));
+  });
+
+  // Discards your unsent memory changes (and a waiting merge request's): the clone and your rows go back to main.
+  app.post<{ Querystring: { source?: string } }>("/api/sync/reset", async (req, reply) => {
+    const all = loadConfig().sources ?? [];
+    const pick = req.query.source ? all.filter((s) => s.name === req.query.source) : all;
+    if (req.query.source && pick.length === 0) return reply.code(400).send({ error: `No team data repo named '${req.query.source}'` });
+    const out: { name: string; summary: string; error: string | null }[] = [];
+    for (const s of pick) {
+      try {
+        const summary = describeReset(s.name, await resetSource(db, s));
+        lastRun.set(s.name, { at: new Date().toISOString(), summary, error: false });
+        out.push({ name: s.name, summary, error: null });
+      } catch (err) {
+        out.push({ name: s.name, summary: `${s.name}: not reset: ${(err as Error).message}`, error: (err as Error).message });
+      }
+    }
+    return out;
   });
 
   app.get("/api/sources", async () => (loadConfig().sources ?? []).map((s) => ({ name: s.name, url: displayUrl(s.url) })));

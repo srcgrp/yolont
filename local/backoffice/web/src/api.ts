@@ -372,6 +372,7 @@ export const api = {
   sources: () => request<{ name: string; url: string }[]>("/api/sources"),
   syncStatus: () => request<{ name: string; toSend: number | null; waiting: number; last: { at: string; summary: string; error: boolean } | null }[]>("/api/sync"),
   syncNow: () => sendJson<{ name: string; summary: string; error: string | null }[]>("/api/sync", "POST"),
+  resetToMain: () => sendJson<{ name: string; summary: string; error: string | null }[]>("/api/sync/reset", "POST"),
   authors: () => getJson<AuthorSummary[]>("/api/authors"),
   authorDetail: (a: AuthorKey) => getJson<AuthorDetail>(`/api/authors/${encodeURIComponent(a.username)}?host=${encodeURIComponent(a.host)}`),
   insights: (author?: string) => getJson<InsightEntry[]>(`/api/insights${author ? `?author=${encodeURIComponent(author)}` : ""}`),

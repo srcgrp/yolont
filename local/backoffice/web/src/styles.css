@@ -103,6 +103,8 @@ pre code { background: none; border: none; padding: 0; }
 .sync-btn:disabled { opacity: .6; cursor: default; }
 .sync-btn.sync-pending { border-color: color-mix(in srgb, var(--amber) 35%, transparent); color: var(--amber); }
 .sync-btn.sync-waiting { border-color: color-mix(in srgb, var(--accent) 35%, transparent); color: var(--accent); }
+.sync-reset { margin-top: 4px; padding: 2px 0; background: none; border: 0; color: var(--t3, var(--t2)); font-size: 11px; cursor: pointer; text-decoration: underline; text-align: left; }
+.sync-reset:hover { color: var(--red, var(--amber)); }
 .sync-label, .breadcrumb-current { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sync-msg { font-size: 11.5px; white-space: pre-wrap; line-height: 1.35; }
 .sidebar-nav { flex: 1; padding: 12px 10px; gap: 18px; }

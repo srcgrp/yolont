@@ -517,13 +517,93 @@ function pruneMissing(db: DatabaseSync, source: string, seen: Set<string>): numb
   for (const table of ["finding_tags", "finding_votes", "insights", "corrections", "scores"]) {
     const rows = db.prepare(`SELECT id, uid FROM ${table} WHERE origin = ?`).all(source) as unknown as { id: number; uid: string }[];
     for (const row of rows.filter((r) => !seen.has(r.uid))) {
-      const mr = table === "corrections" ? (db.prepare(`SELECT merge_request_id FROM corrections WHERE id = ?`).get(row.id) as { merge_request_id: number }).merge_request_id : null;
-      if (table === "insights") db.prepare(`UPDATE finding_votes SET insight_id = NULL WHERE insight_id = ?`).run(row.id);
-      if (table === "corrections") db.prepare(`UPDATE finding_votes SET correction_id = NULL WHERE correction_id = ?`).run(row.id);
-      db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(row.id);
-      if (mr != null) refreshScores(db, mr);
+      deleteRow(db, table, row.id);
       removed++;
     }
   }
   return removed;
+}
+
+function deleteRow(db: DatabaseSync, table: string, id: number): void {
+  const mr = table === "corrections" ? (db.prepare(`SELECT merge_request_id FROM corrections WHERE id = ?`).get(id) as { merge_request_id: number }).merge_request_id : null;
+  if (table === "insights") {
+    db.prepare(`UPDATE finding_votes SET insight_id = NULL WHERE insight_id = ?`).run(id);
+    db.prepare(`UPDATE human_review_comments SET insight_id = NULL WHERE insight_id = ?`).run(id); // "Add to memory" can be done again
+  }
+  if (table === "corrections") db.prepare(`UPDATE finding_votes SET correction_id = NULL WHERE correction_id = ?`).run(id);
+  db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(id);
+  if (mr != null) refreshScores(db, mr);
+}
+
+// ---------------------------------------------------------------- reset
+
+export interface ResetResult {
+  /** Your rows main never had (unsent reviews, corrections, insights, votes, tags): deleted. */
+  discarded: number;
+  /** Your rows you changed since main's copy: put back to it. */
+  reverted: number;
+  /** Your rows main has but you deleted here: brought back. */
+  restored: number;
+}
+
+/**
+ * Makes this DB's own records for the scope match the clone (already reset to main): drops what you
+ * never sent, reverts what you changed, restores what you deleted. Others' rows are untouched.
+ */
+export function resetOwnRecords(db: DatabaseSync, scope: SyncScope): ResetResult {
+  const result: ResetResult = { discarded: 0, reverted: 0, restored: 0 };
+  const main = new Map<string, { rel: string; text: string; record: SyncRecord }>();
+  for (const key of scope.projects) {
+    const rel = join(relProjectDir(key), "records", scope.member);
+    if (!existsSync(join(scope.dir, rel))) continue;
+    for (const name of readdirSync(join(scope.dir, rel)).filter((f) => f.endsWith(".json"))) {
+      const text = readFileSync(join(scope.dir, rel, name), "utf8");
+      const parsed = (() => {
+        try {
+          return SyncRecord.safeParse(JSON.parse(text));
+        } catch {
+          return null;
+        }
+      })();
+      if (parsed?.success && `${parsed.data.uid}.json` === name && belongsTo(parsed.data, key)) main.set(parsed.data.uid, { rel: join(rel, name), text, record: parsed.data });
+    }
+  }
+  const order = ["review", "correction", "insight", "vote", "tag"];
+  const toApply: SyncRecord[] = [];
+  db.exec("BEGIN");
+  try {
+    const own = collectOwnRecords(db, scope);
+    const ownUids = new Set(own.map((o) => o.record.uid));
+    // Children first, so a vote never points at a deleted correction or insight.
+    for (const { record } of [...own].sort((a, b) => order.indexOf(b.record.kind) - order.indexOf(a.record.kind))) {
+      const m = main.get(record.uid);
+      if (m && m.text === `${JSON.stringify(record, null, 2)}\n`) continue;
+      const row = findByUid(db, record);
+      if (!m) {
+        if (row) deleteRow(db, TABLE[record.kind], row.id);
+        result.discarded++;
+        continue;
+      }
+      // Reviews, corrections and insights update in place; a vote or tag is replaced.
+      if (row && (record.kind === "vote" || record.kind === "tag")) deleteRow(db, TABLE[record.kind], row.id);
+      toApply.push(m.record);
+      result.reverted++;
+    }
+    for (const m of main.values()) {
+      if (ownUids.has(m.record.uid) || findByUid(db, m.record)) continue;
+      toApply.push(m.record);
+      result.restored++;
+    }
+    toApply.sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
+    for (const r of toApply) applyRecord(db, r, null);
+    // What main holds is what this DB has sent: later deletions here are sent as deletions.
+    db.prepare(`DELETE FROM sync_exported WHERE source = ?`).run(scope.name);
+    const remember = db.prepare(`INSERT INTO sync_exported (uid, source, path) VALUES (?, ?, ?) ON CONFLICT (uid) DO UPDATE SET source = excluded.source, path = excluded.path`);
+    for (const m of main.values()) remember.run(m.record.uid, scope.name, m.rel);
+    db.exec("COMMIT");
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  }
+  return result;
 }

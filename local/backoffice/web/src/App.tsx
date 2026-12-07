@@ -400,6 +400,42 @@ function TeamSyncButton({ onSynced }: { onSynced: () => void }) {
         <IconRefresh size={14} className={busy ? "spin" : ""} />
         <span className="sync-label">{label}</span>
       </button>
+      {(toSend > 0 || waiting > 0) && !busy && (
+        <button
+          type="button"
+          className="sync-reset"
+          title="Throw away your memory changes that main doesn't have, and go back to the team's main"
+          onClick={async () => {
+            const what = status
+              .filter((s) => s.toSend || s.waiting)
+              .map((s) => `${s.name}: ${[s.toSend ? `${s.toSend} unsent` : "", s.waiting ? `${s.waiting} waiting for merge` : ""].filter(Boolean).join(", ")}`)
+              .join("\n");
+            if (!window.confirm(`Discard your changes?\n${what}\n\nYour reviews, corrections, insights, votes, tags and convention/zone edits that the memory repo's main doesn't have are deleted from this machine, and you get main's latest. Nothing is sent; a waiting merge request's branch is emptied (close it). This can't be undone.`)) return;
+            setBusy(true);
+            setMessage(null);
+            setIsError(false);
+            try {
+              const runs = await api.resetToMain();
+              const failed = runs.filter((r) => r.error);
+              const summary = runs.map((r) => r.summary).join("\n");
+              setMessage(summary);
+              setIsError(failed.length > 0);
+              toast.push(failed.length ? `Reset completed with issues: ${summary}` : "Back to the team's main", failed.length ? "warning" : "success");
+              onSynced();
+            } catch (err) {
+              const msg = (err as Error).message;
+              setMessage(msg);
+              setIsError(true);
+              toast.push(`Reset failed: ${msg}`, "error");
+            } finally {
+              setBusy(false);
+              void load();
+            }
+          }}
+        >
+          Discard my unsent changes
+        </button>
+      )}
       {message && <small className={`sync-msg ${isError ? "text-amber" : "muted"}`}>{message}</small>}
     </div>
   );

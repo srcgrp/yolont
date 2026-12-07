@@ -11,7 +11,7 @@ import { parseGitAddress } from "../../src/forge/index.js";
 import { loadConfig, saveConfig, type YolontConfig, type SourceConfig } from "../config/config.js";
 import { DATA_DIR, bareHost, userProjectDir } from "../paths.js";
 import { forgeFor } from "../forge.js";
-import { SyncRecord, exportRecords, importRecords, projectKey, sourceProjectDir, type ImportResult, type ProjectKey, type SyncScope } from "./records.js";
+import { SyncRecord, exportRecords, importRecords, projectKey, resetOwnRecords, sourceProjectDir, type ImportResult, type ResetResult, type ProjectKey, type SyncScope } from "./records.js";
 
 /**
  * Memory repos ("sources"), git side. Yolont only ever runs the system `git`,
@@ -619,6 +619,41 @@ async function syncNow(db: DatabaseSync, source: SourceConfig, openReview: Reque
   }
   return result;
 }
+
+export interface ResetSourceResult extends ResetResult, ImportResult {
+  /** Review mode: your branch was emptied too, so its merge request shows no changes (close it). */
+  branchReset?: string;
+}
+
+/**
+ * Throws away everything of yours main doesn't have: unsent reviews, corrections, insights, votes,
+ * tags and shared-file edits, plus whatever waits in your merge request. Nothing is sent; the clone
+ * is reset to the freshly fetched main and the DB follows it. Fetch failing stops it (no stale reset).
+ */
+export function resetSource(db: DatabaseSync, source: SourceConfig): Promise<ResetSourceResult> {
+  return queued(source.name, async () => {
+    const dir = sourceDir(source.name);
+    await git(dir, ["fetch", "--quiet", "--prune"], 120_000);
+    // Junk first: an uncommitted edit would stop the branch checkout below.
+    await git(dir, ["reset", "--quiet", "--hard"]);
+    await git(dir, ["clean", "-fdq"]);
+    const { review, main, branch } = await prepareBranch(dir, member(), source);
+    await git(dir, ["reset", "--quiet", "--hard", `origin/${main}`]);
+    await git(dir, ["clean", "-fdq"]);
+    const { exportScope, importScope } = scopes(source);
+    const reset = resetOwnRecords(db, exportScope);
+    const imported = importRecords(db, importScope, true);
+    let branchReset: string | undefined;
+    if (review && (await remoteHas(dir, branch))) {
+      await git(dir, ["push", "--quiet", "--force-with-lease", "origin", `HEAD:refs/heads/${branch}`], 120_000);
+      branchReset = branch;
+    }
+    return { ...imported, ...reset, ...(branchReset ? { branchReset } : {}) };
+  });
+}
+
+export const describeReset = (name: string, r: ResetSourceResult) =>
+  `${name}: reset to main: discarded ${r.discarded}, reverted ${r.reverted}, restored ${r.restored}; got ${r.imported}${r.branchReset ? `; branch ${r.branchReset} emptied, close its merge request` : ""}`;
 
 export interface SourceRun {
   name: string;

@@ -20,7 +20,7 @@ import { applyConfigToEnv, CONFIG_PATH, forgeUrl, loadConfig, saveConfig } from 
 import { importEnv } from "./config/importEnv.js";
 import { CREDENTIALS_PATH, deleteSecret, getSecret, maskSecret, secretBackend, setSecret } from "./config/secrets.js";
 import { migrateLegacyState } from "./legacyMigrate.js";
-import { addSource, describeRun, displayUrl, getSource, keepLocal, pendingToSend, removeSource, reviewMode, shareProject, sourceDir, sourceFor, sourceHost, sourcesForHost, stopUsing, syncAll } from "./sync/source.js";
+import { addSource, describeReset, describeRun, displayUrl, getSource, keepLocal, pendingToSend, removeSource, resetSource, reviewMode, shareProject, sourceDir, sourceFor, sourceHost, sourcesForHost, stopUsing, syncAll } from "./sync/source.js";
 import { parseGitAddress } from "../src/forge/index.js";
 import { bareHost } from "./paths.js";
 import { buildZoneGraph } from "./zones/graph.js";
@@ -320,14 +320,24 @@ async function main(): Promise<void> {
     }
 
     case "sync": {
-      const { values } = parseArgs({ args: rest, options: { source: { type: "string" }, pull: { type: "boolean", default: false } } });
+      const { values } = parseArgs({ args: rest, options: { source: { type: "string" }, pull: { type: "boolean", default: false }, reset: { type: "boolean", default: false } } });
       // No --source: every repo in turn; one failing doesn't stop the others.
       const sources = values.source ? [getSource(values.source)] : (loadConfig().sources ?? []);
       if (sources.length === 0) getSource();
       const db = openDb();
       let failed = 0;
       try {
-        for (const run of await syncAll(db, values.pull ? "pull" : "sync", sources)) {
+        if (values.reset) {
+          for (const s of sources) {
+            try {
+              console.log(`[sync] ${describeReset(s.name, await resetSource(db, s))}`);
+            } catch (err) {
+              failed++;
+              console.error(`[sync] ${s.name}: not reset: ${(err as Error).message}`);
+            }
+          }
+        }
+        for (const run of values.reset ? [] : await syncAll(db, values.pull ? "pull" : "sync", sources)) {
           if (run.error) failed++;
           (run.error ? console.error : console.log)(`[sync] ${describeRun(run)}`);
           for (const f of run.result?.rejected ?? []) console.warn(`[sync] skipped (doesn't belong there): ${f}`);
@@ -360,6 +370,7 @@ async function main(): Promise<void> {
           "  yolont source use <git address> [--source <name>]   (a project uses one memory repo, on its own git host; switches if it had another)",
           "  yolont source stop <git address>   ·   yolont source rm <name> [--force]   ·   yolont source ls",
           "  yolont sync [--pull] [--source <name>]   (send your records and get the team's, every repo unless --source; --pull only gets)",
+          "  yolont sync --reset [--source <name>]   (discard your unsent memory changes: back to the repo's main)",
           "",
           `Git host, token and LLM come from ${CONFIG_PATH} + the OS keychain (shell env overrides).`,
         ].join("\n"),

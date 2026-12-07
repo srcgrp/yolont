@@ -18,6 +18,7 @@ import {
   pendingToSend,
   projectOwners,
   projectSettingsDir,
+  resetSource,
   pullSource,
   readManifest,
   removeSource,
@@ -384,5 +385,62 @@ describe("switching a memory repo to straight to main", () => {
     setSending("locked", "direct");
     review(db, "blocked", "g/locked", 9);
     await expect(syncSource(db, getSource("locked"), host)).rejects.toThrow(/Through merge requests/);
+  });
+});
+
+describe("resetting to main", () => {
+  const db = openDb(":memory:");
+  const host = fakeHost();
+  const insightText = (id: number) => (db.prepare(`SELECT insight_text FROM insights WHERE id = ?`).get(id) as { insight_text: string } | undefined)?.insight_text;
+  const mrOf = (projectId: number) => (db.prepare(`SELECT id FROM merge_requests WHERE project_id = ?`).get(projectId) as { id: number }).id;
+
+  it("drops what you never sent, reverts what you changed, restores what you deleted; sends nothing", async () => {
+    const repo = bareRepo("scratch");
+    await addSource("scratch", repo, undefined, HOST);
+    await shareProject("scratch", HOST, "g/scratch");
+    setSending("scratch", "direct");
+    const mr = mrOf(review(db, "kept", "g/scratch", 11));
+    const sent = insertInsight(db, { authorUsername: "alice", host: HOST, projectId: review(db, "kept", "g/scratch", 11), category: null, insightText: "SENT", evidenceMrIds: [mr] });
+    const gone = insertCorrection(db, { mergeRequestId: mr, category: null, originalScore: 50, correctedScore: 60, reason: "SENT FIX" });
+    await syncSource(db, getSource("scratch"), host);
+    const head = run(repo, "rev-parse", "main");
+
+    // Random local changes: a new insight and correction, an edit, a deletion, a shared-file edit.
+    const junk = insertInsight(db, { authorUsername: "alice", host: HOST, projectId: null, category: null, insightText: "JUNK", evidenceMrIds: [mr] });
+    db.prepare(`INSERT INTO human_review_comments (merge_request_id, author_username, body, created_at, insight_id) VALUES (?, 'bob', 'missed this', '2026-01-01', ?)`).run(mr, junk);
+    insertCorrection(db, { mergeRequestId: mr, category: null, originalScore: 50, correctedScore: 99, reason: "TEST" });
+    db.prepare(`UPDATE insights SET insight_text = 'EDITED' WHERE id = ?`).run(sent);
+    db.prepare(`DELETE FROM corrections WHERE id = ?`).run(gone);
+    const conventions = join(sourceProjectDir(sourceDir("scratch"), projectKey(HOST, "g/scratch")), "conventions.md");
+    writeFileSync(conventions, "scribble\n");
+    expect(await pendingToSend(db, getSource("scratch"))).toBeGreaterThan(0);
+
+    const r = await resetSource(db, getSource("scratch"));
+    expect(r).toMatchObject({ discarded: 2, reverted: 1, restored: 1 });
+    expect(insightText(junk)).toBeUndefined();
+    expect(db.prepare(`SELECT insight_id FROM human_review_comments WHERE body = 'missed this'`).get()).toEqual({ insight_id: null });
+    expect(insightText(sent)).toBe("SENT");
+    expect((db.prepare(`SELECT reason FROM corrections ORDER BY id`).all() as { reason: string }[]).map((c) => c.reason)).toEqual(["SENT FIX"]);
+    expect(existsSync(conventions)).toBe(false); // a new shared file main never had
+    expect(await pendingToSend(db, getSource("scratch"))).toBe(0);
+    expect(run(repo, "rev-parse", "main")).toBe(head); // nothing was pushed
+
+    // Deleting after a reset still goes out as a deletion.
+    db.prepare(`DELETE FROM insights WHERE insight_text = 'SENT'`).run();
+    await syncSource(db, getSource("scratch"), host);
+    const mate = teammate(repo);
+    expect(run(mate, "grep", "-l", "SENT FIX")).toMatch(/records\//); // the restored correction
+    expect(() => run(mate, "grep", "-l", '"text": "SENT"')).toThrow(); // the insight's file is gone
+  });
+
+  it("in review mode, also empties your waiting merge request branch", async () => {
+    setSending("scratch", "review");
+    insertInsight(db, { authorUsername: "alice", host: HOST, projectId: null, category: null, insightText: "WAITING", evidenceMrIds: [mrOf(review(db, "kept", "g/scratch", 11))] });
+    expect((await syncSource(db, getSource("scratch"), host)).review?.waiting).toBe(2); // the insight and the re-review
+    const r = await resetSource(db, getSource("scratch"));
+    expect(r).toMatchObject({ discarded: 1, reverted: 1 });
+    expect(r.branchReset).toBe(memberBranch(loadConfig().member!.id));
+    expect(await waitingForMerge(getSource("scratch"))).toBe(0);
+    expect(await pendingToSend(db, getSource("scratch"))).toBe(0);
   });
 });

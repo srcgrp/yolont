@@ -839,6 +839,11 @@ yolont sync
   Turn it off per repo with `autoSync: false` in `config.yaml`.
 - **Manual:** `yolont sync` (sends and gets), `yolont sync --pull` (only gets),
   `yolont sync --source frontend` (one repo).
+- **Experimented and want it gone?** `yolont sync --reset`, or **Discard my unsent changes** under
+  the panel's sync button. Everything of yours the repo's `main` doesn't have is thrown away on
+  this machine: unsent reviews, corrections, insights, votes and tags, and edits to conventions
+  and zones. Records you changed go back to main's copy, and ones you deleted come back. Nothing
+  is sent. In merge-request mode your branch is emptied too, so close its MR. It can't be undone.
 - **Squash-merged?** Fine. Yolont notices, rebuilds your branch on top of `main`, and carries
   on.
 - **No MRs wanted?** Wizard → **Memory repo → Sending**. It's your own choice, saved in your
@@ -1186,6 +1191,7 @@ yolont source stop <address>
 yolont source rm <name> [--force]
 yolont source ls
 yolont sync [--pull] [--source <name>]
+yolont sync --reset [--source <name>]
 
 yolont config [show]
 yolont config import-env <path to .env>
