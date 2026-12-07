@@ -1,7 +1,8 @@
 import type { DatabaseSync } from "node:sqlite";
 import { changeLabel, type ForgeClient, type ProjectRef } from "../../src/forge/types.js";
 import { openDb } from "../db/client.js";
-import { findProjectId, getMergeRequestByProjectAndIid, insertFindingResponse, listFindingDiscussionsForMr } from "../db/repo.js";
+import { JSON_DATA_START } from "../../src/comment/render.js";
+import { findProjectId, getMergeRequestByProjectAndIid, insertFindingResponse, listFindingDiscussionsForMr, upsertHumanComment } from "../db/repo.js";
 
 export interface SyncRepliesOptions {
   forge: ForgeClient;
@@ -16,6 +17,8 @@ export interface SyncRepliesResult {
   updatedReplies: number;
   /** Threads that got a new or edited reply. */
   threads: number;
+  /** Comments on the MR outside Yolont's threads (reviewers' own findings), new or edited. */
+  humanComments: number;
 }
 
 /**
@@ -23,15 +26,27 @@ export interface SyncRepliesResult {
  * MR. Read + DB only, no LLM cost; turning replies into insights is a separate `distill`.
  * Shared by `yolont sync-replies` and the panel's review page.
  */
+/** Anything Yolont posted: a finding thread's first note, the score comment, a decision note. */
+export const isYolontNote = (body: string) => /^\*\*\[[a-z]+\/[^\]]+\] Yolont finding\*\*/.test(body.trim()) || body.includes(JSON_DATA_START) || isDecisionNote(body);
+
 /** A note `renderDecision` wrote (syncDecision.ts): what Yolont posts, not what a person said. */
 export const isDecisionNote = (body: string) => /^(✅ \*\*Maintainer confirmed this finding\.\*\*|↩️ \*\*Finding withdrawn — the contributor was right\.\*\*|🏷️ `)/u.test(body.trim());
 
 export async function syncRepliesForMr(db: DatabaseSync, forge: ForgeClient, forgeProject: ProjectRef, mrIid: number, mergeRequestId: number): Promise<SyncRepliesResult> {
   const tracked = listFindingDiscussionsForMr(db, mergeRequestId);
-  const result: SyncRepliesResult = { tracked: tracked.length, newReplies: 0, updatedReplies: 0, threads: 0 };
-  if (tracked.length === 0) return result;
+  const result: SyncRepliesResult = { tracked: tracked.length, newReplies: 0, updatedReplies: 0, threads: 0, humanComments: 0 };
 
-  const threadsById = new Map((await forge.listMrDiscussionThreads(forgeProject, mrIid)).map((t) => [t.discussionId, t.notes]));
+  const all = await forge.listMrDiscussionThreads(forgeProject, mrIid);
+  const threadsById = new Map(all.map((t) => [t.discussionId, t.notes]));
+  // Everything outside Yolont's threads: reviewers' own comments, often what the review missed.
+  const ours = new Set(tracked.map((t) => t.discussion_id));
+  for (const t of all) {
+    if (ours.has(t.discussionId)) continue;
+    for (const n of t.notes) {
+      if (isYolontNote(n.body)) continue;
+      if (upsertHumanComment(db, { mergeRequestId, noteId: n.id, authorUsername: n.authorUsername, body: n.body, file: n.file, line: n.line, createdAt: n.createdAt })) result.humanComments++;
+    }
+  }
   for (const t of tracked) {
     const notes = threadsById.get(t.discussion_id) ?? [];
     // Every human reply counts, the reviewer's own included (a teammate answering on the thread they
@@ -52,9 +67,12 @@ export async function syncRepliesForMr(db: DatabaseSync, forge: ForgeClient, for
 }
 
 export const describeSyncReplies = (r: SyncRepliesResult): string =>
-  r.tracked === 0
-    ? "This review has no posted finding threads, so there are no replies to get."
-    : `${r.newReplies} new repl${r.newReplies === 1 ? "y" : "ies"}${r.updatedReplies ? `, ${r.updatedReplies} edited` : ""} across ${r.threads} of ${r.tracked} finding thread(s).`;
+  [
+    r.tracked === 0
+      ? "No Yolont finding threads on this MR."
+      : `${r.newReplies} new repl${r.newReplies === 1 ? "y" : "ies"}${r.updatedReplies ? `, ${r.updatedReplies} edited` : ""} across ${r.threads} of ${r.tracked} finding thread(s).`,
+    `${r.humanComments} new or edited reviewer comment(s).`,
+  ].join(" ");
 
 /** `yolont sync-replies <MR/PR URL>`. */
 export async function runSyncReplies(opts: SyncRepliesOptions): Promise<void> {

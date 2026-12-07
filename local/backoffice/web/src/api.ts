@@ -93,6 +93,8 @@ export interface CommentEntry {
   file: string | null;
   line: number | null;
   created_at: string;
+  /** Set once it was added to memory from the panel. */
+  insight_id?: number | null;
 }
 
 export interface InsightEntry {
@@ -374,6 +376,7 @@ export const api = {
   authorDetail: (a: AuthorKey) => getJson<AuthorDetail>(`/api/authors/${encodeURIComponent(a.username)}?host=${encodeURIComponent(a.host)}`),
   insights: (author?: string) => getJson<InsightEntry[]>(`/api/insights${author ? `?author=${encodeURIComponent(author)}` : ""}`),
   deleteInsight: (id: number) => sendJson(`/api/insights/${id}`, "DELETE"),
+  commentToInsight: (commentId: number, text: string) => sendJson<{ insightId: number }>(`/api/comments/${commentId}/insight`, "POST", { text }),
   commentVolume: () => getJson<CommentVolumeEntry[]>("/api/comment-volume"),
   projects: () => getJson<ProjectEntry[]>("/api/projects"),
   reviews: () => getJson<ReviewSummary[]>("/api/reviews"),

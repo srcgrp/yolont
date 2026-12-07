@@ -3,7 +3,7 @@ import type { ForgeClient } from "../../src/forge/types.js";
 import { loadConfig } from "../config/config.js";
 import { getSecret } from "../config/secrets.js";
 import { openDb } from "../db/client.js";
-import { insertCorrection, insertFindingDiscussion, listAuthorFindingResponses, upsertMergeRequest, upsertProject, upsertScore } from "../db/repo.js";
+import { insertCorrection, insertFindingDiscussion, insertHumanComment, listAuthorFindingResponses, upsertMergeRequest, upsertProject, upsertScore } from "../db/repo.js";
 import { buildPanel } from "./server.js";
 
 const TOKEN = "t0ken-for-tests-only-xxxxxxxx";
@@ -284,6 +284,43 @@ describe("review page: get latest replies", () => {
     expect(replies()).toEqual([{ note_id: 101, body }]);
 
     expect((await call("POST", "/api/reviews/999/sync-replies")).statusCode).toBe(404);
+  });
+
+  it("fetches every human comment outside Yolont's threads, deduped; a reviewer's goes to the author's memory in one step", async () => {
+    let body = "This leaks the session cookie to the analytics script";
+    const note = (id: number, authorUsername: string, text: string, file?: string, line?: number) => ({ id, authorUsername, body: text, system: false, createdAt: `2026-12-01T10:00:0${id % 10}Z`, file, line });
+    const forge: Partial<ForgeClient> = {
+      listMrDiscussionThreads: async () => [
+        { discussionId: "y1", notes: [note(1, "me", "**[major/security] Yolont finding**\n\nx"), note(2, "alice", "fixed")] },
+        { discussionId: "h1", notes: [note(3, "carol", body, "src/a.ts", 12), note(4, "alice", "good catch")] },
+        { discussionId: "s1", notes: [note(5, "me", "## 🟢 PR Score: 90 / 100\n<!-- pr-score-json:start -->{}")] },
+        // A Yolont finding thread this machine didn't post (a teammate's or CI's): still Yolont's.
+        { discussionId: "y2", notes: [note(6, "bob", "**[minor/conventions] Yolont finding**\n\ny")] },
+      ],
+    };
+    const { db, call } = await panel(forge);
+    const projectId = upsertProject(db, { host: "git.example.com", id: 42, pathWithNamespace: "g/app", name: "app" });
+    const mr = upsertMergeRequest(db, { projectId, mrIid: 7, authorUsername: "alice", sha: "s", title: "t", mergedAt: null, source: "live" });
+    insertFindingDiscussion(db, { mergeRequestId: mr.id, discussionId: "y1", category: "security", severity: "major", issue: "x", postedNoteId: 1 });
+    // Mined earlier by backfill, before note ids were kept: matched, not duplicated.
+    insertHumanComment(db, { mergeRequestId: mr.id, authorUsername: "alice", body: "good catch", createdAt: "2026-12-01T10:00:04Z" });
+
+    expect((await call("POST", `/api/reviews/${mr.id}/sync-replies`)).json()).toMatchObject({ newReplies: 1, humanComments: 1 });
+    const comments = () => (db.prepare(`SELECT id, author_username, body, note_id FROM human_review_comments ORDER BY created_at`).all() as { id: number; author_username: string; body: string; note_id: number }[]);
+    expect(comments().map((c) => [c.author_username, c.note_id])).toEqual([["carol", 3], ["alice", 4]]);
+    expect((await call("POST", `/api/reviews/${mr.id}/sync-replies`)).json()).toMatchObject({ humanComments: 0 });
+    body = "This leaks the session cookie to the analytics script (and the error tracker)";
+    expect((await call("POST", `/api/reviews/${mr.id}/sync-replies`)).json()).toMatchObject({ humanComments: 1 });
+    expect(comments()[0]!.body).toBe(body);
+
+    const carol = comments()[0]!.id;
+    expect((await call("POST", `/api/comments/${carol}/insight`, { text: "" })).statusCode).toBe(400);
+    const added = await call("POST", `/api/comments/${carol}/insight`, { text: "Never pass cookies or tokens to third-party scripts." });
+    expect(added.statusCode).toBe(200);
+    expect(db.prepare(`SELECT author_username, host, insight_text FROM insights`).all()).toEqual([{ author_username: "alice", host: "git.example.com", insight_text: "Never pass cookies or tokens to third-party scripts." }]);
+    expect((await call("POST", `/api/comments/${carol}/insight`, { text: "again" })).statusCode).toBe(409);
+    const detail = JSON.parse((await call("GET", `/api/reviews/${mr.id}`)).body);
+    expect(detail.comments.find((c: { id: number }) => c.id === carol).insight_id).toBe(added.json().insightId);
   });
 
   it("reports a git host error instead of failing silently", async () => {

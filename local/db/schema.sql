@@ -38,7 +38,11 @@ CREATE TABLE IF NOT EXISTS human_review_comments (
   body TEXT NOT NULL,
   file TEXT,
   line INTEGER,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  -- the forge note id (NULL for rows mined before it was kept); dedupes re-fetches, follows edits
+  note_id INTEGER,
+  -- set once someone added this comment to memory from the panel
+  insight_id INTEGER REFERENCES insights (id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_human_review_comments_mr ON human_review_comments (merge_request_id);

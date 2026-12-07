@@ -11,7 +11,7 @@ import { DEFAULT_CATEGORY_DESCRIPTIONS, resolveCategory, type LlmOutcome } from 
 import { keepKnownVerdicts, loadZoneGraph, loadZones, matchZones, type Zone, type ZoneGraph, type ZoneReport } from "../../src/zones/zones.js";
 import { resolveProjectFiles } from "../conventions/resolve.js";
 import { openDb } from "../db/client.js";
-import { hasLiveScore, insertHumanComment, markDiscussionsMined, upsertMergeRequest, upsertProject, upsertScore, upsertZoneHits } from "../db/repo.js";
+import { hasLiveScore, upsertHumanComment, markDiscussionsMined, upsertMergeRequest, upsertProject, upsertScore, upsertZoneHits } from "../db/repo.js";
 import { DEFAULT_CONVENTIONS_PATH } from "../paths.js";
 
 export interface BackfillOptions {
@@ -79,8 +79,9 @@ export async function runBackfill(opts: BackfillOptions): Promise<void> {
       const comments = await client.listMrDiscussions(opts.project, mr.iid);
       for (const comment of comments) {
         if (comment.authorUsername === me.username) continue; // exclude the pr-score bot's own notes
-        insertHumanComment(db, {
+        upsertHumanComment(db, {
           mergeRequestId: row.id,
+          noteId: comment.id,
           authorUsername: comment.authorUsername,
           body: comment.body,
           file: comment.file,

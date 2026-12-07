@@ -114,6 +114,33 @@ export function insertHumanComment(
   ).run(c.mergeRequestId, c.authorUsername, c.body, c.file ?? null, c.line ?? null, c.createdAt);
 }
 
+/**
+ * A human comment fetched from the forge, by note id: new, edited (body updated), or already here.
+ * A row mined before note ids were kept (same author, time and text) gets its id instead of a twin.
+ */
+export function upsertHumanComment(
+  db: DatabaseSync,
+  c: { mergeRequestId: number; noteId: number; authorUsername: string; body: string; file?: string; line?: number; createdAt: string },
+): "new" | "updated" | null {
+  const prev = db.prepare(`SELECT id, body FROM human_review_comments WHERE merge_request_id = ? AND note_id = ?`).get(c.mergeRequestId, c.noteId) as { id: number; body: string } | undefined;
+  if (prev) {
+    if (prev.body === c.body) return null;
+    db.prepare(`UPDATE human_review_comments SET body = ? WHERE id = ?`).run(c.body, prev.id);
+    return "updated";
+  }
+  const legacy = db
+    .prepare(`SELECT id FROM human_review_comments WHERE merge_request_id = ? AND note_id IS NULL AND author_username = ? AND created_at = ? AND body = ?`)
+    .get(c.mergeRequestId, c.authorUsername, c.createdAt, c.body) as { id: number } | undefined;
+  if (legacy) {
+    db.prepare(`UPDATE human_review_comments SET note_id = ? WHERE id = ?`).run(c.noteId, legacy.id);
+    return null;
+  }
+  db.prepare(
+    `INSERT INTO human_review_comments (merge_request_id, author_username, body, file, line, created_at, note_id) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  ).run(c.mergeRequestId, c.authorUsername, c.body, c.file ?? null, c.line ?? null, c.createdAt, c.noteId);
+  return "new";
+}
+
 export function upsertScore(
   db: DatabaseSync,
   s: {
@@ -783,6 +810,8 @@ export interface CommentRow {
   file: string | null;
   line: number | null;
   created_at: string;
+  note_id?: number | null;
+  insight_id?: number | null;
 }
 
 export function listAuthorComments(db: DatabaseSync, author: AuthorKey): CommentRow[] {
@@ -929,7 +958,7 @@ export function listCorrectionsForMr(db: DatabaseSync, mergeRequestId: number): 
 
 export function listCommentsForMr(db: DatabaseSync, mergeRequestId: number): CommentRow[] {
   return db
-    .prepare(`SELECT * FROM human_review_comments WHERE merge_request_id = ? ORDER BY created_at DESC`)
+    .prepare(`SELECT * FROM human_review_comments WHERE merge_request_id = ? ORDER BY created_at ASC`)
     .all(mergeRequestId) as unknown as CommentRow[];
 }
 

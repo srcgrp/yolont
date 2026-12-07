@@ -14,6 +14,7 @@ import {
   deleteCorrection,
   deleteFindingVote,
   deleteInsight,
+  insertInsight,
   deleteMergeRequest,
   deleteScore,
   getMergeRequestById,
@@ -344,6 +345,27 @@ export async function buildPanel(opts: PanelOptions): Promise<FastifyInstance> {
   app.delete<{ Params: { id: string } }>("/api/corrections/:id", async (req) => {
     deleteCorrection(db, Number(req.params.id));
     return { ok: true };
+  });
+
+  /**
+   * A reviewer's comment (one the review missed) becomes memory for the MR's author, in their
+   * own words or edited. It's an insight like `distill` makes, so memory repos share it.
+   */
+  app.post<{ Params: { id: string }; Body: { text?: string } }>("/api/comments/:id/insight", async (req, reply) => {
+    const text = req.body?.text?.trim() ?? "";
+    if (!text) return reply.code(400).send({ error: "text is required" });
+    if (text.length > 600) return reply.code(400).send({ error: "Keep it under 600 characters: one lesson, not the whole thread." });
+    const c = db
+      .prepare(
+        `SELECT hrc.id, hrc.merge_request_id, hrc.insight_id, mr.author_username, mr.project_id, p.forge_host FROM human_review_comments hrc
+         JOIN merge_requests mr ON mr.id = hrc.merge_request_id JOIN projects p ON p.id = mr.project_id WHERE hrc.id = ?`,
+      )
+      .get(Number(req.params.id)) as { id: number; merge_request_id: number; insight_id: number | null; author_username: string; project_id: number; forge_host: string | null } | undefined;
+    if (!c) return reply.code(404).send({ error: "not found" });
+    if (c.insight_id && db.prepare(`SELECT 1 FROM insights WHERE id = ?`).get(c.insight_id)) return reply.code(409).send({ error: "Already in memory." });
+    const insightId = insertInsight(db, { authorUsername: c.author_username, host: c.forge_host, projectId: c.project_id, category: null, insightText: text, evidenceMrIds: [c.merge_request_id] });
+    db.prepare(`UPDATE human_review_comments SET insight_id = ? WHERE id = ?`).run(insightId, c.id);
+    return { ok: true, insightId };
   });
 
   app.delete<{ Params: { id: string } }>("/api/insights/:id", async (req) => {

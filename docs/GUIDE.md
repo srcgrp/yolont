@@ -768,6 +768,10 @@ train it.
 2. **Get replies** (optional). If you posted findings as threads and the author replied, click
    **Get latest replies** on that review's page in the panel, or run
    `yolont sync-replies <url>`. New and edited replies are collected, with no LLM cost.
+   It also collects every other comment people left on the MR, outside Yolont's threads. The
+   review page highlights reviewers' comments (anyone but the MR's author): they're usually what
+   the review missed. **Add to memory** turns one into an insight for the author, in your words,
+   so future reviews look for it. Like any insight, it's shared through your memory repo.
 3. **Distill** when a batch has piled up (around 5–10 corrections per author):
    `yolont distill --author alice --project 123`. One LLM call turns corrections and replies
    into a few short **insights**. A plain "fixed it" reply teaches nothing. A reply that shows

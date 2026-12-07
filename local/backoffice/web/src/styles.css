@@ -333,3 +333,6 @@ input[type="checkbox"] { width: 14px; height: 14px; }
   .main { padding: 18px 16px 40px; }
   .nav-kbd { display: none; }
 }
+
+/* A reviewer's own comment: often what the review missed. */
+.finding-row.reviewer-comment { background: color-mix(in srgb, var(--amber) 9%, transparent); box-shadow: inset 3px 0 0 var(--amber); }

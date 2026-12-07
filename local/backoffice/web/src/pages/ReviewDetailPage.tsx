@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, type CorrectionEntry, type Finding, type ReviewDetail, type ScoreEntry, type SyncResult } from "../api.js";
+import { api, type CommentEntry, type CorrectionEntry, type Finding, type ReviewDetail, type ScoreEntry, type SyncResult } from "../api.js";
 import { CategoryBars } from "../components/Charts.js";
 import {
   IconAlertTriangle,
@@ -77,7 +77,6 @@ export function ReviewDetailPage({ mergeRequestId, onBack }: { mergeRequestId: n
     );
   }
 
-  const hasThreads = detail.findings.some((f) => f.has_thread);
   const latestScore = detail.scores[0] ?? null;
   const criticalCount = detail.findings.filter((f) => f.severity === "critical").length;
   const majorCount = detail.findings.filter((f) => f.severity === "major").length;
@@ -147,17 +146,15 @@ export function ReviewDetailPage({ mergeRequestId, onBack }: { mergeRequestId: n
         }
         actions={
           <>
-            {hasThreads && (
-              <Button
-                variant="secondary"
-                loading={replySync.busy}
-                onClick={handleSyncReplies}
-                title="Get the authors' new and edited replies on the findings you posted"
-              >
-                {!replySync.busy && <IconRefresh size={14} />}
-                {replySync.busy ? "Getting replies…" : "Get latest replies"}
-              </Button>
-            )}
+            <Button
+              variant="secondary"
+              loading={replySync.busy}
+              onClick={handleSyncReplies}
+              title="Get new and edited replies on Yolont's threads, and every reviewer comment on this MR"
+            >
+              {!replySync.busy && <IconRefresh size={14} />}
+              {replySync.busy ? "Getting replies…" : "Get latest replies"}
+            </Button>
             <Button variant="danger" loading={deletingReview} onClick={handleDeleteReview}>
               <IconTrash size={14} /> Delete entire review
             </Button>
@@ -252,43 +249,7 @@ export function ReviewDetailPage({ mergeRequestId, onBack }: { mergeRequestId: n
       </div>
 
       <div style={{ marginTop: 24 }}>
-        <Card
-          title={`Mined human comments (${detail.comments.length})`}
-          subtitle={detail.comments.length > 0 ? "Reviewer comments captured from this MR" : undefined}
-          padded={detail.comments.length === 0}
-        >
-          {detail.comments.length === 0 ? (
-            <p className="muted" style={{ margin: 0 }}>
-              None mined for this MR.
-            </p>
-          ) : (
-            <div className="list-divided">
-              {detail.comments.map((c) => (
-                <div key={c.id} className="finding-row">
-                  <div className="row-between" style={{ marginBottom: 6 }}>
-                    <div className="row">
-                      <Badge tone="neutral">
-                        <IconMessage size={12} /> {c.author_username}
-                      </Badge>
-                      {c.file && (
-                        <code className="file-chip">
-                          {c.file}
-                          {c.line ? `:${c.line}` : ""}
-                        </code>
-                      )}
-                    </div>
-                    {c.created_at && (
-                      <span className="muted tabular" style={{ fontSize: 12 }}>
-                        {new Date(c.created_at).toLocaleString()}
-                      </span>
-                    )}
-                  </div>
-                  <div style={{ whiteSpace: "pre-wrap", lineHeight: 1.5 }}>{c.body}</div>
-                </div>
-              ))}
-            </div>
-          )}
-        </Card>
+        <HumanComments comments={detail.comments} mrAuthor={detail.mr.author_username} onChanged={load} />
       </div>
     </div>
   );
@@ -423,6 +384,111 @@ function TierBadge({ finding }: { finding: Pick<Finding, "tier" | "verification"
   if (finding.verification?.verdict === "disputed") return <Badge tone="red" title="Voters rejected it; kept because it's critical">disputed</Badge>;
   if (finding.tier === "nit") return <Badge tone="neutral" title="Real but minor style/cleanup; penalized less">nit</Badge>;
   return null;
+}
+
+/**
+ * Comments people left on the MR outside Yolont's threads. A reviewer's (anyone but the MR's
+ * author) is highlighted: it's usually something the review missed, so it's one click from memory.
+ */
+function HumanComments({ comments, mrAuthor, onChanged }: { comments: CommentEntry[]; mrAuthor: string; onChanged: () => void }) {
+  const toast = useToast();
+  const [editing, setEditing] = useState<number | null>(null);
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const missed = comments.filter((c) => c.author_username !== mrAuthor).length;
+
+  async function save(c: CommentEntry) {
+    setBusy(true);
+    try {
+      await api.commentToInsight(c.id, text);
+      toast.push(`Added to ${mrAuthor}'s memory`, "success");
+      setEditing(null);
+      onChanged();
+    } catch (e) {
+      toast.push(e instanceof Error ? e.message : String(e), "error");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Card
+      title={`Human review comments (${comments.length})`}
+      subtitle={comments.length > 0 ? `${missed} from reviewers (highlighted): often what the review missed. Add one to ${mrAuthor}'s memory so future reviews look for it.` : undefined}
+      padded={comments.length === 0}
+    >
+      {comments.length === 0 ? (
+        <p className="muted" style={{ margin: 0 }}>
+          None yet. Get latest replies fetches every comment on the MR.
+        </p>
+      ) : (
+        <div className="list-divided">
+          {comments.map((c) => {
+            const reviewer = c.author_username !== mrAuthor;
+            return (
+              <div key={c.id} className={`finding-row${reviewer ? " reviewer-comment" : ""}`}>
+                <div className="row-between" style={{ marginBottom: 6 }}>
+                  <div className="row">
+                    <Badge tone={reviewer ? "amber" : "neutral"}>
+                      <IconMessage size={12} /> {c.author_username}
+                    </Badge>
+                    {reviewer && <Badge tone="amber">reviewer</Badge>}
+                    {c.file && (
+                      <code className="file-chip">
+                        {c.file}
+                        {c.line ? `:${c.line}` : ""}
+                      </code>
+                    )}
+                    {c.insight_id && (
+                      <Badge tone="green">
+                        <IconCheck size={12} /> in memory
+                      </Badge>
+                    )}
+                  </div>
+                  <div className="row">
+                    {c.created_at && (
+                      <span className="muted tabular" style={{ fontSize: 12 }}>
+                        {new Date(c.created_at).toLocaleString()}
+                      </span>
+                    )}
+                    {!c.insight_id && editing !== c.id && (
+                      <Button
+                        size="sm"
+                        variant={reviewer ? "primary" : "ghost"}
+                        onClick={() => {
+                          setEditing(c.id);
+                          setText(`${c.file ? `${c.file}${c.line ? `:${c.line}` : ""}: ` : ""}${c.body}`.slice(0, 600));
+                        }}
+                      >
+                        Add to memory
+                      </Button>
+                    )}
+                  </div>
+                </div>
+                <div style={{ whiteSpace: "pre-wrap", lineHeight: 1.5 }}>{c.body}</div>
+                {editing === c.id && (
+                  <div className="inline-drawer stack-sm" style={{ marginTop: 10, padding: 12 }}>
+                    <span className="muted" style={{ fontSize: 12.5 }}>
+                      Lesson for {mrAuthor}&apos;s future reviews. Say it as a rule; edit freely ({text.length}/600).
+                    </span>
+                    <textarea rows={3} value={text} maxLength={600} onChange={(e) => setText(e.target.value)} style={{ width: "100%" }} />
+                    <div className="row">
+                      <Button size="sm" variant="primary" loading={busy} disabled={!text.trim()} onClick={() => save(c)}>
+                        Save to memory
+                      </Button>
+                      <Button size="sm" variant="ghost" onClick={() => setEditing(null)}>
+                        Cancel
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </Card>
+  );
 }
 
 /** A re-review replaces the score, but threads posted on earlier rounds stay open on the MR and keep getting replies. */

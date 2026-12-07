@@ -76,6 +76,12 @@ function migrate(db: DatabaseSync): void {
   if (!scoresCols.some((c) => c.name === "rejected_json")) {
     db.exec("ALTER TABLE scores ADD COLUMN rejected_json TEXT");
   }
+  const commentCols = db.prepare("PRAGMA table_info(human_review_comments)").all() as { name: string }[];
+  if (!commentCols.some((c) => c.name === "note_id")) {
+    db.exec("ALTER TABLE human_review_comments ADD COLUMN note_id INTEGER");
+    db.exec("ALTER TABLE human_review_comments ADD COLUMN insight_id INTEGER REFERENCES insights (id)");
+  }
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_human_review_comments_note ON human_review_comments (merge_request_id, note_id) WHERE note_id IS NOT NULL");
   const findingsCols = db.prepare("PRAGMA table_info(findings)").all() as { name: string }[];
   if (!findingsCols.some((c) => c.name === "tier")) {
     db.exec("ALTER TABLE findings ADD COLUMN tier TEXT");
